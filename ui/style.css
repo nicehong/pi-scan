@@ -32,7 +32,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-size: 13px; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.45;
+  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 body { overflow: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -155,14 +156,17 @@ button.kpi:hover { border-color: var(--accent); }
 .fitem:hover { background: var(--surface2); }
 .fitem[aria-current="true"] { background: var(--sel); border-left-color: var(--accent); }
 .fitem .t { flex: 1; min-width: 0; }
-.fitem .n { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fitem .s { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fitem .n { display: block; font-weight: 600; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 둘째 줄: 줄 높이를 정하지 않으면 맑은 고딕의 아랫부분이 잘려(overflow:hidden) 뭉개져 보였음 → 줄 높이·크기 지정 */
+.fitem .s { display: block; font-size: 12px; line-height: 1.55; padding-bottom: 1px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-foot { padding: 8px 12px; border-top: 1px solid var(--line); }
 .frow { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
 .frow .pick { flex: none; display: flex; align-items: center; padding: 0 0 0 10px; background: var(--surface); }
 .frow .fitem { border-bottom: 0; flex: 1; min-width: 0; width: auto; }
 .frow.picked .fitem, .frow.picked .pick { background: var(--accent-soft); }
 .selbar { display: flex; align-items: center; gap: 6px; padding: 6px 12px; margin: 0 12px 8px; border-radius: 8px; background: var(--accent-soft); }
+.selbar.idle { background: transparent; border: 1px dashed var(--line2); padding: 5px 11px; }
+.selbar.idle #btnSelAct { opacity: .45; }
 .b-excepted { background: var(--surface2); color: var(--muted); border: 1px solid var(--line2); }
 .b-removed { background: var(--ok-soft); color: var(--ok); }
 .tbl .tr.fp { opacity: .75; } .tbl .tr.fp .v { text-decoration: line-through; color: var(--muted); }
@@ -276,3 +280,9 @@ table.plain th { color: var(--muted); }
 .tr.grp .loc .l, .tr.grp .loc .f { font-weight: 500; }
 .kpi b small { font-size: 13px; font-weight: 500; color: var(--muted); }
 .filters .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+
+/* 암호화 보관: 압축 방식 선택 */
+.encmode { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0 0; padding: 6px 12px 8px; }
+.encmode legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+.encmode .check { display: flex; gap: 6px; align-items: flex-start; margin: 5px 0; line-height: 1.55; }
+.encmode code { font-size: 11px; }

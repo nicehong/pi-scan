@@ -287,9 +287,12 @@ function renderFileList() {
 }
 function renderSelBar() {
   for (const i of [...S.picked]) { const f = S.files.find((x) => x.index === i); if (!f || f.status === "removed") S.picked.delete(i); }
-  $("selBar").hidden = S.scanning || !S.picked.size;
-  $("selCount").textContent = `${fmt(S.picked.size)}개 선택`;
   const vis = (S.visibleIdx || []).filter((i) => { const f = S.files.find((x) => x.index === i); return f && f.status !== "removed"; });
+  // 전체 선택은 늘 보이게 한다 (전에는 파일을 하나 골라야 나타남)
+  $("selBar").hidden = S.scanning || !vis.length;
+  $("selBar").classList.toggle("idle", !S.picked.size);
+  $("selCount").textContent = S.picked.size ? `${fmt(S.picked.size)}개 선택` : `전체 선택 (${fmt(vis.length)}개)`;
+  $("btnSelAct").disabled = !S.picked.size; $("btnSelClear").hidden = !S.picked.size;
   $("selAll").checked = vis.length > 0 && vis.every((i) => S.picked.has(i));
   $("selAll").indeterminate = !$("selAll").checked && vis.some((i) => S.picked.has(i));
 }
@@ -375,6 +378,12 @@ async function renderSummaryPane() {
 function tableHead(all) {
   return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span>가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
 }
+// 오탐 버튼에 마우스를 올리면 나오는 설명 (범위 차이)
+const FP_TIP = {
+  location: "범위: 이 파일의 이 위치 한 곳만.\n같은 값이 다른 줄·다른 파일에 있으면 그대로 검출합니다.\n파일 내용이 바뀌면 다시 검사합니다.\n예) 이 줄의 번호는 주문번호라 개인정보가 아님",
+  file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.\n다른 파일의 같은 값은 그대로 검출합니다.",
+  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
+};
 function locSummary(locs, n) {
   // '13번째 줄' · '16번째 줄' → '13·16번째 줄' 처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
   const m = locs.map((l) => /^(\d+)(번째 [^,]+)/.exec(l));
@@ -388,9 +397,9 @@ function rowHtml(x, all) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
-        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}">${grp ? "첫 위치만 오탐" : "이 위치 오탐"}</button>
-        ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
-        <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}">이 값은 항상 제외</button>
+        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? "첫 위치만 오탐" : "이 위치 오탐"}</button>
+        ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_value)}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
+        <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.value)}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
   const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
   const badges = (rep > 1 && !grp ? `<span class="rep" title="이 파일 안에 같은 값이 ${fmt(rep)}곳 있습니다">같은 값 ${fmt(rep)}곳</span>` : "") +
@@ -456,8 +465,8 @@ function bindPane() {
 
 function filtersHtml(typesForSelect) {
   return `<div class="filters">
-    <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
+    <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
     <label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>
     <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
@@ -563,6 +572,17 @@ $("actOk").onclick = async () => {
   actPending = null; closeScrim("actScrim");
   if (run) { $("actOk").disabled = true; try { await run(reason); } finally { $("actOk").disabled = false; } }
 };
+// 고른 파일 중 개인정보가 검출되지 않은 파일(미검출·검사 못함)이 섞여 있으면 기본으로 빼고 조치한다
+const HAS_PII = (f) => f.status === "detected" || f.status === "need_check";
+function onlyPiiHtml(all, pii) {
+  if (all.length === pii.length || !pii.length) return "";
+  return `<label class="check" style="margin-top:8px"><input type="checkbox" id="actOnlyPii" checked>
+    개인정보가 검출된 파일만 조치 (${fmt(pii.length)}개) — 미검출·검사 못함 파일 ${fmt(all.length - pii.length)}개는 빼기</label>`;
+}
+function pickTargets(all, pii) {
+  const c = $("actOnlyPii");
+  return c && c.checked ? pii : all;
+}
 async function confirmAction(action, indices) {
   const files = indices.map((i) => S.files.find((f) => f.index === i)).filter(Boolean);
   if (!files.length) return;
@@ -575,9 +595,11 @@ async function confirmAction(action, indices) {
     warn = `<div class="warnbox">${kind === "ssd" ? "<b>이 파일은 SSD 에 있습니다.</b> SSD 는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD 에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
   }
   const t = ACT[action];
-  openAct(`${t[0]} — ${fmt(files.length)}개 파일`, `<p>${t[1]}</p>${listHtml}${warn}`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
+  const pii = files.filter(HAS_PII), filt = ["wipe", "recycle"].includes(action) ? onlyPiiHtml(files, pii) : "";
+  openAct(`${t[0]} — ${fmt(files.length)}개 파일`, `<p>${t[1]}</p>${listHtml}${filt}${warn}`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
     action === "wipe" ? "완전 삭제" : t[0], action === "wipe", async (reason) => {
-      const r = await call("act_files", files.map((f) => f.index), action, reason);
+      const targets = filt ? pickTargets(files, pii) : files;
+      const r = await call("act_files", targets.map((f) => f.index), action, reason);
       if (r.error) return toast(r.error, 5000);
       const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
       S.summary = r.summary; S.picked.clear();
@@ -594,21 +616,26 @@ $("btnSelAct").onclick = (e) => {
 $("selActMenu").onclick = (e) => { const b = e.target.closest("[data-act]"); if (b) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); confirmAction(b.dataset.act, [...S.picked]); } };
 function confirmEncrypt(files) {
   const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
-  const body = `<p>${ACT.encrypt[1]}</p>${listHtml}
+  const pii = files.filter(HAS_PII);
+  const body = `<p>${ACT.encrypt[1]}</p>${listHtml}${onlyPiiHtml(files, pii)}
     <label class="lbl" for="encPw">비밀번호 (8자 이상, 영문·숫자·특수문자 중 2종류 이상)</label>
     <input type="password" id="encPw" autocomplete="new-password">
     <label class="lbl" for="encPw2">비밀번호 확인</label>
     <input type="password" id="encPw2" autocomplete="new-password">
-    ${files.length > 1 ? `<label class="check" style="margin-top:10px"><input type="checkbox" id="encBundle"> 여러 파일을 압축 파일 하나로 묶기 (끄면 파일마다 따로 만듦)</label>` : ""}
+    ${files.length > 1 ? `<fieldset class="encmode"><legend>압축 파일 만드는 방식</legend>
+      <label class="check"><input type="radio" name="encMode" value="each" checked><span><b>파일마다 따로</b> (기본) — 각 파일 옆에 <code>파일이름_암호화.zip</code></span></label>
+      <label class="check"><input type="radio" name="encMode" value="bundle" id="encBundle"><span><b>하나로 묶기</b> — 첫 파일의 폴더에 <code>PI-SCAN_암호화보관_날짜_시각.zip</code> 1개. 폴더가 달라도 한곳에 모이고, 같은 이름은 (2)를 붙입니다</span></label>
+    </fieldset>` : ""}
     <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-SCAN 은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
     <p class="muted small" id="encMsg" role="alert"></p>`;
   openAct(`암호화 보관 — ${fmt(files.length)}개 파일`, body, true, "암호화 보관", false, async (reason) => {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
     $("encPw").value = $("encPw2").value = "";
     if (pw !== pw2) return toast("비밀번호와 확인이 다릅니다. 다시 시도하세요", 4000);
-    const st = await call("start_encrypt", files.map((f) => f.index), pw, bundle, reason);
+    const targets = pickTargets(files, pii);
+    const st = await call("start_encrypt", targets.map((f) => f.index), pw, bundle, reason);
     if (st.error) return toast(st.error, 5000);
-    const r = await watchEncrypt(files.length);
+    const r = await watchEncrypt(targets.length);
     if (!r || r.error) return toast((r && r.error) || "암호화 보관 결과를 받지 못했습니다", 6000);
     const ok = r.results.filter((x) => x.ok), cancelled = r.results.filter((x) => x.cancelled),
       bad = r.results.filter((x) => !x.ok && !x.cancelled);
