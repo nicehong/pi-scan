@@ -20,8 +20,8 @@
 |---|---|---|
 | Python | **3.11 이상** (3.12 권장 — 설계서 기준) | Pillow 13.0.0이 3.11 이상만 지원해 3.9(RHEL 9 기본 python3)로는 설치되지 않음 (확인됨). RHEL에서 제공하는 python3.11/python3.12 패키지 사용 여부는 수행사가 확인 |
 | 파이썬 패키지 | `requirements.txt` (버전 고정) | 엔진만 쓸 때는 `pyinstaller`·`pywebview`를 빼고 설치해도 됨 (리눅스 시험 작업이 이렇게 설치) |
-| 글자 인식 | Tesseract 5 + 한국어(kor)·영어(eng) 학습 데이터 | RHEL은 EPEL의 `tesseract`, `tesseract-langpack-kor`, `tesseract-langpack-eng` (확인 필요). 묶음 실행 파일이 없으면 `PATH`의 `tesseract`를 씀 (`pii/extractors/binary.py` `tesseract_cmd`) |
-| 시험용 한글 글꼴 | 나눔고딕 또는 Noto Sans CJK | 합성 샘플(PDF·이미지)을 만들 때만 필요 (`tests/make_samples.py`의 `FONT` 목록) |
+| 글자 인식 | Tesseract 5 권장 + 한국어(kor)·영어(eng) 학습 데이터 | RHEL 9 계열은 AppStream에 `tesseract` **4.1.1**과 `tesseract-langpack-kor`·`-eng` 4.1.0이 있음 (Rocky Linux 9 자동 시험에서 확인, 2026-11-30). 아래 3-2 참고. 묶음 실행 파일이 없으면 `PATH`의 `tesseract`를 씀 (`pii/extractors/binary.py` `tesseract_cmd`) |
+| 시험용 한글 글꼴 | 나눔고딕 또는 Noto Sans CJK | 합성 샘플(PDF·이미지)을 만들 때만 필요 (`tests/make_samples.py`의 `FONT` 목록). Noto CJK(.ttc)는 reportlab이 못 읽어 PDF 샘플은 내장 CID 글꼴로 자동 대체 |
 | 데스크톱 창 (선택) | pywebview 6.2.1 + GTK(WebKit2GTK, PyGObject) 또는 Qt(PyQt/QtWebEngine) | 없으면 자동으로 브라우저 모드로 엶 (`app.py` `main`) |
 
 설정·조치 기록·값 지문 키는 `$APPDATA`가 없으면 `~/.config/PI-SCAN/`에 저장됩니다 (`pii/settings.py` `data_dir`). 이 위치에는 비밀키(`local.key`)가 있으므로 권한을 `600`/`700`으로 두는 것을 권장합니다.
@@ -45,6 +45,15 @@
 - **휴지통:** freedesktop 규격의 `.trashinfo`를 남깁니다 (3장 3번).
 - **완전 삭제:** 무작위 값 덮어쓰기 → `fsync` → 길이 0 → 이름 바꿈 → 삭제. 리눅스에서도 같은 코드로 동작합니다.
   - ext4·xfs의 저널, 스냅샷(btrfs·LVM), SSD에서는 덮어쓰기만으로 이전 내용이 사라진다고 보장할 수 없습니다. 화면 안내 문구의 "BitLocker 등"을 "LUKS 등"으로 바꾸는 것을 권장합니다 (`ui/app.js` `confirmAction`).
+
+### 3-2. RHEL 자동 시험에서 확인된 차이 (Rocky Linux 9, 2026-11-30)
+
+- 시험 84개 중 82개 통과, 2개 실패. 실패 2개는 같은 원인입니다.
+  - 합성 이미지(`08_신청서_스캔.png`, Noto 글꼴로 그림)의 이메일 줄을 Tesseract 4.1.1이 `5030.456[「(@6@×2100!16.000`처럼 잘못 읽어 이메일을 놓쳤습니다.
+  - 같은 이미지의 휴대전화번호는 찾았습니다.
+- Ubuntu 24.04(Tesseract 5.3.4, 나눔 글꼴)와 Windows 빌드(Tesseract 5, tessdata_best)에서는 통과합니다.
+- 원인이 Tesseract 버전 차이인지 글꼴 차이인지는 아직 가려내지 않았습니다.
+- **권장:** RHEL에서도 Tesseract 5와 tessdata_best(한국어)를 쓰고, 실제 스캔 문서 몇 장으로 인식률을 확인하세요. 4.1.1을 그대로 쓰면 이미지 속 개인정보를 더 많이 놓칠 수 있습니다.
 
 ## 4. 시험 방법
 

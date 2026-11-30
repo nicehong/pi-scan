@@ -115,3 +115,4 @@
 - 브랜치 release-0.5.0 으로 올림 (GitHub main 0.4.1 위에 커밋 1개 + 후속 수정). main 은 그대로
 - Windows 빌드 성공(10분). 첫 자동 측정: 빌드 서버 2코어라 작업자 1개 → 문서·CSV 목표 미달(서버 사양), 메모리 통과, 설치 파일 354.8MB / 설치 후 195.7MB (docs/PERF.md)
 - 리눅스 시험: Ubuntu 3.11·3.12 통과. Rocky 9(참고용)는 시험 샘플 PDF 글꼴(Noto CJK .ttc, PostScript 윤곽선)을 reportlab 이 못 읽어 실패 → make_samples 에 reportlab 내장 한글 CID 글꼴 대체 경로 추가(이 경로로 만든 PDF 도 정답과 같게 검출 확인)
+- Rocky 9 재실행: 샘플 생성 통과, 시험 84개 중 82개 통과. 실패 2개는 RHEL 9 AppStream Tesseract 4.1.1 이 합성 이미지의 이메일 줄을 잘못 읽은 것(휴대전화는 검출) → 시험 기준은 유지하고 PORTING_LINUX.md 3-2 에 기록, Tesseract 5 권장
