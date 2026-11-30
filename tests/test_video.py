@@ -74,6 +74,46 @@ class VideoMetaSubs(unittest.TestCase):
         self.assertTrue(d["video_meta"] and d["video_subs"] and d["video_frames"])            # 기본은 모두 켬 (사용자 결정)
 
 
+class ImageMeta(unittest.TestCase):
+    """D-53 사진 부가 정보: EXIF(UTF-8·UTF-16 XP 칸·UserComment·GPS)와 PNG 글자 칸. 모두 합성 값."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_exif_encodings_and_gps(self):
+        from PIL import Image
+        from pii.extractors.binary import image_meta_lines
+        ex = Image.Exif()
+        ex[0x013B] = "김민지".encode("utf-8")                                  # UTF-8 (Latin-1 로 잘못 읽힘 → 복원)
+        ex[0x9C9D] = "박서준".encode("utf-16-le") + b"\0\0"                      # Windows XPAuthor
+        ex[0x8769] = {0x9286: b"UNICODE\0" + "메모 연락처 010-1111-2222".encode("utf-16-le")}
+        ex[0x8825] = {1: "S", 2: (33.0, 30.0, 0.0), 3: "W", 4: (70.0, 15.0, 0.0)}   # 남위·서경은 음수
+        p = os.path.join(self.d, "a.jpg")
+        Image.new("RGB", (40, 20), "white").save(p, exif=ex)
+        got = dict((t, n) for n, t in image_meta_lines(Image.open(p)))
+        self.assertIn("만든 사람 성명: 김민지", got)
+        self.assertIn("만든 사람 성명: 박서준", got)
+        self.assertIn("설명: 메모 연락처 010-1111-2222", got)
+        self.assertIn("촬영 위치: (GPS 위도·경도) -33.5000, -70.2500", got)
+
+    def test_png_text_and_switch(self):
+        from PIL import Image
+        from PIL.PngImagePlugin import PngInfo
+        pi = PngInfo()
+        pi.add_text("Author", "이서연")
+        pi.add_text("Comment", "연락처 010-2345-6789")
+        p = os.path.join(self.d, "b.png")
+        Image.new("RGB", (40, 20), "white").save(p, pnginfo=pi)
+        s = dict(defaults(), ocr_enabled=False)                                 # 글자 인식을 꺼도 부가 정보는 검사
+        r = scan_file(p, s)
+        self.assertEqual(r["counts"], {"name": 1, "mobile": 1})
+        r = scan_file(p, dict(s, image_meta=False))                            # 둘 다 끄면 예전처럼 검사 못함
+        self.assertEqual(r["status"], "cannot")
+
+
 @unittest.skipUnless(has_ocr(), "Tesseract 가 없어 화면 글자 인식 시험을 건너뜀")
 class VideoFrames(unittest.TestCase):
     def test_frames_dedup_and_ocr(self):

@@ -62,8 +62,104 @@ def ocr_lines(img, settings: dict) -> list[str]:
     return [ln for ln in text.splitlines()]
 
 
+# ------------------------------------------------------------------ 사진 부가 정보 (EXIF·PNG 글자 칸, D-53)
+IMG_TAGS = {0x013B: "만든 사람", 0x9C9D: "만든 사람", 0x010E: "설명", 0x9C9C: "설명", 0x9C9B: "제목",
+            0x9C9F: "주제", 0x8298: "저작권", 0x9C9E: "키워드"}
+IMG_EXIF_TAGS = {0x9286: "설명", 0xA430: "소유자"}          # Exif 하위 칸: 사용자 메모, 카메라 소유자 이름
+PNG_KEYS = {"author": "만든 사람", "artist": "만든 사람", "description": "설명", "comment": "설명", "title": "제목",
+            "copyright": "저작권", "subject": "주제", "keywords": "키워드"}
+
+
+def _meta_text(v) -> str:
+    """EXIF 값 → 글자. UTF-16(XP 칸)·UserComment 머리표·UTF-8 이 Latin-1 로 잘못 읽힌 경우·CP949 를 바로잡는다."""
+    if isinstance(v, (bytes, bytearray)):
+        b = bytes(v)
+        if b[:8] in (b"UNICODE\0", b"ASCII\0\0\0", b"JIS\0\0\0\0\0", b"\0" * 8):
+            head, b = b[:8], b[8:]
+            if head.startswith(b"UNICODE"):
+                le, be = b.decode("utf-16-le", "replace"), b.decode("utf-16-be", "replace")
+                return (le if sum(c.isprintable() for c in le) >= sum(c.isprintable() for c in be) else be).strip("\x00 ")
+        if len(b) >= 2 and len(b) % 2 == 0 and b[1:2] in (b"\x00",) or (len(b) > 3 and b.count(b"\x00") >= len(b) // 3):
+            t = b.decode("utf-16-le", "replace").strip("\x00 ")
+            if t and "\ufffd" not in t:
+                return t
+        for enc in ("utf-8", "cp949"):
+            try:
+                return b.decode(enc).strip("\x00 ")
+            except UnicodeDecodeError:
+                pass
+        return b.decode("latin-1").strip("\x00 ")
+    t = str(v).strip("\x00 ")
+    if t and all(ord(c) < 256 for c in t) and any(ord(c) > 127 for c in t):
+        try:
+            return t.encode("latin-1").decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                return t.encode("latin-1").decode("cp949")
+            except UnicodeDecodeError:
+                pass
+    return t
+
+
+def _gps(ifd) -> str:
+    def deg(x):
+        d, m, sec = (float(v) for v in x)
+        return d + m / 60 + sec / 3600
+    try:
+        lat, lon = deg(ifd[2]), deg(ifd[4])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return ""
+    if str(ifd.get(1, "N")).upper().startswith("S"):
+        lat = -lat
+    if str(ifd.get(3, "E")).upper().startswith("W"):
+        lon = -lon
+    return f"(GPS 위도·경도) {lat:.4f}, {lon:.4f}"
+
+
+def image_meta_lines(img):
+    """사진의 부가 정보 → [(칸 이름, 검사할 글자)]. '만든 사람' 칸에는 성명 표지를 붙인다(동영상과 같게, D-51)."""
+    out, seen = [], set()
+
+    def add(name, val):
+        val = (val or "").strip()
+        if not val or (name, val) in seen:
+            return
+        seen.add((name, val))
+        label = f"{name} 성명" if name in ("만든 사람", "소유자") else name
+        out.append((name, f"{label}: {val}"))
+    try:
+        ex = img.getexif()
+    except Exception:
+        ex = None
+    if ex:
+        for tag, name in IMG_TAGS.items():
+            if tag in ex:
+                add(name, _meta_text(ex[tag]))
+        try:
+            sub = ex.get_ifd(0x8769)
+            for tag, name in IMG_EXIF_TAGS.items():
+                if tag in sub:
+                    add(name, _meta_text(sub[tag]))
+        except Exception:
+            pass
+        try:
+            g = _gps(ex.get_ifd(0x8825))
+            if g:
+                add("촬영 위치", g)
+        except Exception:
+            pass
+    for k, v in (getattr(img, "text", None) or {}).items():     # PNG 글자 칸
+        name = PNG_KEYS.get(str(k).lower())
+        if name:
+            add(name, _meta_text(v))
+    return out
+
+
 def extract_image(path: str, settings: dict):
-    if not settings.get("ocr_enabled", True):
+    """사진: ① 부가 정보(촬영 위치·만든 사람 등, image_meta) ② 이미지 속 글자(OCR, ocr_enabled)."""
+    do_meta = settings.get("image_meta", True)
+    do_ocr = settings.get("ocr_enabled", True)
+    if not do_meta and not do_ocr:
         raise CannotScan("이미지 속 글자 읽기가 꺼져 있음")
     try:
         from PIL import Image
@@ -73,6 +169,14 @@ def extract_image(path: str, settings: dict):
     except Exception as e:
         raise CannotScan(f"이미지를 열 수 없음 ({type(e).__name__})")
     rid = 0
+    if do_meta:
+        for name, text in image_meta_lines(img):
+            rid += 1
+            yield Segment(f"부가 정보 '{name}'", text, rid, "항목")
+    if not do_ocr:
+        if rid == 0:
+            raise CannotScan("이미지 속 글자 읽기가 꺼져 있음 (부가 정보는 검사했으나 없음)")
+        return
     n = 0
     for line in ocr_lines(img, settings):
         if not line.strip():

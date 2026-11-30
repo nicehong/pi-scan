@@ -78,6 +78,7 @@ DEFAULTS = {
     "allow_reveal": True,
     "list_width": 360,
     "file_groups": None,
+    "image_meta": True,                   # 사진 부가 정보(촬영 위치 GPS·만든 사람 등, EXIF) (D-53)
     "video_meta": True,                   # 동영상 부가 정보(제목·만든 사람·촬영 위치 등) (D-51)
     "video_subs": True,                   # 동영상 내장 자막
     "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)

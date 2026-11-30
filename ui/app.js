@@ -122,11 +122,21 @@ function renderFileTypes(on) {
   const set = on ? new Set(on) : new Set(defs.map((g) => g.id));
   $("ftList").innerHTML = defs.map((g) => `<label class="check ft"><input type="checkbox" data-ft="${g.id}" ${set.has(g.id) ? "checked" : ""}>
       <span><b>${esc(g.name)}</b> <span class="muted small">${esc(g.exts.join(" "))}</span>${g.note ? `<br><span class="small ${g.id === "image" ? "warn-t" : "muted"}">${esc(g.note)}</span>` : ""}</span></label>
-      ${g.id === "video" ? videoOptsHtml() : ""}`).join("");
+      ${g.id === "video" ? videoOptsHtml() : g.id === "image" ? imageOptsHtml() : ""}`).join("");
+  const ib = document.querySelector('#ftList [data-ft="image"]');
+  if (ib) { const si = () => { $("imgMeta").disabled = !ib.checked; }; ib.addEventListener("change", si); si(); }
   const vb = document.querySelector('#ftList [data-ft="video"]');
   const sync = () => { document.querySelectorAll("#vidOpts input, #vidOpts select").forEach((x) => (x.disabled = !vb.checked)); syncFrames(); };
   const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMax").disabled = !on; };
   if (vb) { vb.onchange = sync; $("vidFrames").onchange = syncFrames; sync(); }
+}
+// 사진 세부 설정 (D-53)
+function imageOptsHtml() {
+  const s = S.settings || {};
+  return `<div class="vidopts" id="imgOpts">
+    <label class="check"><input type="checkbox" id="imgMeta" ${s.image_meta !== false ? "checked" : ""}> 부가 정보 <span class="muted small">촬영 위치(GPS)·만든 사람·설명 — 빠름</span></label>
+    <p class="muted small">이미지 속 글자 인식은 'CSV·글자 인식' 탭의 '이미지·스캔 PDF 속 글자 읽기'를 따릅니다.</p>
+  </div>`;
 }
 // 동영상 세부 설정 (D-51)
 function videoOptsHtml() {
@@ -927,6 +937,7 @@ $("setSave").onclick = async () => {
     neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     allow_reveal: $("setReveal").checked,
     file_groups: readFileTypes(),
+    image_meta: $("imgMeta") ? $("imgMeta").checked : true,
     video_meta: $("vidMeta") ? $("vidMeta").checked : true,
     video_subs: $("vidSubs") ? $("vidSubs").checked : true,
     video_frames: $("vidFrames") ? $("vidFrames").checked : true,

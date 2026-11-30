@@ -403,6 +403,18 @@ def make_edge():
     p = os.path.join(OUT, "93_빈파일.txt")
     open(p, "w").close()
     add(p, status="clean", expect=[])
+    # 사진 부가 정보 (D-53): 만든 사람(UTF-8)·설명·촬영 위치(GPS) — 그림에는 글자가 없음
+    from PIL import Image as _Im
+    p = os.path.join(OUT, "15_현장사진.jpg")
+    ex = _Im.Exif()
+    pname, pmob = name(), mobile()
+    ex[0x013B] = pname.encode("utf-8")
+    ex[0x010E] = f"현장 담당 연락처 {pmob}".encode("utf-8")
+    ex[0x8825] = {1: "N", 2: (37.0, 33.0, 59.4), 3: "E", 4: (126.0, 58.0, 40.8)}
+    _Im.new("RGB", (320, 200), "white").save(p, exif=ex)
+    add(p, expect=[{"type": "name", "loc": "부가 정보 '만든 사람'", "grade": "likely"},
+                   {"type": "mobile", "loc": "부가 정보 '설명'", "grade": "sure"},
+                   {"type": "geo", "loc": "부가 정보 '촬영 위치'", "grade": "suspect"}])
     # 압축 안의 파일도 꺼내 검사 (D-50): 위치는 '안의 경로 › 위치'
     p = os.path.join(OUT, "94_보관자료.zip")
     zmob = mobile()
