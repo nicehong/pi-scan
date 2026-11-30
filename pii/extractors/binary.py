@@ -239,26 +239,40 @@ HWPTAG_PARA_HEADER = 66
 HWPTAG_PARA_TEXT = 67
 
 
+HWPTAG_PARA_LINE_SEG = 69
+PAGE_FIRST_LINE = 0x1        # 줄 배치 정보 태그 0번 비트: 쪽의 첫 줄 (HWP 5.0 문단 레이아웃)
+
+
 def hwp_para_text(body: bytes) -> str:
-    """문단 텍스트 레코드 해석 (설계서 4.2).
-    0·10·13·24~31 → 1글자 제어문자, 그 밖 32 미만 → 8글자(16바이트) 확장 제어문자, 탭(9)은 공백."""
-    out, i = [], 0
+    return hwp_para_text_map(body)[0]
+
+
+def hwp_para_text_map(body: bytes):
+    """문단 텍스트 레코드 해석 (설계서 4.2) → (글자, [(원래 글자 칸 번호, 바뀐 글자 위치)]).
+    0·10·13·24~31 → 1글자 제어문자, 그 밖 32 미만 → 8글자(16바이트) 확장 제어문자, 탭(9)은 공백.
+    줄 배치 정보의 글자 위치(textpos)는 원래 칸 번호라, 쪽 표시를 바뀐 글자 위치로 옮길 때 쓴다 (D-54)."""
+    out, i, idx = [], 0, []
     n = len(body) // 2
+    olen = 0
     while i < n:
+        idx.append((i, olen))
         ch = struct.unpack_from("<H", body, i * 2)[0]
         if ch < 32:
             if ch in (0, 10, 13) or 24 <= ch <= 31:
                 out.append(" " if ch in (10, 13) else "")
+                olen += 1 if ch in (10, 13) else 0
                 i += 1
             elif ch == 9:
                 out.append(" ")
+                olen += 1
                 i += 8
             else:
                 i += 8
             continue
         out.append(chr(ch))
+        olen += 1
         i += 1
-    return "".join(out)
+    return "".join(out), idx
 
 
 def hwp_records(data: bytes):
@@ -284,8 +298,35 @@ def hwp_flags(file_header: bytes) -> dict:
     return {"compressed": bool(flags & 0x01), "password": bool(flags & 0x02), "distribution": bool(flags & 0x04)}
 
 
+def _map_pos(idx, textpos: int) -> int:
+    out = 0
+    for wi, o in idx:
+        if wi <= textpos:
+            out = o
+        else:
+            break
+    return out
+
+
 def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
+    """문단마다 글자를 내보낸다. 본문 문단(레벨 0)의 줄 배치 정보(PARA_LINE_SEG)에서 '쪽의 첫 줄' 표시를 세어
+    저장 당시의 쪽을 붙인다 (D-54). 줄 배치 정보가 없는 파일은 쪽을 적지 않는다.
+    줄 배치 정보는 문단 글자 뒤에 오므로, 문단 하나를 다음 문단 머리가 나올 때까지 잡아 두었다가 내보낸다."""
     pno = rid = 0
+    page, seen, paged = 1, False, False
+    top_page = 1
+    pending = None              # [문단 번호, 글자, 칸 번호 표, 쪽 표시, 본문 문단인지]
+
+    def flush():
+        nonlocal rid
+        if pending is None:
+            return None
+        n, t, _idx, marks, _top = pending
+        if not t.strip():
+            return None
+        rid += 1
+        return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks if paged else None)
+
     for raw in sections:
         if compressed:
             try:
@@ -294,12 +335,34 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
                 raise CannotScan("파일이 손상되었거나 열 수 없음")
         for tag, level, body in hwp_records(raw):
             if tag == HWPTAG_PARA_HEADER:
+                seg = flush()
+                if seg is not None:
+                    yield seg
                 pno += 1
-            elif tag == HWPTAG_PARA_TEXT:
-                t = hwp_para_text(body)
-                if t.strip():
-                    rid += 1
-                    yield Segment(f"{pno}번째 문단", t, rid, "문단")
+                top = level == 0
+                if top:
+                    top_page = page
+                pending = [pno, "", [], [(0, page if top else top_page)], top]
+            elif tag == HWPTAG_PARA_TEXT and pending is not None:
+                pending[1], pending[2] = hwp_para_text_map(body)
+            elif tag == HWPTAG_PARA_LINE_SEG and pending is not None and pending[4]:
+                paged = True
+                for k in range(len(body) // 36):
+                    textpos = struct.unpack_from("<I", body, k * 36)[0]
+                    flags = struct.unpack_from("<I", body, k * 36 + 32)[0]
+                    if flags & PAGE_FIRST_LINE:
+                        if seen:
+                            page += 1
+                        pos = _map_pos(pending[2], textpos)
+                        if pos == 0:
+                            pending[3][0] = (0, page)
+                            top_page = page
+                        else:
+                            pending[3].append((pos, page))
+                    seen = True
+    seg = flush()
+    if seg is not None:
+        yield seg
 
 
 def extract_hwp(path: str, settings: dict):

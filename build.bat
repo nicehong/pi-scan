@@ -7,7 +7,7 @@ rem ======================================================================
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-set VERSION=0.5.8
+set VERSION=0.5.9
 set DIST=dist\PI-SCAN
 set TESS=third_party\tesseract
 rem 한글 출력 오류 방지: Python 입출력을 UTF-8 로 고정

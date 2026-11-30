@@ -54,6 +54,24 @@ def _w_blocks(parent):
                 yield from _w_blocks(content)
 
 
+def _w_text_pages(el, state) -> tuple[str, list]:
+    """_w_text 와 같은 글자 + 쪽 표시 [(글자 위치, 쪽)]. state["page"] 를 워드가 저장할 때 남긴
+    '여기서 쪽이 넘어감'(w:lastRenderedPageBreak) 표시마다 1 씩 올린다 (D-54)."""
+    out, n_chars = [], 0
+    marks = [(0, state["page"])]
+    for n in el.iter():
+        if n.tag == W + "lastRenderedPageBreak":
+            state["page"] += 1
+            marks.append((n_chars, state["page"]))
+        elif n.tag == W + "t" and n.text:
+            out.append(n.text)
+            n_chars += len(n.text)
+        elif n.tag in (W + "tab", W + "br", W + "cr"):
+            out.append(" ")
+            n_chars += 1
+    return "".join(out), marks
+
+
 def extract_docx(path: str, settings: dict):
     zf = _open_zip(path)
     with zf:
@@ -61,20 +79,28 @@ def extract_docx(path: str, settings: dict):
         if "word/document.xml" not in names:
             raise CannotScan("워드 문서 구조가 아님")
         rid = 0
-        body = _xml(zf, "word/document.xml").find(W + "body")
+        raw = zf.read("word/document.xml")
+        # 워드로 저장한 문서에만 쪽 표시가 있다. 없으면(다른 프로그램으로 저장 등) 쪽을 적지 않는다.
+        paged = b"lastRenderedPageBreak" in raw
+        try:
+            body = ET.fromstring(raw).find(W + "body")
+        except ET.ParseError:
+            raise CannotScan("문서 내용(XML)이 손상됨")
+        state = {"page": 1}
         pno = tno = 0
         for blk in _w_blocks(body if body is not None else []):
             if blk.tag == W + "p":
                 pno += 1
-                t = _w_text(blk)
+                t, marks = _w_text_pages(blk, state)
                 if t.strip():
                     rid += 1
-                    yield Segment(f"{pno}번째 문단", t, rid, "문단")
+                    yield Segment(f"{pno}번째 문단", t, rid, "문단", pages=marks if paged else None)
             else:
                 tno += 1
                 headers: list[str] = []
                 for rno, tr in enumerate(blk.findall(W + "tr"), 1):
-                    vals = [_w_text(tc) for tc in tr.findall(W + "tc")]
+                    row_page = state["page"]
+                    vals = [_w_text_pages(tc, state)[0] for tc in tr.findall(W + "tc")]
                     if rno == 1:
                         headers = [v.strip() for v in vals]
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
@@ -82,7 +108,7 @@ def extract_docx(path: str, settings: dict):
                     text, cells = build_row(vals, sufs, hdrs)
                     if text.strip():
                         rid += 1
-                        yield Segment(f"표 {tno}", text, rid, "행", cells=cells)
+                        yield Segment(f"표 {tno}", text, rid, "행", cells=cells, pages=[(0, row_page)] if paged else None)
         extra = [("머리글", r"word/header\d*\.xml"), ("바닥글", r"word/footer\d*\.xml"),
                  ("각주", r"word/footnotes\.xml"), ("미주", r"word/endnotes\.xml"), ("메모", r"word/comments\.xml")]
         for label, pat in extra:
@@ -155,6 +181,61 @@ def _unescape(s: str) -> str:
     return html.unescape(s)
 
 
+_HP_TOKEN = re.compile(r"<hp:p\b[^>]*?(/?)>|</hp:p>|<hp:lineseg\b([^>]*)>")
+_ATTR_NUM = re.compile(r'\b(textpos|flags)="(\d+)"')
+PAGE_FIRST_LINE = 0x1        # 줄 배치 정보의 표시: '쪽의 첫 줄' (HWP 5.0 문단 레이아웃 태그 0번 비트)
+
+
+def hwpx_page_spans(xmls: list[str]):
+    """구역 XML 들 → 구역별 [(본문 문단 시작 위치, 끝 위치, [(글자 위치, 쪽)])], 쪽 정보 유무.
+    본문(표·글상자 안이 아닌) 문단의 줄 배치 정보(hp:lineseg)에서 '쪽의 첫 줄' 표시를 센다 (D-54)."""
+    page, seen, paged = 1, False, False
+    out = []
+    for xml in xmls:
+        spans, depth, cur = [], 0, None
+        for m in _HP_TOKEN.finditer(xml):
+            tok = m.group(0)
+            if tok.startswith("<hp:p"):
+                if m.group(1):                       # <hp:p .../> 빈 문단
+                    continue
+                depth += 1
+                if depth == 1:
+                    cur = [m.start(), None, [(0, page)]]
+            elif tok == "</hp:p>":
+                if depth == 1 and cur is not None:
+                    cur[1] = m.end()
+                    spans.append(tuple(cur))
+                    cur = None
+                depth = max(0, depth - 1)
+            elif depth == 1 and cur is not None:     # 본문 문단의 줄
+                paged = True
+                a = dict(_ATTR_NUM.findall(m.group(2) or ""))
+                if int(a.get("flags", 0)) & PAGE_FIRST_LINE:
+                    if seen:
+                        page += 1
+                    pos = int(a.get("textpos", 0))
+                    if pos == 0:
+                        cur[2][0] = (0, page)
+                    else:
+                        cur[2].append((pos, page))
+                seen = True
+        out.append(spans)
+    return out, paged
+
+
+def _span_for(spans, pos):
+    lo, hi = 0, len(spans) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if spans[mid][0] <= pos:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if hi >= 0 and spans[hi][0] <= pos < (spans[hi][1] or 1 << 62):
+        return spans[hi]
+    return None
+
+
 def extract_hwpx(path: str, settings: dict):
     zf = _open_zip(path)
     with zf:
@@ -166,8 +247,9 @@ def extract_hwpx(path: str, settings: dict):
         if not secs:
             raise CannotScan("한글(HWPX) 문서 구조가 아님")
         pno = rid = 0
-        for name in secs:
-            xml = zf.read(name).decode("utf-8", "replace")
+        xmls = [zf.read(name).decode("utf-8", "replace") for name in secs]
+        page_spans, paged = hwpx_page_spans(xmls)
+        for xml, spans in zip(xmls, page_spans):
             # 표 열림/닫힘 위치로 '표 안' 여부 판단
             tbl_marks = [(m.start(), 1) for m in re.finditer(r"<hp:tbl\b", xml)] + \
                         [(m.start(), -1) for m in re.finditer(r"</hp:tbl>", xml)]
@@ -182,4 +264,9 @@ def extract_hwpx(path: str, settings: dict):
                 if t.strip():
                     rid += 1
                     label = f"{pno}번째 문단" + (" (표 안)" if depth > 0 else "")
-                    yield Segment(label, t, rid, "문단")
+                    pages = None
+                    if paged:
+                        sp = _span_for(spans, m.start())
+                        if sp is not None:              # 본문 문단이면 줄별 쪽, 표 안 문단이면 그 표가 시작된 쪽
+                            pages = sp[2] if sp[0] == m.start() else [(0, sp[2][0][1])]
+                    yield Segment(label, t, rid, "문단", pages=pages)

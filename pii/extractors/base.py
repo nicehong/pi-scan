@@ -26,6 +26,18 @@ class Segment:
     notes: list = field(default_factory=list)
     char_pos: bool = False
     offset: int = 0
+    pages: Optional[list] = None      # [(글자 위치, 쪽)] — 워드·한글의 저장 당시 쪽 정보 (D-54). 없으면 쪽을 적지 않음
+
+    def page_at(self, pos: int):
+        if not self.pages:
+            return None
+        page = self.pages[0][1]
+        for off, p in self.pages:
+            if off <= pos:
+                page = p
+            else:
+                break
+        return page
 
     def cell_at(self, pos: int):
         if not self.cells:
@@ -43,12 +55,14 @@ class Segment:
         return [(s, e, h) for s, e, _, h in self.cells] if self.cells else None
 
     def locate(self, start: int, end: int) -> tuple[str, str]:
+        page = self.page_at(start)
+        pre = f"{page}쪽, " if page else ""
         c = self.cell_at(start)
         if c:
-            return self.base + c[2], c[3] or ""
+            return pre + self.base + c[2], c[3] or ""
         if self.char_pos:
-            return f"{self.base}, {self.offset + start + 1}~{self.offset + end}번째 글자", ""
-        return self.base, ""
+            return f"{pre}{self.base}, {self.offset + start + 1}~{self.offset + end}번째 글자", ""
+        return pre + self.base, ""
 
 
 def build_row(values: list[str], suffixes: list[str], headers: list[str]) -> tuple[str, list]:
