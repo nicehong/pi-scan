@@ -2,7 +2,7 @@
 
     python tools/font_check.py 출력폴더 [덧씌울CSS파일]
 
-브라우저 모드로 PI-SCAN 을 띄워 합성 샘플(tests/samples)을 검사하고, Edge(Chromium)의 개발자 도구 기능
+브라우저 모드로 PI-Scan 을 띄워 합성 샘플(tests/samples)을 검사하고, Edge(Chromium)의 개발자 도구 기능
 (CSS.getPlatformFontsForNode)으로 요소마다 **실제로 쓰인 글꼴 이름**을 뽑고 화면을 캡처한다.
 덧씌울 CSS 를 주면 같은 화면을 한 번 더 찍어 고치기 전·후를 비교한다. 실제 개인정보는 쓰지 않는다.
 """

@@ -26,7 +26,7 @@ def tesseract_cmd(settings: dict) -> str:
         found = shutil.which("tesseract")
         if found:
             return found
-    raise CannotScan("글자 인식 프로그램 없음 (PI-SCAN 을 다시 설치해 주세요)")
+    raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")
 
 
 def ocr_lines(img, settings: dict) -> list[str]:
@@ -51,7 +51,7 @@ def ocr_lines(img, settings: dict) -> list[str]:
     try:
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config)
     except pytesseract.TesseractNotFoundError:
-        raise CannotScan("글자 인식 프로그램 없음 (PI-SCAN 을 다시 설치해 주세요)")
+        raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")
     except pytesseract.TesseractError as e:
         raise CannotScan(f"글자 인식 실패 ({str(e)[:300]})")
     finally:

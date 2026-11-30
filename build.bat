@@ -1,13 +1,13 @@
 @echo off
 rem ======================================================================
-rem  PI-SCAN Windows 빌드 (설계서 11장)
+rem  PI-Scan Windows 빌드 (설계서 11장)
 rem  1) 가상환경 2) 패키지 설치 3) 테스트 4) Tesseract 점검
 rem  5) PyInstaller --onedir --windowed 6) 묶음 OCR 자동 점검 7) 설치 파일
 rem ======================================================================
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-set VERSION=0.5.4
+set VERSION=0.5.5
 set DIST=dist\PI-SCAN
 set TESS=third_party\tesseract
 rem 한글 출력 오류 방지: Python 입출력을 UTF-8 로 고정
@@ -77,7 +77,7 @@ if exist "%ISCC%" (
 )
 
 rem 크기 기록 (설계서 11장: 설치 파일 크기와 설치 후 용량)
-powershell -NoProfile -Command "$d=(Get-ChildItem -Recurse '%DIST%' | Measure-Object Length -Sum).Sum/1MB; $s=0; if (Test-Path 'installer\Output\PI-SCAN_Setup_%VERSION%.exe') { $s=(Get-Item 'installer\Output\PI-SCAN_Setup_%VERSION%.exe').Length/1MB }; ('설치 후 용량(dist): {0:N1} MB, 설치 파일: {1:N1} MB' -f $d,$s) | Tee-Object build\build_report.txt"
+powershell -NoProfile -Command "$d=(Get-ChildItem -Recurse '%DIST%' | Measure-Object Length -Sum).Sum/1MB; $s=0; if (Test-Path 'installer\Output\PI-Scan_Setup_%VERSION%.exe') { $s=(Get-Item 'installer\Output\PI-Scan_Setup_%VERSION%.exe').Length/1MB }; ('설치 후 용량(dist): {0:N1} MB, 설치 파일: {1:N1} MB' -f $d,$s) | Tee-Object build\build_report.txt"
 echo.
 echo 완료: %DIST%\PI-SCAN.exe
 exit /b 0

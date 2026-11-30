@@ -1,4 +1,4 @@
-"""PI-SCAN 진입점: pywebview 창 + 화면(JS) 연결 (설계서 5.4).
+"""PI-Scan 진입점: pywebview 창 + 화면(JS) 연결 (설계서 5.4).
 
     python app.py              # 데스크톱 창 (pywebview, Windows 는 WebView2)
     python app.py --browser    # 개발·화면 시험용: 127.0.0.1 전용 로컬 서버 (DECISIONS D-08)
@@ -259,7 +259,7 @@ class Api:
             return {"error": "지원하지 않는 형식입니다."}
         if not self._scanner.files:
             return {"error": "저장할 검사 결과가 없습니다."}
-        name = time.strftime(f"PI-SCAN_검사결과_%Y%m%d_%H%M.{fmt}")
+        name = time.strftime(f"PI-Scan_검사결과_%Y%m%d_%H%M.{fmt}")
         if self._window is not None:
             r = self._window.create_file_dialog(_dialog_type("save"), save_filename=name, file_types=(EXPORT_TYPES[fmt],))
             path = (r[0] if isinstance(r, (list, tuple)) and r else r) or None

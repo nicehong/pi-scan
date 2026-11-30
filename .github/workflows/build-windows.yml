@@ -1,5 +1,5 @@
 # GitHub 에서 Windows 설치 파일 자동 빌드 — PC 에 빌드 도구를 설치하지 않아도 됨
-# 저장소의 Actions 탭 → "Windows 빌드" → Run workflow → 끝나면 Artifacts 에서 PI-SCAN-Setup 내려받기
+# 저장소의 Actions 탭 → "Windows 빌드" → Run workflow → 끝나면 Artifacts 에서 PI-Scan-Setup 내려받기
 name: Windows 빌드
 on:
   workflow_dispatch:
@@ -41,12 +41,12 @@ jobs:
       - name: 설치 파일 올리기
         uses: actions/upload-artifact@v6
         with:
-          name: PI-SCAN-Setup
+          name: PI-Scan-Setup
           path: installer/Output/*.exe
       - name: 압축 해제형(폴더) 올리기
         uses: actions/upload-artifact@v6
         with:
-          name: PI-SCAN-portable
+          name: PI-Scan-portable
           path: dist/PI-SCAN/
       - name: 빌드 기록 올리기
         if: always()
@@ -65,7 +65,7 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           $setup = Get-ChildItem installer/Output/*.exe | Select-Object -First 1
-          $zip = "PI-SCAN_$($env:TAG.TrimStart('v'))_portable.zip"
+          $zip = "PI-Scan_$($env:TAG.TrimStart('v'))_portable.zip"
           Compress-Archive -Path dist/PI-SCAN/* -DestinationPath $zip -CompressionLevel Optimal
           $lines = foreach ($f in @($setup.FullName, (Resolve-Path $zip).Path)) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
           $lines | Set-Content -Encoding utf8 SHA256SUMS.txt

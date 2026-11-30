@@ -417,7 +417,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
         first = group[0]
         folder = os.path.dirname(os.path.abspath(first))
         if bundle and len(group) > 1:
-            out = _unique(os.path.join(folder, time.strftime("PI-SCAN_암호화보관_%Y%m%d_%H%M.zip")))
+            out = _unique(os.path.join(folder, time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")))
         else:
             out = _unique(os.path.splitext(os.path.abspath(first))[0] + "_암호화.zip")
         names, digests = {}, {}

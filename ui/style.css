@@ -1,4 +1,4 @@
-/* PI-SCAN 화면 — 시스템 테마(밝게·어둡게)를 따른다. 원격 글꼴·스크립트를 쓰지 않는다. */
+/* PI-Scan 화면 — 시스템 테마(밝게·어둡게)를 따른다. 원격 글꼴·스크립트를 쓰지 않는다. */
 :root {
   --bg: #F4F6F9; --surface: #FFFFFF; --surface2: #F8FAFC; --line: #E2E8F0; --line2: #CBD5E1;
   --text: #14202B; --muted: #566475;

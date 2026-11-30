@@ -1,4 +1,4 @@
-"""PI-SCAN 명령줄 검사 (테스트·자동화용).
+"""PI-Scan 명령줄 검사 (테스트·자동화용).
 
     python cli.py 검사경로 [검사경로 ...] -o result.xlsx [--min-grade suspect|likely|sure] [--workers N]
 """

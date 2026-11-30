@@ -49,7 +49,7 @@ def iter_segments(path: str, settings: dict):
 
 
 def _check_zip(path: str):
-    """암호가 걸린 zip(예: PI-SCAN 의 '암호화 보관' 결과)은 사유를 따로 알려 준다."""
+    """암호가 걸린 zip(예: PI-Scan 의 '암호화 보관' 결과)은 사유를 따로 알려 준다."""
     import zipfile
     try:
         with zipfile.ZipFile(path) as z:

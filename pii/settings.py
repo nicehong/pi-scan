@@ -6,7 +6,7 @@ import json
 import os
 import sys
 
-from . import APP_NAME
+from . import APP_ID
 
 GRADES = ("sure", "likely", "suspect")
 GRADE_LABEL = {"sure": "확실", "likely": "가능성 높음", "suspect": "의심"}
@@ -28,7 +28,7 @@ def resource_dir() -> str:
 
 def data_dir() -> str:
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, APP_NAME)
+    return os.path.join(base, APP_ID)
 
 
 def settings_path() -> str:

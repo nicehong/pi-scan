@@ -22,7 +22,7 @@ class ApiTest(unittest.TestCase):
 
     def test_init_payload(self):
         info = self.api.init()
-        self.assertEqual(info["app"], "PI-SCAN")
+        self.assertEqual(info["app"], "PI-Scan")
         self.assertEqual(len(info["catalog"]), 19)
         self.assertIn("A", info["categories"])
         self.assertIn("rrn", info["guidance"])

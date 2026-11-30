@@ -1,4 +1,4 @@
-/* PI-SCAN 화면 동작 (화면 개편판).
+/* PI-Scan 화면 동작 (화면 개편판).
    Python 과는 pywebview js_api(데스크톱) 또는 로컬 API(개발용 브라우저 모드)로 통신한다. */
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -392,7 +392,7 @@ function nextSteps(s) {
   if (s.sensitive_files) add("sensitive", "민감정보");
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.files_protected) out.push(`<li><span class="lab">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개 — 정보보안 담당자에게 PI-SCAN 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.</span></li>`);
+  if (s.files_protected) out.push(`<li><span class="lab">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개 — 정보보안 담당자에게 PI-Scan 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
@@ -611,7 +611,7 @@ async function renderFilePane(index) {
     return;
   }
   if (f.status === "cannot" || f.status === "clean") {
-    const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-SCAN 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
+    const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
     const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
       : `<strong>검사하지 못했습니다</strong><br>${esc(f.message)}${f.protected ? drm : ""}`;
     $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>`;
@@ -712,9 +712,9 @@ function confirmEncrypt(files) {
     <input type="password" id="encPw2" autocomplete="new-password">
     ${files.length > 1 ? `<fieldset class="encmode"><legend>압축 파일 만드는 방식</legend>
       <label class="check"><input type="radio" name="encMode" value="each" checked><span><b>파일마다 따로</b> (기본) — 각 파일 옆에 <code>파일이름_암호화.zip</code></span></label>
-      <label class="check"><input type="radio" name="encMode" value="bundle" id="encBundle"><span><b>하나로 묶기</b> — 첫 파일의 폴더에 <code>PI-SCAN_암호화보관_날짜_시각.zip</code> 1개. 폴더가 달라도 한곳에 모이고, 같은 이름은 (2)를 붙입니다</span></label>
+      <label class="check"><input type="radio" name="encMode" value="bundle" id="encBundle"><span><b>하나로 묶기</b> — 첫 파일의 폴더에 <code>PI-Scan_암호화보관_날짜_시각.zip</code> 1개. 폴더가 달라도 한곳에 모이고, 같은 이름은 (2)를 붙입니다</span></label>
     </fieldset>` : ""}
-    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-SCAN 은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
+    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-Scan 은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
     <p class="muted small" id="encMsg" role="alert"></p>`;
   openAct(`암호화 보관 — ${fmt(files.length)}개 파일`, body, true, "암호화 보관", false, async (reason) => {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
