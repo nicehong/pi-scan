@@ -229,6 +229,47 @@ class SameValueTest(unittest.TestCase):
         self.assertEqual(data[("b.txt", "1번째 줄")], (1, 1))
 
 
+class RevealTest(unittest.TestCase):
+    """D-45 [검출 값 보기]: 파일에서 다시 읽어 한 건만 돌려주고, 저장·기록하지 않는다."""
+    setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan
+
+    def test_reveal_value_and_masked_context(self):
+        self._w("a.txt", "안내문\n성명: 홍길동 연락처 010-2345-6789 로 문의\n")
+        files = self._scan()
+        fi = files["a.txt"]["index"]
+        items = self.api.get_findings(fi)["items"]
+        mob = next(x for x in items if x["type_id"] == "mobile")
+        r = self.api.reveal_value(fi, mob["seq"])
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(r["value"], "010-2345-6789")
+        self.assertIn("연락처", r["before"])
+        self.assertNotIn("홍길동", r["before"])                    # 문맥 속 다른 검출(이름)은 가림
+        self.assertIn("홍*동", r["before"])
+        # 결과·조치 이력·로그 어디에도 원래 값이 남지 않음
+        import glob
+        blobs = [json.dumps(self.api._scanner.files, ensure_ascii=False)]
+        for p in glob.glob(os.path.join(self.appdata, "PI-SCAN", "**", "*"), recursive=True):
+            if os.path.isfile(p):
+                with open(p, "rb") as fh:
+                    blobs.append(fh.read().decode("utf-8", "ignore"))
+        self.assertFalse(any("010-2345-6789" in b for b in blobs))
+
+    def test_reveal_refused_when_file_changed_or_disabled(self):
+        p = self._w("b.txt", "연락처 010-2345-6789\n")
+        files = self._scan()
+        fi = files["b.txt"]["index"]
+        seq = self.api.get_findings(fi)["items"][0]["seq"]
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-9999-1111\n")                      # 같은 자리, 다른 값
+        self.assertIn("달라", self.api.reveal_value(fi, seq)["error"])
+        os.remove(p)
+        self.assertIn("찾을 수 없습니다", self.api.reveal_value(fi, seq)["error"])
+        from pii import settings as cfg
+        s = cfg.load(); s["allow_reveal"] = False; cfg.save(s)
+        self.assertIn("꺼져", self.api.reveal_value(fi, seq)["error"])
+        self.assertIn("error", self.api.reveal_value(fi, 999))
+
+
 class EncryptTest(unittest.TestCase):
     PW = "Secret#2026"
     setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan

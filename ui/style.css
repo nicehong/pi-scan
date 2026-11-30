@@ -286,3 +286,11 @@ table.plain th { color: var(--muted); }
 .encmode legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
 .encmode .check { display: flex; gap: 6px; align-items: flex-start; margin: 5px 0; line-height: 1.55; }
 .encmode code { font-size: 11px; }
+
+/* 검출 값 보기 (D-45) */
+.reveal { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line2); }
+.reveal.on { background: var(--warn-soft); border: 1px solid var(--warn-line); border-radius: 6px; padding: 6px 10px; }
+.reveal .rv-val { font-size: 14px; font-weight: 700; color: var(--text); background: transparent; user-select: text; }
+.reveal .rv-ctx { color: var(--muted); }
+.reveal .rv-ctx mark { background: var(--warn-line); color: var(--text); border-radius: 3px; padding: 0 2px; }
+.reveal .rv-err { color: var(--danger); }

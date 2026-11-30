@@ -80,6 +80,7 @@ class Finding:
             "type_id": self.type_id, "type_name": self.type_name, "category": self.category,
             "grade": self.grade, "masked": self.masked, "evidence": list(self.evidence),
             "location": self.location, "column": self.column, "record_id": self.record_id,
+            "start": self.start, "end": self.end,          # 레코드 안 글자 위치(값 아님) — [검출 값 보기]가 파일에서 다시 찾을 때 씀
             "sensitive_tags": list(self.sensitive_tags), "combo": self.combo, "risk": self.risk,
             "vh": self.vh, "fp": self.fp,
         }

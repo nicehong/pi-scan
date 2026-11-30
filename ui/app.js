@@ -376,7 +376,7 @@ async function renderSummaryPane() {
   const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group }; renderPane(); };
 }
 function tableHead(all) {
-  return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span>가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
+  return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
 }
 // 오탐 버튼에 마우스를 올리면 나오는 설명 (범위 차이)
 const FP_TIP = {
@@ -384,6 +384,43 @@ const FP_TIP = {
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.\n다른 파일의 같은 값은 그대로 검출합니다.",
   value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
 };
+// [검출 값 보기] (D-45): 한 건만, 파일에서 다시 읽어, 15초 동안. 값은 화면 요소에만 두고 저장하지 않는다
+const REVEAL_SEC = 15;
+function revealHtml(x) {
+  if (S.settings && S.settings.allow_reveal === false)
+    return `<div class="reveal"><b>검출 값</b> <span class="muted small">검출 값 보기가 꺼져 있습니다 (설정 › 결과 기준)</span></div>`;
+  return `<div class="reveal" data-rv-fi="${x.file_index}" data-rv-seq="${x.seq}"><b>검출 값</b>
+    <button class="btn sm" data-reveal="1" title="파일을 다시 읽어 이 한 건의 원래 값과 앞뒤 문맥을 ${REVEAL_SEC}초 동안 보여 줍니다. 저장·기록되지 않습니다.">검출 값 보기</button>
+    <span class="muted small">파일을 다시 읽어 이 한 건만 ${REVEAL_SEC}초 동안 보여 줍니다</span></div>`;
+}
+function hideReveal(box) {
+  if (!box) return;
+  clearInterval(box._t); box._t = null;
+  if (!box.isConnected) return;               // 화면이 바뀌어 이미 사라진 경우
+  const x = { file_index: box.dataset.rvFi, seq: box.dataset.rvSeq };
+  box.outerHTML = revealHtml(x);
+}
+function hideAllReveals() { document.querySelectorAll(".reveal.on").forEach(hideReveal); }
+async function showReveal(box) {
+  const btn = box.querySelector("[data-reveal]"); if (btn) { btn.disabled = true; btn.textContent = "읽는 중…"; }
+  let r;
+  try { r = await call("reveal_value", +box.dataset.rvFi, +box.dataset.rvSeq); } catch (e) { r = { error: "읽지 못했습니다" }; }
+  if (!r || !r.ok) {
+    box.innerHTML = `<b>검출 값</b> <span class="small rv-err">${esc((r && r.error) || "읽지 못했습니다")}</span>`;
+    return;
+  }
+  let left = REVEAL_SEC;
+  box.classList.add("on");
+  box.innerHTML = `<b>검출 값</b> <code class="rv-val"></code> <button class="btn sm" data-unreveal="1">지금 가리기</button> <span class="muted small rv-left"></span>
+    <br><b>앞뒤 문맥</b> <span class="rv-ctx"><span></span><mark></mark><span></span></span>`;
+  // 파일에서 읽은 값은 HTML 로 해석되지 않게 textContent 로만 넣는다
+  box.querySelector(".rv-val").textContent = r.value;
+  const ctx = box.querySelectorAll(".rv-ctx > *");
+  ctx[0].textContent = r.before; ctx[1].textContent = r.value; ctx[2].textContent = r.after;
+  const tick = () => { box.querySelector(".rv-left").textContent = `${left}초 뒤 다시 가림`; if (left-- <= 0) hideReveal(box); };
+  tick(); box._t = setInterval(tick, 1000);
+  r.value = r.before = r.after = "";
+}
 function locSummary(locs, n) {
   // '13번째 줄' · '16번째 줄' → '13·16번째 줄' 처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
   const m = locs.map((l) => /^(\d+)(번째 [^,]+)/.exec(l));
@@ -422,6 +459,7 @@ function rowHtml(x, all) {
       <b>근거 조문</b> ${esc(S.info.type_basis[x.type_id] || "")}<br>
       <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.same_record_total > x.same_record.length ? ` 외 ${fmt(x.same_record_total - x.same_record.length)}건` : "") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
       ${sameLocs}${others}
+      ${x.seq !== undefined ? revealHtml(x) : ""}
       ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
       ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
       ${x.fp ? `<br><b>처리 상태</b> ${esc(x.fp)}` : ""}
@@ -438,6 +476,10 @@ function bindPane() {
       if (r && r.error) toast(r.error, 4500);
       return;
     }
+    const rv = e.target.closest("[data-reveal]"), urv = e.target.closest("[data-unreveal]");
+    if (rv) { e.stopPropagation(); return showReveal(rv.closest(".reveal")); }
+    if (urv) { e.stopPropagation(); return hideReveal(urv.closest(".reveal")); }
+    if (e.target.closest(".reveal")) return;
     const gf = e.target.closest("[data-gofile]");
     if (gf) { e.stopPropagation(); S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group }; renderFileList(); return renderPane(); }
     const fpb = e.target.closest("[data-fp]");
@@ -458,6 +500,7 @@ function bindPane() {
     if (row) {
       const id = row.dataset.row, more = pane.querySelector(`[data-more="${id}"]`), open = more.hidden;
       more.hidden = !open; row.setAttribute("aria-expanded", String(open));
+      if (!open) more.querySelectorAll(".reveal.on").forEach(hideReveal);   // 접으면 바로 가림
       const b = row.querySelector("[data-expand]"); if (b) b.setAttribute("aria-expanded", String(open));
     }
   };
@@ -493,7 +536,7 @@ async function renderAllPane() {
     ${typeChips(s.by_type, S.pane.type)}
     ${filtersHtml(s.by_type.map((t) => ({ id: t.id, name: t.name, n: t.count })))}
     <div class="tbl all">${tableHead(true)}<div id="rows"></div>
-      <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·같은 줄의 다른 검출이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
+      <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
   $("backSum").onclick = () => { S.sel = "summary"; renderFileList(); renderPane(); };
   bindPane();
   const reload = () => loadRows(null, true, true);
@@ -535,7 +578,7 @@ async function renderFilePane(index) {
   $("pane").innerHTML = head + typeChips(list, S.pane.type, f.counts) +
     filtersHtml(list.map((t) => ({ id: t.id, name: t.name, n: f.counts[t.id] }))) +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
-      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·같은 줄의 다른 검출이 펼쳐집니다</span>
+      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>
       <button class="btn sm" id="rowMore">더 보기</button></div></div>`;
   bindPane();
   const reload = () => loadRows(index, false, true);
@@ -770,6 +813,7 @@ function fillSettings(s) {
   $("setGrade").value = s.min_grade; $("setMaxMb").value = s.max_file_mb; $("setPiiRows").value = s.pii_file_min_rows; $("setCap").value = s.max_findings_per_file;
   $("setExclude").value = (s.exclude_dirs || []).join("\n");
   $("setNeg").value = (s.neg_keywords || []).join("\n");
+  $("setReveal").checked = s.allow_reveal !== false;
   $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
   $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
   document.querySelectorAll('input[name="setTheme"]').forEach((r) => (r.checked = r.value === (s.theme || "auto")));
@@ -792,6 +836,7 @@ $("setSave").onclick = async () => {
     max_findings_per_file: Math.max(100, parseInt($("setCap").value, 10) || 2000),
     exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
+    allow_reveal: $("setReveal").checked,
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
   });

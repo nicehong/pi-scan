@@ -409,6 +409,21 @@ class Api:
         from pii import actions as A
         return {"message": A.check_password(password or "")}
 
+    def reveal_value(self, file_index, seq):
+        """[검출 값 보기] (D-45): 한 건의 원래 값을 파일에서 다시 읽어 돌려준다.
+        저장·로그·조치 이력에 남기지 않는다(사용자 결정 2026-11-30). 화면은 15초 뒤 다시 가린다."""
+        if not cfg.load().get("allow_reveal", True):
+            return {"error": "검출 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
+        if self._scanner.running:
+            return {"error": "검사가 끝난 뒤 볼 수 있습니다."}
+        try:
+            fi, sq = int(file_index), int(seq)
+            if not (0 <= fi < len(self._scanner.files)) or not (0 <= sq < len(self._scanner.files[fi]["findings"])):
+                return {"error": "검출을 찾을 수 없습니다."}
+        except (TypeError, ValueError):
+            return {"error": "검출을 찾을 수 없습니다."}
+        return self._scanner.reveal(fi, sq)
+
     def mark_finding(self, file_index, seq, scope, reason=""):
         """검출 하나를 오탐 처리: scope = location(이 파일·이 위치) / value(이 값은 어디서나 제외)"""
         from pii import actions as A

@@ -621,6 +621,66 @@ class Scanner:
             x.pop("vh", None)                                   # 값 지문은 화면에 보내지 않는다
         return {"total": total, "offset": offset, "limit": limit, "items": page, "grouped": bool(group)}
 
+    # ------------------------------------------------------------ 검출 값 보기 (D-45)
+    REVEAL_CONTEXT = 30
+
+    def reveal(self, file_index: int, seq: int) -> dict:
+        """검출 한 건의 원래 값과 앞뒤 문맥을 파일에서 **지금** 다시 읽어 돌려준다.
+        결과에는 원래 값을 저장하지 않으므로 매번 파일을 다시 읽는다. 돌려준 값은 어디에도 저장·기록하지 않는다.
+        - 검사 때와 같은 위치·같은 값(값 지문 비교)일 때만 보여 준다.
+        - 앞뒤 문맥 안의 다른 검출 값은 가린 값으로 바꿔 보여 준다."""
+        from .actions import value_hash
+        from .detectors import normalize as _norm
+        f = self.files[int(file_index)]
+        if f["status"] in ("removed", "excepted"):
+            return {"error": "조치·예외 처리한 파일이라 보여 줄 수 없습니다."}
+        x = f["findings"][int(seq)]
+        if "start" not in x:
+            return {"error": "이전 버전에서 검사한 결과입니다. [다시 검사]한 뒤 확인하세요."}
+        path = f["path"]
+        if not os.path.exists(long_path(path)):
+            return {"error": "파일을 찾을 수 없습니다."}
+        opts = dict(self.options)
+        key = (opts.get("_exceptions") or {}).get("key", "")
+        changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
+        try:
+            for seg in iter_segments(long_path(path), opts):
+                if seg.record_id < x["record_id"]:
+                    continue
+                if seg.record_id != x["record_id"]:
+                    return changed
+                s, e = x["start"], x["end"]
+                text = seg.text
+                if e > len(text) or seg.locate(s, e)[0] != x["location"]:
+                    return changed
+                value = text[s:e]
+                if key and x.get("vh") and value_hash(bytes.fromhex(key), x["type_id"], _norm(value)) != x["vh"]:
+                    return changed
+                n = self.REVEAL_CONTEXT
+                b0, a1 = max(0, s - n), min(len(text), e + n)
+                # 문맥 안의 다른 검출은 가린 값으로
+                spans = sorted((y["start"], y["end"], y["masked"]) for j, y in enumerate(f["findings"])
+                               if j != int(seq) and y["record_id"] == x["record_id"] and "start" in y
+                               and y["end"] > b0 and y["start"] < a1 and not (y["start"] < e and s < y["end"]))
+
+                def piece(lo, hi):
+                    out, pos = [], lo
+                    for ys, ye, ym in spans:
+                        if ye <= lo or ys >= hi:
+                            continue
+                        out.append(text[pos:max(pos, ys)])
+                        out.append(ym)
+                        pos = max(pos, ye)
+                    out.append(text[pos:hi] if pos < hi else "")
+                    return "".join(out).replace("\t", " | ").replace("\r", " ").replace("\n", " ")
+                return {"ok": True, "value": value, "before": ("…" if b0 > 0 else "") + piece(b0, s),
+                        "after": piece(e, a1) + ("…" if a1 < len(text) else ""), "type_name": x["type_name"]}
+        except CannotScan as err:
+            return {"error": f"파일을 다시 읽지 못했습니다 ({err})"}
+        except Exception as err:          # 원래 값이 오류 문구에 섞이지 않게 종류만 알린다
+            return {"error": f"파일을 다시 읽지 못했습니다 ({type(err).__name__})"}
+        return changed
+
     def same_value_seqs(self, file_index: int, seq: int) -> list:
         """이 파일에서 seq 검출과 같은 값(같은 항목)인 검출 번호들 — '이 파일의 같은 값 모두 오탐'용 (B-01 ④)."""
         f = self.files[int(file_index)]

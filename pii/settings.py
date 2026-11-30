@@ -75,6 +75,7 @@ DEFAULTS = {
     "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
+    "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
 }
 
 
