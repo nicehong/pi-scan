@@ -24,18 +24,18 @@ jobs:
         shell: cmd
         run: build.bat
       - name: 설치 파일 올리기
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: PI-SCAN-Setup
           path: installer/Output/*.exe
       - name: 압축 해제형(폴더) 올리기
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: PI-SCAN-portable
           path: dist/PI-SCAN/
       - name: 빌드 기록 올리기
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: build-report
           path: |
