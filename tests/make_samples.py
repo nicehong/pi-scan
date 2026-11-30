@@ -261,19 +261,34 @@ def make_pptx():
 
 
 # ------------------------------------------------------------------ 6. PDF (+ 암호 PDF)
-def make_pdf():
+def _pdf_font() -> str:
+    """PDF 용 한글 글꼴 이름. reportlab 은 PostScript 윤곽선 글꼴(RHEL 계열의 Noto Sans CJK .ttc 등)을 못 쓰므로,
+    그때는 글꼴 파일이 필요 없는 reportlab 내장 한글 CID 글꼴(HYGothic-Medium)로 바꾼다.
+    PI_SCAN_SAMPLE_CID=1 이면 일부러 CID 글꼴을 쓴다(대체 경로 시험용)."""
     from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfbase.ttfonts import TTFError, TTFont
+    if os.environ.get("PI_SCAN_SAMPLE_CID") != "1":
+        try:
+            pdfmetrics.registerFont(TTFont("KR", FONT, subfontIndex=0) if FONT.lower().endswith(".ttc") else TTFont("KR", FONT))
+            return "KR"
+        except TTFError:
+            pass
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    pdfmetrics.registerFont(UnicodeCIDFont("HYGothic-Medium"))
+    return "HYGothic-Medium"
+
+
+def make_pdf():
     from reportlab.pdfgen import canvas
-    pdfmetrics.registerFont(TTFont("KR", FONT, subfontIndex=0) if FONT.lower().endswith(".ttc") else TTFont("KR", FONT))
+    kr = _pdf_font()
     path = os.path.join(OUT, "06_재직증명서.pdf")
     c = canvas.Canvas(path)
-    c.setFont("KR", 12)
+    c.setFont(kr, 12)
     lines = ["재직증명서", f"성명: {name()}", f"주민등록번호: {rrn()}", f"주소: {addr()[0]}", "발급일 2026-11-30"]
     for i, ln in enumerate(lines):
         c.drawString(72, 760 - i * 24, ln)
     c.showPage()
-    c.setFont("KR", 12)
+    c.setFont(kr, 12)
     c.drawString(72, 760, f"연락처 {mobile()}")
     c.drawString(72, 736, f"환불 계좌: 국민은행 {account()} 예금주 {name()}")
     c.save()

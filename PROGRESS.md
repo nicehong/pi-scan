@@ -110,3 +110,8 @@
 - ⑥ B-05 완료: docs/PORTING_LINUX.md, .github/workflows/test-linux.yml(Ubuntu 24.04 py3.11·3.12 필수 + Rocky 9 참고용), 리눅스 휴지통 .trashinfo, 가상 파일 시스템 제외(D-40), 시험용 엑셀 도구 3.11 호환. Python 3.11 venv 에서 시험 82개 통과 확인, 3.9 는 Pillow 13 때문에 불가
 - ⑦ 마무리 완료: 버전 0.5.0(pii/__init__.py·build.bat·pi-scan.iss), README·도움말, DECISIONS D-40~D-44, BACKLOG 전부 '반영', PLAN 해야 할 일 상태 갱신, PERF 엑셀 비교. 시험: Python 3.13 82개·3.11 82개 통과(건너뜀 2: Windows 전용), 정확도 A 재현율·A/B 정밀도·위치 1.0
 - 남은 확인(사용자): GitHub 에서 Windows 빌드 실행 → 0.5.0 설치 후 같은 값 묶기·암호화 진행 창 확인, 성능 기록(build-report/perf_windows.md) 확인, '리눅스 시험' 작업 첫 실행 결과 확인
+
+## GitHub 반영 (2026-11-30)
+- 브랜치 release-0.5.0 으로 올림 (GitHub main 0.4.1 위에 커밋 1개 + 후속 수정). main 은 그대로
+- Windows 빌드 성공(10분). 첫 자동 측정: 빌드 서버 2코어라 작업자 1개 → 문서·CSV 목표 미달(서버 사양), 메모리 통과, 설치 파일 354.8MB / 설치 후 195.7MB (docs/PERF.md)
+- 리눅스 시험: Ubuntu 3.11·3.12 통과. Rocky 9(참고용)는 시험 샘플 PDF 글꼴(Noto CJK .ttc, PostScript 윤곽선)을 reportlab 이 못 읽어 실패 → make_samples 에 reportlab 내장 한글 CID 글꼴 대체 경로 추가(이 경로로 만든 PDF 도 정답과 같게 검출 확인)
