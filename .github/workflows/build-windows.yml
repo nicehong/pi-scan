@@ -3,6 +3,11 @@
 name: Windows 빌드
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "이미 게시한 릴리스에 설치 파일을 붙일 때 그 태그 (예: v0.5.5). 비우면 빌드만"
+        required: false
+        default: ""
   # GitHub 화면에서 릴리스(Releases)를 '게시'하면 빌드해 설치 파일을 그 릴리스에 자동으로 붙인다
   release:
     types: [published]
@@ -57,12 +62,12 @@ jobs:
             build/build_report.txt
             build/selftest.json
             build/perf_windows.md
-      - name: 릴리스에 설치 파일 붙이기 (릴리스를 게시했을 때만)
-        if: github.event_name == 'release'
+      - name: 릴리스에 설치 파일 붙이기 (릴리스를 게시했거나 release_tag 를 줬을 때)
+        if: github.event_name == 'release' || inputs.release_tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
           $setup = Get-ChildItem installer/Output/*.exe | Select-Object -First 1
           $zip = "PI-Scan_$($env:TAG.TrimStart('v'))_portable.zip"
