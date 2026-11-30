@@ -272,6 +272,46 @@ class RevealTest(unittest.TestCase):
         self.assertIn("error", self.api.reveal_value(fi, 999))
 
 
+class FileTypeTest(unittest.TestCase):
+    """D-48 설정 › 파일 형식: 끈 형식은 목록에서 빼고 수를 센다. 직접 고른 파일은 검사."""
+    setUp, tearDown, _w = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w
+
+    def _scan(self, groups, targets=None):
+        from pii.settings import defaults
+        s = defaults()
+        s["workers"] = 1
+        s["file_groups"] = groups
+        self.api._scanner.start(targets or [self.tmp], s)
+        self.api._scanner.wait()
+        return {f["name"]: f for f in self.api._scanner.files}
+
+    def test_skip_disabled_groups(self):
+        self._w("메모.txt", "연락처 010-1234-5678\n")
+        for n in ("a.png", "b.jpg", "c.mp4", "d.zip"):
+            with open(os.path.join(self.tmp, n), "wb") as fh:
+                fh.write(b"0" * 10)
+        files = self._scan(["text", "csv", "excel", "word", "ppt", "pdf", "hwp", "html"])   # '문서만'
+        self.assertEqual(sorted(files), ["메모.txt"])
+        s = self.api._scanner.summary()
+        self.assertEqual(s["skipped_by_type_total"], 4)
+        self.assertEqual({x["group"]: x["count"] for x in s["skipped_by_type"]}, {"image": 2, "video": 1, "zip": 1})
+        files = self._scan(None)                                                             # 전부
+        self.assertEqual(len(files), 5)
+        self.assertEqual(self.api._scanner.summary()["skipped_by_type_total"], 0)
+
+    def test_explicit_file_scanned_even_if_group_off(self):
+        p = os.path.join(self.tmp, "직접.png")
+        with open(p, "wb") as fh:
+            fh.write(b"0" * 10)
+        files = self._scan(["text"], [p])
+        self.assertIn("직접.png", files)
+
+    def test_settings_normalize(self):
+        from pii import settings as cfg
+        self.assertIsNone(cfg.normalize({})["file_groups"])
+        self.assertEqual(cfg.normalize({"file_groups": ["image", "없는것", "text"]})["file_groups"], ["text", "image"])
+
+
 class EncryptTest(unittest.TestCase):
     PW = "Secret#2026"
     setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan

@@ -163,6 +163,7 @@
       <button role="tab" data-tab="types" class="on">탐지 항목</button>
       <button role="tab" data-tab="result">결과 기준</button>
       <button role="tab" data-tab="folders">폴더 제외</button>
+      <button role="tab" data-tab="ftypes">파일 형식</button>
       <button role="tab" data-tab="read">CSV·글자 인식</button>
       <button role="tab" data-tab="view">화면</button>
       <button role="tab" data-tab="except">예외·오탐</button>
@@ -191,6 +192,14 @@
       <section data-panel="folders" hidden>
         <p class="muted">숨김·시스템 폴더와 아래 이름의 폴더는 검사하지 않습니다. 한 줄에 하나씩 적습니다.</p>
         <textarea id="setExclude" rows="12" aria-label="제외할 폴더 이름"></textarea>
+      </section>
+      <section data-panel="ftypes" hidden>
+        <p class="muted">검사할 파일 형식을 고릅니다. 끈 형식은 목록에 넣지 않고 건너뛰며, 건너뛴 수는 결과 요약과 엑셀 '요약'에 남습니다. 직접 골라 넣은 파일은 형식과 관계없이 검사합니다.</p>
+        <div class="row wrap" style="gap:6px;margin:6px 0 10px">
+          <button class="btn sm" id="ftAll">모두 켜기</button>
+          <button class="btn sm" id="ftFast" title="이미지·동영상·자막·압축을 끄고 문서만 검사합니다">문서만 (빠르게)</button>
+        </div>
+        <div class="ftypes" id="ftList"></div>
       </section>
       <section data-panel="read" hidden>
         <div class="form">

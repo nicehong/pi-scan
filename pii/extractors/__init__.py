@@ -30,6 +30,32 @@ VIDEO_EXT = {".mp4", ".avi", ".mov", ".wmv", ".mkv", ".m4v", ".mpg", ".mpeg", ".
 SUPPORTED_EXT = set(EXTRACTORS) | ARCHIVE_EXT | VIDEO_EXT
 TABLE_EXT = {".csv", ".tsv", ".xlsx", ".xlsm", ".xls"}
 
+# 설정 › 파일 형식에서 켜고 끄는 묶음 (D-48). (id, 이름, 확장자, 안내)
+FILE_GROUPS = [
+    ("text", "텍스트", sorted(TEXT_EXT), ""),
+    ("csv", "CSV·TSV", [".csv", ".tsv"], ""),
+    ("excel", "엑셀", [".xlsx", ".xlsm", ".xls"], ""),
+    ("word", "워드", [".docx"], ""),
+    ("ppt", "파워포인트", [".pptx"], ""),
+    ("pdf", "PDF", [".pdf"], "스캔한 PDF 의 글자 인식은 '이미지·스캔 PDF 속 글자 읽기' 설정을 따릅니다"),
+    ("hwp", "한글", [".hwp", ".hwpx"], ""),
+    ("html", "웹 문서", sorted(HTML_EXT - {".mht"}), ""),
+    ("image", "이미지", sorted(IMAGE_EXT), "글자 인식으로 읽어 파일마다 몇 초씩 걸립니다 — 가장 느림"),
+    ("subtitle", "자막", sorted(SUB_EXT), ""),
+    ("video", "동영상", sorted(VIDEO_EXT), "내용은 읽지 않고 결과에 '검사하지 않음'으로만 남깁니다"),
+    ("zip", "압축", sorted(ARCHIVE_EXT), "내용은 읽지 않고 암호가 걸렸는지만 표시합니다"),
+]
+GROUP_OF_EXT = {e: g for g, _, exts, _ in FILE_GROUPS for e in exts}
+GROUP_NAME = {g: n for g, n, _, _ in FILE_GROUPS}
+
+
+def allowed_ext(groups) -> set:
+    """켜 둔 묶음의 확장자. groups 가 None 이면 전부."""
+    if groups is None:
+        return set(SUPPORTED_EXT)
+    on = set(groups)
+    return {e for g, _, exts, _ in FILE_GROUPS if g in on for e in exts}
+
 FORMAT_NAME = {
     **{e: "텍스트" for e in TEXT_EXT}, ".html": "HTML", ".htm": "HTML", ".xhtml": "HTML", ".csv": "CSV", ".tsv": "CSV", ".xlsx": "엑셀", ".xlsm": "엑셀", ".xls": "엑셀(구형)",
     ".docx": "워드", ".pptx": "파워포인트", ".pdf": "PDF", ".hwpx": "한글", ".hwp": "한글(구형)",

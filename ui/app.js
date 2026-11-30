@@ -115,10 +115,27 @@ async function init() {
   const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
 }
 
+// 설정 › 파일 형식 (D-48)
+const FAST_OFF = ["image", "video", "subtitle", "zip"];
+function renderFileTypes(on) {
+  const defs = (S.info && S.info.file_groups) || [];
+  const set = on ? new Set(on) : new Set(defs.map((g) => g.id));
+  $("ftList").innerHTML = defs.map((g) => `<label class="check ft"><input type="checkbox" data-ft="${g.id}" ${set.has(g.id) ? "checked" : ""}>
+      <span><b>${esc(g.name)}</b> <span class="muted small">${esc(g.exts.join(" "))}</span>${g.note ? `<br><span class="small ${g.id === "image" ? "warn-t" : "muted"}">${esc(g.note)}</span>` : ""}</span></label>`).join("");
+}
+function readFileTypes() {
+  const boxes = [...document.querySelectorAll("#ftList [data-ft]")];
+  const on = boxes.filter((b) => b.checked).map((b) => b.dataset.ft);
+  return on.length === boxes.length ? null : on;          // 전부 켜면 null(앞으로 새 형식이 생겨도 검사)
+}
+$("ftAll").onclick = () => document.querySelectorAll("#ftList [data-ft]").forEach((b) => (b.checked = true));
+$("ftFast").onclick = () => document.querySelectorAll("#ftList [data-ft]").forEach((b) => (b.checked = !FAST_OFF.includes(b.dataset.ft)));
 function renderSetSummary() {
   const s = S.settings, n = s.enabled_types.length;
   const grade = { suspect: "의심까지", likely: "가능성 높음까지", sure: "확실만" }[s.min_grade];
-  $("setSummary").textContent = `검사 항목 ${n}종 · 결과 등급 ${grade} · 이미지 글자 읽기 ${s.ocr_enabled ? "켬" : "끔"}`;
+  const total = ((S.info && S.info.file_groups) || []).length;
+  const ft = s.file_groups ? ` · 파일 형식 ${s.file_groups.length}/${total}종` : "";
+  $("setSummary").textContent = `검사 항목 ${n}종 · 결과 등급 ${grade} · 이미지 글자 읽기 ${s.ocr_enabled ? "켬" : "끔"}${ft}`;
 }
 
 // ------------------------------------------------------------------ 검사 대상 모으기
@@ -396,6 +413,7 @@ function nextSteps(s) {
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
+  if (s.skipped_by_type_total) out.push(`<li><span class="lab info">형식 제외</span><span>설정 › 파일 형식에서 끈 형식의 파일 ${fmt(s.skipped_by_type_total)}개는 검사하지 않았습니다 (${esc(s.skipped_by_type.map((x) => `${x.name} ${fmt(x.count)}`).join(", "))}).</span></li>`);
   if (s.files_video) out.push(`<li><span class="lab info">동영상</span><span>동영상 ${fmt(s.files_video)}개는 장면 속 글자를 검사하지 않았습니다(같은 이름의 자막 파일은 검사함). 화면 녹화·교육 영상에 명단 등이 나올 수 있으면 직접 확인하세요.</span></li>`);
   const other = s.files_skipped - (s.files_protected || 0) - (s.files_video || 0);
   if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
@@ -859,6 +877,7 @@ function fillSettings(s) {
   $("setExclude").value = (s.exclude_dirs || []).join("\n");
   $("setNeg").value = (s.neg_keywords || []).join("\n");
   $("setReveal").checked = s.allow_reveal !== false;
+  renderFileTypes(s.file_groups);
   $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
   $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
   document.querySelectorAll('input[name="setTheme"]').forEach((r) => (r.checked = r.value === (s.theme || "auto")));
@@ -882,6 +901,7 @@ $("setSave").onclick = async () => {
     exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     allow_reveal: $("setReveal").checked,
+    file_groups: readFileTypes(),
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
   });

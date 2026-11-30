@@ -76,7 +76,8 @@ DEFAULTS = {
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
     "allow_reveal": True,
-    "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "list_width": 360,
+    "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
 }
 
 
@@ -97,6 +98,10 @@ def normalize(s: dict | None) -> dict:
             out[k] = v
     if out["theme"] not in ("auto", "light", "dark"):
         out["theme"] = "auto"
+    if out["file_groups"] is not None:
+        from .extractors import FILE_GROUPS
+        valid = [g for g, _, _, _ in FILE_GROUPS]
+        out["file_groups"] = [g for g in valid if g in set(out["file_groups"] or [])]
     try:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):

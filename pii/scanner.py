@@ -13,7 +13,8 @@ from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
-from .extractors import FORMAT_NAME, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan, iter_segments
+from .extractors import (FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
+                         allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
@@ -236,6 +237,7 @@ class Scanner:
         self.paused_total = 0.0
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
+        self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
         self._gen = getattr(self, "_gen", 0) + 1  # 결과가 바뀔 때마다 늘림 → 같은 값 색인 캐시 무효화
         self._vh_cache = None
 
@@ -322,10 +324,15 @@ class Scanner:
 
     def _list(self) -> list[str]:
         out, seen = [], set()
+        allow = allowed_ext(self.options.get("file_groups"))
 
-        def add(p):
+        def add(p, explicit=False):
             ext = os.path.splitext(p)[1].lower()
             base = os.path.basename(p)
+            if ext in SUPPORTED_EXT and ext not in allow and not explicit:
+                g = GROUP_OF_EXT.get(ext, "")
+                self.skipped_by_type[g] = self.skipped_by_type.get(g, 0) + 1
+                return
             if ext in SUPPORTED_EXT and not base.startswith("~$") and p not in seen:
                 seen.add(p)
                 out.append(p)
@@ -336,7 +343,7 @@ class Scanner:
             if os.path.isfile(t):
                 ext = os.path.splitext(t)[1].lower()
                 if ext in SUPPORTED_EXT:
-                    add(t)
+                    add(t, explicit=True)   # 직접 고른 파일은 형식 설정과 관계없이 검사
                 else:
                     seen.add(t)
                     out.append(t)  # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
@@ -497,6 +504,9 @@ class Scanner:
             "fp_total": sum(f.get("fp_count", 0) for f in files),
             "distinct_values": len(self._value_index()),
             "findings_recorded": sum(1 for f in files for x in f["findings"] if not x.get("fp")),
+            "skipped_by_type": [{"group": g, "name": GROUP_NAME.get(g, g), "count": n}
+                                for g, n in sorted(self.skipped_by_type.items(), key=lambda kv: -kv[1])],
+            "skipped_by_type_total": sum(self.skipped_by_type.values()),
             "unreadable_dirs": list(self.unreadable_dirs[:200]),
             "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,

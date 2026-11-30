@@ -24,7 +24,7 @@ from pii import settings as cfg  # noqa: E402
 from pii.applog import setup_logging  # noqa: E402
 from pii.detectors import catalog  # noqa: E402
 from pii.exporter import export as do_export  # noqa: E402
-from pii.extractors import SUPPORTED_EXT  # noqa: E402
+from pii.extractors import FILE_GROUPS, SUPPORTED_EXT  # noqa: E402
 from pii.legal_basis import (CATEGORIES, DISCLAIMER, GUIDANCE, LAW_BASE_DATE, LAW_TABLE,  # noqa: E402
                              LAW_VERSIONS, TYPE_BASIS)
 from pii.scanner import Scanner  # noqa: E402
@@ -65,6 +65,7 @@ class Api:
             "law_base_date": LAW_BASE_DATE, "law_versions": LAW_VERSIONS, "guidance": GUIDANCE,
             "disclaimer": DISCLAIMER, "settings": cfg.load(), "defaults": cfg.defaults(),
             "extensions": sorted(SUPPORTED_EXT), "cpu": os.cpu_count() or 2,
+            "file_groups": [{"id": g, "name": n, "exts": e, "note": t} for g, n, e, t in FILE_GROUPS],
             "ocr_ready": self._ocr_ready(), "licenses": self._licenses(),
         }
 

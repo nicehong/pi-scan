@@ -304,3 +304,9 @@ table.plain th { color: var(--muted); }
 .splitter:hover::after, .splitter.drag::after, .splitter:focus-visible::after { background: var(--accent); width: 3px; left: 2px; }
 .splitter:focus-visible { outline: none; }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+
+/* 설정 › 파일 형식 */
+.ftypes { display: grid; grid-template-columns: 1fr; gap: 2px; }
+.ftypes .ft { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px; border-bottom: 1px solid var(--line); line-height: 1.55; }
+.ftypes .ft input { margin-top: 3px; }
+.warn-t { color: var(--warn); }
