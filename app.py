@@ -55,6 +55,7 @@ class Api:
         self._window = None
         self._events: list = []          # 브라우저 모드용 콜백 대기열
         self._lock = threading.Lock()
+        self._enc = None                 # 암호화 보관 작업 상태 (BACKLOG B-02)
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):
@@ -182,6 +183,8 @@ class Api:
 
     # ---------------------------------------------------------------- 검사
     def start_scan(self, paths, options=None):
+        if self._enc_running():
+            return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
         paths = [p for p in (paths or []) if p]
         if not paths:
             return {"error": "검사할 파일이나 폴더를 골라 주세요."}
@@ -219,9 +222,9 @@ class Api:
     def get_top_findings(self, n=20):
         return self._scanner.top_findings(int(n))
 
-    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text=""):
+    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False):
         return self._scanner.get_findings(file_index, type_id or "", grade or "", int(offset or 0),
-                                          int(limit or 60), text or "")
+                                          int(limit or 60), text or "", group=bool(group))
 
     def poll_events(self):
         """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js 로 바로 부름)."""
@@ -276,6 +279,8 @@ class Api:
         from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 조치할 수 없습니다. 검사가 끝나거나 중지한 뒤 해 주세요."}
+        if self._enc_running():
+            return {"error": "암호화 보관이 끝난 뒤 조치할 수 있습니다."}
         if action not in ("wipe", "recycle", "keep", "false_positive", "unexcept", "rescan"):
             return {"error": "알 수 없는 조치입니다."}
         results, rescan = [], []
@@ -311,27 +316,94 @@ class Api:
             self._scanner.rescan(rescan)
         return {"ok": True, "results": results, "summary": self._scanner.summary()}
 
-    def encrypt_files(self, indices, password, bundle=False, reason=""):
-        """암호화 보관 (PLAN 2-B). 비밀번호는 저장·기록하지 않는다."""
+    def _enc_running(self):
+        return bool(self._enc and self._enc.get("running"))
+
+    def _enc_prepare(self, indices, password):
         from pii import actions as A
         if self._scanner.running:
-            return {"error": "검사 중에는 조치할 수 없습니다."}
+            return None, {"error": "검사 중에는 조치할 수 없습니다."}
+        if self._enc_running():
+            return None, {"error": "암호화 보관이 이미 진행 중입니다."}
         idx = [int(i) for i in indices or [] if 0 <= int(i) < len(self._scanner.files)]
-        paths = [self._scanner.files[i]["path"] for i in idx]
+        if not idx:
+            return None, {"error": "암호화할 파일을 골라 주세요."}
         msg = A.check_password(password or "")
         if msg:
-            return {"error": msg}
-        try:
-            res = A.encrypt_files(paths, password, bool(bundle), reason)
-        except A.ActionError as e:
-            return {"error": str(e)}
+            return None, {"error": msg}
+        return idx, None
+
+    def _enc_finish(self, idx, res):
         out = []
         for i, r in zip(idx, res):
             if r["ok"]:
                 self._scanner.mark_removed(i, f"암호화 보관함 → {os.path.basename(r['zip'])}")
             out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""),
-                        "name": os.path.basename(r["path"])})
+                        "cancelled": bool(r.get("cancelled")), "name": os.path.basename(r["path"])})
         return {"ok": True, "results": out, "summary": self._scanner.summary()}
+
+    def encrypt_files(self, indices, password, bundle=False, reason=""):
+        """암호화 보관을 끝까지 하고 결과를 돌려준다(시험·명령줄용). 화면은 start_encrypt 를 쓴다."""
+        from pii import actions as A
+        idx, err = self._enc_prepare(indices, password)
+        if err:
+            return err
+        try:
+            res = A.encrypt_files([self._scanner.files[i]["path"] for i in idx], password, bool(bundle), reason)
+        except A.ActionError as e:
+            return {"error": str(e)}
+        return self._enc_finish(idx, res)
+
+    def start_encrypt(self, indices, password, bundle=False, reason=""):
+        """암호화 보관을 뒤에서 시작한다 (BACKLOG B-02). 진행은 get_encrypt_status 로, 취소는 cancel_encrypt 로.
+        비밀번호는 작업이 끝나면 버리고 저장·기록하지 않는다."""
+        from pii import actions as A
+        idx, err = self._enc_prepare(indices, password)
+        if err:
+            return err
+        paths = [self._scanner.files[i]["path"] for i in idx]
+        cancel = threading.Event()
+        job = {"running": True, "cancelling": False, "info": {"stage": "compress", "stage_label": "준비", "name": "",
+               "done": 0, "total": 1, "files_done": 0, "files_total": len(paths)}, "result": None, "cancel": cancel,
+               "started": time.time()}
+        self._enc = job
+
+        def progress(info):
+            job["info"] = info
+
+        def run(pw=password):
+            try:
+                res = A.encrypt_files(paths, pw, bool(bundle), reason, progress=progress, cancel=cancel.is_set)
+                job["result"] = self._enc_finish(idx, res)
+            except A.ActionError as e:
+                job["result"] = {"error": str(e)}
+            except Exception as e:      # 예상 못 한 오류도 화면이 멈추지 않게 결과로 돌려준다
+                job["result"] = {"error": f"암호화하지 못했습니다 ({type(e).__name__})"}
+            finally:
+                job["running"] = False
+        threading.Thread(target=run, daemon=True, name="pi-scan-encrypt").start()
+        return {"ok": True, "started": True, "files": len(paths)}
+
+    def get_encrypt_status(self):
+        job = self._enc
+        if not job:
+            return {"running": False}
+        info = dict(job["info"])
+        out = {"running": job["running"], "cancelling": job["cancelling"], "info": info,
+               "elapsed": round(time.time() - job["started"], 1)}
+        if not job["running"]:
+            out["result"] = job["result"]
+        return out
+
+    def cancel_encrypt(self):
+        job = self._enc
+        if not job or not job["running"]:
+            return {"ok": False}
+        if job["info"].get("stage") == "wipe":
+            return {"ok": False, "error": "원본 삭제 단계에서는 취소할 수 없습니다(검증이 끝난 묶음은 끝까지 지웁니다)."}
+        job["cancelling"] = True
+        job["cancel"].set()
+        return {"ok": True}
 
     def check_password(self, password):
         from pii import actions as A
@@ -350,6 +422,12 @@ class Api:
                 A.mark_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
                 targets = [g["index"] for g in self._scanner.files
                            if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
+            elif scope == "file_value":
+                # 이 파일 안에서 같은 값인 검출을 모두 '이 위치 오탐'으로 (B-01 ④). 다른 파일은 그대로 둔다.
+                for j in self._scanner.same_value_seqs(fi, sq):
+                    y = f["findings"][j]
+                    A.mark_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                targets = [fi]
             else:
                 A.mark_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
                 targets = [fi]

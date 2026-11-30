@@ -244,6 +244,7 @@
         <li>[검사 시작]을 누릅니다. 검사 중에는 [일시 중지]·[계속]·[중지]를 쓸 수 있고, 끝난 파일의 결과는 바로 볼 수 있습니다.</li>
         <li>왼쪽 목록에서 파일을 누르면 발견 위치가 나옵니다. [파일 위치]로 탐색기에서 파일을 찾고, [파일 열기]로 원본을 확인합니다.</li>
         <li>[조치 ▾]에서 필요 없는 파일은 <b>완전 삭제</b>, 보관해야 하면 <b>암호화 보관(AES-256 압축)</b>하고, 개인정보가 아니면 오탐·예외로 표시합니다. 모든 조치는 엑셀 '조치 이력'에 남습니다(원문 없이 가린 값만).</li>
+        <li>같은 파일에 같은 값이 여러 번 나오면 요약에서 한 줄로 묶어 '13·16번째 줄 (2곳)'처럼 보여 줍니다. '다른 파일 N개'는 같은 값이 다른 파일에도 있다는 뜻이며, 줄을 펼쳐 그 파일로 이동할 수 있습니다. 파일 상세에서는 [같은 값 묶어 보기]를 켜서 볼 수 있습니다.</li>
       </ol>
       <h3>등급 (확신도)</h3>
       <table class="plain">
@@ -302,6 +303,19 @@
     <div class="row end" style="margin-top:14px">
       <button class="btn" id="actCancel">취소</button>
       <button class="btn primary" id="actOk">실행</button>
+    </div>
+  </div>
+</div>
+<div class="scrim center" id="encScrim" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="encTitle">
+    <h2 id="encTitle">암호화 보관 중</h2>
+    <div class="encsteps" id="encSteps" aria-hidden="true"><span data-st="compress">① 암호 압축</span><span data-st="verify">② 내용 검증</span><span data-st="wipe">③ 원본 삭제</span></div>
+    <div class="bar" id="encBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="encTitle"><i></i></div>
+    <div class="row enc-meta"><strong id="encPct">0%</strong><span class="grow muted small" id="encCount"></span><span class="muted small" id="encTime"></span></div>
+    <p class="small enc-file" id="encFile" aria-live="polite"></p>
+    <p class="muted small" id="encNote">창을 닫지 마세요. 압축·검증 중에 취소하면 만들던 압축 파일만 지우고 원본은 그대로 둡니다. 원본 삭제 단계에서는 취소할 수 없습니다.</p>
+    <div class="row end" style="margin-top:14px">
+      <button class="btn" id="encCancel">취소</button>
     </div>
   </div>
 </div>

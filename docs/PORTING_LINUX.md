@@ -1,0 +1,94 @@
+# PI-SCAN 리눅스(RHEL) 이식 안내서
+
+> 대상: 이 저장소를 받아 RHEL에 맞게 고쳐 쓸 수행사 (D-39, BACKLOG B-05)
+> 기준 버전: PI-SCAN 0.5.0 · 작성일 2026-11-30
+> 이 문서에서 "확인됨"은 개발 환경(Ubuntu 24.04, Python 3.11·3.12·3.13)에서 시험으로 확인한 내용입니다. "확인 필요"는 실제 RHEL에서 수행사가 확인해야 하는 내용입니다.
+
+## 1. 한눈에 보기
+
+| 구분 | 상태 |
+|---|---|
+| 검사 엔진 (`pii/`) — 추출·탐지·등급·예외·오탐·조치·엑셀 저장 | 리눅스에서 그대로 동작 (확인됨: 시험 82개 통과, 정확도 평가 기준 충족) |
+| 화면 (`ui/`) | 브라우저 모드(`python app.py --browser`)로 동작 (확인됨). 데스크톱 창은 pywebview의 GTK 또는 Qt 백엔드가 필요 (확인 필요) |
+| Windows 전용 기능 | 아래 3장의 7곳. 리눅스에서는 대체 동작으로 넘어가며, 오류로 멈추지는 않음 |
+| 설치 파일 | Windows 용(Inno Setup)만 있음. RHEL용 rpm 패키징은 수행사 작업 |
+| 자동 시험 | `.github/workflows/test-linux.yml` — Ubuntu 24.04(필수 통과), Rocky Linux 9(RHEL 9 호환, 참고용) |
+
+## 2. 실행 환경
+
+| 항목 | 요구 | 비고 |
+|---|---|---|
+| Python | **3.11 이상** (3.12 권장 — 설계서 기준) | Pillow 13.0.0이 3.11 이상만 지원해 3.9(RHEL 9 기본 python3)로는 설치되지 않음 (확인됨). RHEL에서 제공하는 python3.11/python3.12 패키지 사용 여부는 수행사가 확인 |
+| 파이썬 패키지 | `requirements.txt` (버전 고정) | 엔진만 쓸 때는 `pyinstaller`·`pywebview`를 빼고 설치해도 됨 (리눅스 시험 작업이 이렇게 설치) |
+| 글자 인식 | Tesseract 5 + 한국어(kor)·영어(eng) 학습 데이터 | RHEL은 EPEL의 `tesseract`, `tesseract-langpack-kor`, `tesseract-langpack-eng` (확인 필요). 묶음 실행 파일이 없으면 `PATH`의 `tesseract`를 씀 (`pii/extractors/binary.py` `tesseract_cmd`) |
+| 시험용 한글 글꼴 | 나눔고딕 또는 Noto Sans CJK | 합성 샘플(PDF·이미지)을 만들 때만 필요 (`tests/make_samples.py`의 `FONT` 목록) |
+| 데스크톱 창 (선택) | pywebview 6.2.1 + GTK(WebKit2GTK, PyGObject) 또는 Qt(PyQt/QtWebEngine) | 없으면 자동으로 브라우저 모드로 엶 (`app.py` `main`) |
+
+설정·조치 기록·값 지문 키는 `$APPDATA`가 없으면 `~/.config/PI-SCAN/`에 저장됩니다 (`pii/settings.py` `data_dir`). 이 위치에는 비밀키(`local.key`)가 있으므로 권한을 `600`/`700`으로 두는 것을 권장합니다.
+
+## 3. 고쳐야 할 부분 (Windows 전용 7곳)
+
+| # | 기능 | 위치 | Windows 동작 | 지금 리눅스 동작 | 권장 수정 |
+|---|---|---|---|---|---|
+| 1 | 드라이브 목록 | `app.py` `Api.list_drives` | 드라이브 문자·종류·용량 (kernel32) | `/`와 홈 폴더 2개만 보여 줌 | `/proc/self/mounts`에서 실제 파일 시스템(ext4·xfs·btrfs·nfs·cifs·vfat·exfat·ntfs 등)만 골라 마운트 위치·용량(`shutil.disk_usage`)을 보여 주기 |
+| 2 | 파일 위치 열기 | `app.py` `Api._launch`, `reveal_in_explorer` | 탐색기에서 파일 선택 | `xdg-open`으로 부모 폴더만 엶 | D-Bus `org.freedesktop.FileManager1.ShowItems`(GNOME 파일 등 지원)를 먼저 쓰고, 실패하면 `xdg-open` |
+| 3 | 휴지통 | `pii/actions.py` `recycle_file` → `_freedesktop_trash` | 시스템 휴지통 (SHFileOperationW) | freedesktop 규격: `~/.local/share/Trash/files` + `info/*.trashinfo` (확인됨, 파일 관리자에서 복원 가능) | 홈과 **다른 디스크**의 파일은 규격상 그 디스크 최상위 `.Trash-<uid>`를 써야 함. 지금은 홈 휴지통으로 옮기므로(복사 후 삭제) 큰 파일은 느림 |
+| 4 | SSD 판별 (완전 삭제 안내 문구) | `pii/actions.py` `disk_kind` | PowerShell `Get-PhysicalDisk` | `/sys/block/*/queue/rotational`을 주 번호로만 대조 → LVM·RAID·암호화(dm) 장치에서는 '모름'이 될 수 있음 | `lsblk -no ROTA,PKNAME <장치>`로 실제 디스크까지 따라가기 |
+| 5 | 창 테마(자동) | `app.py` `_window_bg` | 레지스트리의 앱 테마 | 항상 밝은 배경으로 시작 (화면 안의 테마는 브라우저 설정을 따름) | `gsettings get org.gnome.desktop.interface color-scheme` 값이 `prefer-dark`이면 어두운 배경 |
+| 6 | 긴 경로 | `pii/extractors/base.py` `to_extended`/`long_path` | `\\?\` 확장 경로 | 바꾸지 않음 (리눅스는 필요 없음) | 수정 불필요 |
+| 7 | 빌드·설치 | `build.bat`, `installer/pi-scan.iss`, `tools/setup_build_env.*`, `.github/workflows/build-windows.yml` | PyInstaller + Inno Setup | 없음 | `build.sh` 작성(PyInstaller `--onedir`는 리눅스에서도 동작), rpm은 `rpmbuild` spec 또는 fpm. 실행 파일은 **가장 오래된 대상 RHEL에서 빌드** (glibc 호환). 메뉴 등록용 `.desktop` 파일 추가 |
+
+### 3-1. 이미 리눅스에 맞춰 둔 부분
+
+- **가상 파일 시스템 제외 (D-40):** `/` 전체를 검사할 때 `/proc`·`/sys`·`/dev`·`/run`에는 들어가지 않습니다 (`pii/scanner.py` `Scanner.LINUX_PSEUDO`). `/tmp`·`/var` 등을 더 뺄지는 기관 정책에 따라 정하세요. 기본 제외 폴더 이름 목록은 `pii/dictionaries/exclude_dirs.txt`에 있고, 경로가 아닌 **폴더 이름**으로 비교합니다.
+- **숨김 폴더:** 이름이 `.`으로 시작하는 폴더는 건너뜁니다 (Windows의 숨김·시스템 속성 대신).
+- **휴지통:** freedesktop 규격의 `.trashinfo`를 남깁니다 (3장 3번).
+- **완전 삭제:** 무작위 값 덮어쓰기 → `fsync` → 길이 0 → 이름 바꿈 → 삭제. 리눅스에서도 같은 코드로 동작합니다.
+  - ext4·xfs의 저널, 스냅샷(btrfs·LVM), SSD에서는 덮어쓰기만으로 이전 내용이 사라진다고 보장할 수 없습니다. 화면 안내 문구의 "BitLocker 등"을 "LUKS 등"으로 바꾸는 것을 권장합니다 (`ui/app.js` `confirmAction`).
+
+## 4. 시험 방법
+
+```bash
+# 1) 엔진·시험용 패키지 (화면 창 없이)
+python3.12 -m venv .venv && . .venv/bin/activate
+grep -v -i -E "^(pyinstaller|pywebview)" requirements.txt > /tmp/req-engine.txt
+pip install -r /tmp/req-engine.txt -r requirements-dev.txt
+```
+
+```bash
+# 2) 합성 샘플 → 단위·통합 시험 → 정확도 평가 (실제 개인정보 파일은 쓰지 않음)
+python tests/make_samples.py && python -m unittest discover -s tests && python tests/accuracy.py
+```
+
+```bash
+# 3) 화면 확인 (브라우저 모드 — 출력되는 주소를 브라우저로 엶)
+python app.py --browser
+```
+
+```bash
+# 4) 성능 (CSV 10만 행, 문서 N개, 메모리)
+python tests/perf.py --docs 300 --out build/perf_linux.md
+```
+
+- **GitHub 자동 시험:** 저장소에 올릴 때마다 `리눅스 시험` 작업이 돕니다.
+  - `ubuntu` 작업은 반드시 통과해야 합니다.
+  - `rhel-compatible`(Rocky Linux 9) 작업은 패키지 이름이 배포판마다 달라 참고용으로 둡니다. 실제 RHEL 구성(가입 저장소, 내부 미러)에 맞게 고쳐 쓰세요.
+- **OCR 위치 차이:** 학습 데이터(tessdata) 종류가 다르면 글자 인식 결과의 줄 번호가 Windows 빌드와 조금 다를 수 있습니다. 시험은 OCR 위치를 느슨하게 비교합니다 (D-25).
+
+## 5. 수행사가 확인해야 할 사항
+
+1. 대상 RHEL 버전과 사용할 Python(3.11/3.12) 패키지
+2. EPEL 사용 가능 여부. 쓸 수 없으면 Tesseract·한국어 학습 데이터를 어떻게 넣을지
+3. 데스크톱 창 방식: GTK(WebKit2GTK) 또는 Qt. 끌어다 놓기에서 전체 경로(`pywebviewFullPath`)를 받는지 확인 (`app.py` `run_desktop` `on_drop`)
+4. 검사 대상: 네트워크 마운트(NFS·CIFS) 포함 여부. 기관 정책상 제외할 경로
+5. 권한: 일반 사용자 권한으로 실행. 읽을 수 없는 폴더는 '검사 못한 폴더'로 기록되고 검사는 계속됩니다
+6. SELinux 정책 아래에서 홈 밖 경로의 읽기·삭제 동작
+7. DRM: Fasoo 등 리눅스용 DRM 클라이언트가 있는 경우, 판별 규칙(`pii/extractors/protect.py`)이 맞는지
+
+## 6. 바꾸면 안 되는 원칙 (설계서 0장·8장)
+
+- 파일 내용과 결과를 PC 밖으로 보내지 않습니다 (외부 통신 없음).
+- 결과·기록·내보내기 파일에는 원문 값을 남기지 않습니다. 가린 값과 값 지문(HMAC)만 남깁니다.
+- 비밀번호(암호화 보관)는 저장하거나 기록하지 않습니다.
+- 조치(삭제·암호화 등)는 사용자가 직접 고를 때만 합니다. 자동으로 조치하지 않습니다.
+- 시험 자료는 합성(가짜) 자료만 씁니다.

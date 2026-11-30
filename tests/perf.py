@@ -1,6 +1,9 @@
 """성능 측정 — 설계서 5.5
 
-    python tests/perf.py [--keep]
+    python tests/perf.py [--keep] [--docs N] [--out 파일]
+
+    --docs N : 문서 파일 수(기본 1000). 목표 시간은 1,000개 5분에 비례해 줄인다.
+    --out    : 결과를 쓸 파일(기본 docs/PERF.md). GitHub Windows 빌드는 build/perf_windows.md 에 쓴다 (BACKLOG B-04).
 
 1) CSV 10만 행 × 20열 (목표 30초 이내)
 2) 문서 파일 1,000개(평균 약 1MB) 폴더 (목표 5분 이내, 4코어 기준)
@@ -107,7 +110,10 @@ def make_docs(folder, n=1000, avg_mb=1.0):
             from reportlab.pdfgen import canvas
             from reportlab.pdfbase import pdfmetrics
             from reportlab.pdfbase.ttfonts import TTFont
-            font = "/usr/share/fonts/truetype/nanum/NanumGothic.ttf"
+            font = next((f for f in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf",
+                                     "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc") if os.path.exists(f)), None)
+            if font is None:
+                raise SystemExit("PDF 시험 파일에 쓸 한글 글꼴을 찾지 못했습니다")
             if "KR" not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont("KR", font))
             c = canvas.Canvas(p)
@@ -203,6 +209,9 @@ def folder_mb(path):
 
 def main():
     keep = "--keep" in sys.argv
+    n_docs = int(sys.argv[sys.argv.index("--docs") + 1]) if "--docs" in sys.argv else 1000
+    out = sys.argv[sys.argv.index("--out") + 1] if "--out" in sys.argv else os.path.join(ROOT, "docs", "PERF.md")
+    limit_docs = 300 * n_docs / 1000
     os.makedirs(DATA, exist_ok=True)
     lines = [f"# 성능 측정 결과 (설계서 5.5)", "",
              f"- 측정일: {time.strftime('%Y-%m-%d %H:%M')}",
@@ -214,11 +223,11 @@ def main():
     print(f"CSV 생성 {time.time() - t:.1f}초 ({os.path.getsize(csv_path) / 1024 / 1024:.1f}MB)")
     el, sm, peak1, w = timed_scan([csv_path])
     print(f"CSV 10만×20: {el:.1f}초, 검출 {sm['findings_total']:,}건, 메모리 최대 {peak1 / 1024 / 1024:.0f}MB")
-    docs = os.path.join(DATA, "docs_1000")
+    docs = os.path.join(DATA, f"docs_{n_docs}")
     t = time.time()
-    make_docs(docs)
+    make_docs(docs, n=n_docs)
     mb = folder_mb(docs)
-    print(f"문서 1,000개 생성 {time.time() - t:.1f}초 (합계 {mb:.0f}MB, 평균 {mb / 1000:.2f}MB)")
+    print(f"문서 {n_docs:,}개 생성 {time.time() - t:.1f}초 (합계 {mb:.0f}MB, 평균 {mb / n_docs:.2f}MB)")
     el2, sm2, peak2, w2 = timed_scan([docs])
     per = {}
     from pii.scanner import Scanner  # noqa: F401
@@ -226,21 +235,22 @@ def main():
         e = per.setdefault(f["ext"], [0, 0.0])
         e[0] += 1
         e[1] += f["elapsed"]
-    print(f"문서 1,000개: {el2:.1f}초 (작업자 {w2}개), 검출 {sm2['findings_total']:,}건, 검사 못함 {sm2['files_skipped']}개, "
+    print(f"문서 {n_docs:,}개: {el2:.1f}초 (작업자 {w2}개), 검출 {sm2['findings_total']:,}건, 검사 못함 {sm2['files_skipped']}개, "
           f"메모리 최대 {peak2 / 1024 / 1024:.0f}MB")
     lines += ["| 조건 | 목표 | 측정값 | 판정 |", "|---|---|---|---|",
               f"| CSV 10만 행 × 20열 ({os.path.getsize(csv_path) / 1024 / 1024:.0f}MB) | 30초 이내 | {el:.1f}초 (검출 {sm['findings_total']:,}건) | {'통과' if el <= 30 else '미달'} |",
-              f"| 문서 1,000개 (txt·csv·docx·xlsx·pdf·pptx·hwpx 혼합, 평균 {mb / 1000:.2f}MB) | 5분 이내 | {el2:.1f}초, 작업자 {w2}개 (검출 {sm2['findings_total']:,}건) | {'통과' if el2 <= 300 else '미달'} |",
+              f"| 문서 {n_docs:,}개 (txt·csv·docx·xlsx·pdf·pptx·hwpx 혼합, 평균 {mb / n_docs:.2f}MB) | {limit_docs:.0f}초 이내{' (1,000개 5분 비례)' if n_docs != 1000 else ''} | {el2:.1f}초, 작업자 {w2}개 (검출 {sm2['findings_total']:,}건) | {'통과' if el2 <= limit_docs else '미달'} |",
               f"| 최대 메모리 (주 프로세스+작업자 합계) | 2GB 이하 | CSV {peak1 / 1024 / 1024:.0f}MB / 문서 폴더 {peak2 / 1024 / 1024:.0f}MB | {'통과' if max(peak1, peak2) <= 2 * 1024 ** 3 else '미달'} |",
               "", "형식별 파일 1개당 평균 처리 시간(작업자 1개 기준 CPU 시간):", "",
               "| 형식 | 파일 수 | 평균(초) |", "|---|---|---|"] + [
               f"| {k} | {v[0]} | {v[1] / v[0]:.2f} |" for k, v in sorted(per.items())] + [
-              "", "※ 이 측정은 개발 환경(리눅스 컨테이너)에서 한 값입니다. Windows 실제 PC 측정값은 빌드 후 같은 스크립트로 다시 기록합니다."]
-    with open(os.path.join(ROOT, "docs", "PERF.md"), "w", encoding="utf-8") as fh:
+              "", f"※ 측정 환경: {platform.system()} — 개발 환경·GitHub 빌드 서버 값은 실제 업무 PC 와 다를 수 있습니다."]
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     if not keep:
         shutil.rmtree(DATA, ignore_errors=True)
-    print("docs/PERF.md 에 기록했습니다.")
+    print(f"{out} 에 기록했습니다.")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ class ActionsTest(unittest.TestCase):
     def setUp(self):
         self.appdata = tempfile.mkdtemp()
         os.environ["APPDATA"] = self.appdata          # 조치 기록·비밀키를 임시 폴더에
+        os.environ["XDG_DATA_HOME"] = self.appdata    # 리눅스 휴지통도 임시 폴더에 (실제 휴지통을 더럽히지 않게)
         self.tmp = tempfile.mkdtemp()
         import app
         self.api = app.Api("browser")
@@ -67,6 +68,22 @@ class ActionsTest(unittest.TestCase):
         r = self.api.act_files([files["c.txt"]["index"]], "recycle")
         self.assertTrue(r["results"][0]["ok"])
         self.assertFalse(os.path.exists(p))
+
+    @unittest.skipIf(os.name == "nt", "리눅스 휴지통 규격 시험")
+    def test_linux_trash_info(self):
+        """리눅스: 휴지통에 .trashinfo(원래 위치·지운 때)를 남기고, 같은 이름은 '이름.2.확장자'로 피한다."""
+        from pii import actions as A
+        a = self._w("같은이름.txt", "가짜 자료 1")
+        A.recycle_file(a)
+        b = self._w("같은이름.txt", "가짜 자료 2")
+        A.recycle_file(b)
+        trash = os.path.join(self.appdata, "Trash")
+        self.assertEqual(sorted(os.listdir(os.path.join(trash, "files"))), ["같은이름.2.txt", "같은이름.txt"])
+        with open(os.path.join(trash, "info", "같은이름.txt.trashinfo"), encoding="utf-8") as fh:
+            info = fh.read()
+        self.assertTrue(info.startswith("[Trash Info]\nPath=/"))
+        self.assertIn("%EA%B0%99", info)                        # 경로는 URL 인코딩
+        self.assertIn("DeletionDate=", info)
 
     def test_file_exception_and_undo(self):
         self._w("d.txt", "연락처 010-1234-5678")
@@ -153,6 +170,65 @@ class ActionsTest(unittest.TestCase):
         self.assertNotIn("_exceptions", json.dumps(data["summary"]["options"]))
 
 
+class SameValueTest(unittest.TestCase):
+    """BACKLOG B-01: 같은 파일·같은 항목·같은 값 묶기, 다른 파일의 같은 값, 이 파일의 같은 값 모두 오탐."""
+    setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan
+
+    def test_grouping_and_other_files(self):
+        lines = ["안내문"] * 20
+        lines[12] = "담당 연락처 010-2345-6789"
+        lines[15] = "다시 안내: 연락처 010-2345-6789"
+        lines[17] = "부서 연락처 010-9999-8888"
+        self._w("안내.txt", "\n".join(lines) + "\n")
+        self._w("다른.txt", "연락처 010-2345-6789\n")
+        files = self._scan()
+        fi = files["안내.txt"]["index"]
+        flat = self.api.get_findings(fi)
+        self.assertEqual(flat["total"], 3)
+        g = self.api.get_findings(fi, "", "", 0, 60, "", True)
+        self.assertEqual(g["total"], 2)
+        same = next(x for x in g["items"] if x["group_count"] == 2)
+        self.assertEqual([l.split(",")[0] for l in same["group_locations"]], ["13번째 줄", "16번째 줄"])
+        self.assertEqual(same["repeat_in_file"], 2)
+        self.assertEqual(same["other_files"], 1)
+        self.assertEqual(same["other_file_list"][0]["name"], "다른.txt")
+        self.assertNotIn("vh", json.dumps(g, ensure_ascii=False))           # 값 지문은 화면에 보내지 않음
+        top = self.api.get_top_findings(20)
+        self.assertEqual(len([x for x in top if x["masked"] == same["masked"] and x["file_index"] == fi]), 1)
+        s = self.api.get_summary()
+        self.assertEqual(s["findings_total"], 4)
+        self.assertEqual(s["distinct_values"], 2)
+
+    def test_mark_same_value_in_file(self):
+        self._w("a.txt", "연락처 010-2345-6789\n메모\n연락처 010-2345-6789\n연락처 010-1111-2222\n")
+        self._w("b.txt", "연락처 010-2345-6789\n")
+        files = self._scan()
+        fi = files["a.txt"]["index"]
+        seq = next(x["seq"] for x in self.api.get_findings(fi)["items"] if x["location"].startswith("1번째 줄"))
+        r = self.api.mark_finding(fi, seq, "file_value", "시험")
+        self.assertTrue(r.get("ok"), r)
+        files = self._scan()
+        a = self.api.get_findings(files["a.txt"]["index"])["items"]
+        self.assertEqual(sorted(bool(x.get("fp")) for x in a), [False, True, True])   # 같은 값 2곳만 오탐
+        self.assertEqual(self.api.get_findings(files["b.txt"]["index"])["items"][0].get("fp"), "")   # 다른 파일은 그대로
+
+    def test_export_repeat_columns(self):
+        import openpyxl
+        self._w("a.txt", "연락처 010-2345-6789\n연락처 010-2345-6789\n")
+        self._w("b.txt", "연락처 010-2345-6789\n")
+        self._scan()
+        out = os.path.join(self.appdata, "r.xlsx")
+        from pii.exporter import export
+        export(self.api._scanner, out)
+        ws = openpyxl.load_workbook(out, read_only=True)["상세"]
+        rows = list(ws.iter_rows(values_only=True))
+        h = rows[0]
+        ci, co = h.index("같은 값 반복 수(이 파일)"), h.index("같은 값이 있는 다른 파일 수")
+        data = {(os.path.basename(r[1]), r[6].split(",")[0]): (r[ci], r[co]) for r in rows[1:]}
+        self.assertEqual(data[("a.txt", "1번째 줄")], (2, 1))
+        self.assertEqual(data[("b.txt", "1번째 줄")], (1, 1))
+
+
 class EncryptTest(unittest.TestCase):
     PW = "Secret#2026"
     setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan
@@ -183,6 +259,67 @@ class EncryptTest(unittest.TestCase):
         r = self.api.encrypt_files([files["x.txt"]["index"], files["y.txt"]["index"]], self.PW, True)
         self.assertTrue(all(x["ok"] for x in r["results"]))
         self.assertEqual(len([n for n in os.listdir(self.tmp) if n.endswith(".zip")]), 1)
+
+    def test_progress_reports_stages(self):
+        """B-02: 진행 알림이 압축 → 검증 → 원본 삭제 순으로 오고, 작업량이 끝까지 찬다."""
+        from pii import actions as A
+        a = self._w("큰파일.txt", "연락처 010-1234-5678\n" * 200_000)       # 약 5MB
+        b = self._w("빈파일.txt", "")
+        seen = []
+        res = A.encrypt_files([a, b], self.PW, False, progress=lambda i: seen.append(dict(i)))
+        self.assertTrue(all(r["ok"] for r in res), res)
+        stages = [x["stage"] for x in seen]
+        self.assertLess(stages.index("compress"), stages.index("verify"))
+        self.assertLess(stages.index("verify"), stages.index("wipe"))
+        dones = [x["done"] for x in seen]
+        self.assertEqual(dones, sorted(dones))                         # 줄어들지 않음
+        self.assertEqual(seen[-1]["done"], seen[-1]["total"])
+        self.assertEqual(seen[-1]["files_done"], 2)
+        self.assertNotIn(self.PW, json.dumps(seen, ensure_ascii=False))
+
+    def test_cancel_keeps_originals(self):
+        """B-02: 압축 중 취소하면 만들던 압축 파일을 지우고 원본은 그대로 둔다. 뒤 묶음도 하지 않는다."""
+        from pii import actions as A
+        a = self._w("가.txt", "연락처 010-1234-5678\n" * 200_000)
+        b = self._w("나.txt", "연락처 010-2222-3333\n")
+        flag = {"n": 0}
+
+        def cancel():
+            flag["n"] += 1
+            return flag["n"] > 2                                       # 몇 조각 압축한 뒤 취소
+        res = A.encrypt_files([a, b], self.PW, False, cancel=cancel)
+        self.assertTrue(all(r.get("cancelled") for r in res), res)
+        self.assertTrue(os.path.exists(a) and os.path.exists(b))
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".zip")], [])
+
+    def test_background_job_api(self):
+        """B-02: 화면용 start_encrypt → get_encrypt_status 로 끝까지 확인."""
+        import time as _t
+        self._w("명단.txt", "성명: 홍길동 연락처 010-1234-5678\n")
+        files = self._scan()
+        st = self.api.start_encrypt([files["명단.txt"]["index"]], self.PW, False, "")
+        self.assertTrue(st.get("started"), st)
+        for _ in range(200):
+            s = self.api.get_encrypt_status()
+            if not s["running"]:
+                break
+            _t.sleep(0.05)
+        self.assertFalse(s["running"])
+        self.assertTrue(s["result"]["results"][0]["ok"], s)
+        self.assertEqual(s["info"]["done"], s["info"]["total"])
+        self.assertNotIn(self.PW, json.dumps(s, ensure_ascii=False))
+
+    def test_job_guards(self):
+        """암호화 진행 중에는 다른 암호화·조치·검사를 시작하지 않는다."""
+        self._w("a.txt", "연락처 010-1234-5678\n")
+        files = self._scan()
+        self.api._enc = {"running": True}
+        try:
+            self.assertIn("error", self.api.start_encrypt([files["a.txt"]["index"]], self.PW))
+            self.assertIn("error", self.api.act_files([files["a.txt"]["index"]], "rescan"))
+            self.assertIn("error", self.api.start_scan([self.tmp]))
+        finally:
+            self.api._enc = None
 
     def test_password_policy(self):
         self._w("z.txt", "연락처 010-1234-5678\n")

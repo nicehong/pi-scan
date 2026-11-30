@@ -261,6 +261,28 @@ class Extractors(unittest.TestCase):
         head = b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000000, 0x03)
         self.assertEqual(hwp_flags(head), {"compressed": True, "password": True, "distribution": False})
 
+    def test_hwp_password_vs_distribution_reason(self):
+        """B-06: 암호 문서와 배포용 문서의 '검사 못함' 사유를 구분한다."""
+        from unittest import mock
+        import olefile
+        from pii.extractors.binary import extract_hwp
+
+        class FakeOle:
+            def __init__(self, flags): self.flags = flags
+            def exists(self, n): return n == "FileHeader"
+            def openstream(self, n):
+                import io
+                return io.BytesIO(b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000000, self.flags))
+            def listdir(self): return []
+            def close(self): pass
+        p = self.w("x.hwp", b"dummy")
+        for flags, word in ((0x03, "암호가 걸린 문서"), (0x05, "배포용 문서")):
+            with mock.patch.object(olefile, "isOleFile", return_value=True), \
+                    mock.patch.object(olefile, "OleFileIO", return_value=FakeOle(flags)):
+                with self.assertRaises(CannotScan) as cm:
+                    list(extract_hwp(p, defaults()))
+                self.assertIn(word, str(cm.exception))
+
     def test_excel_zero_restore_note(self):
         import openpyxl
         p = os.path.join(self.tmp, "a.xlsx")
@@ -359,6 +381,19 @@ class DrmPauseDirs(unittest.TestCase):
 
 
 # ====================================================================== HTML·근처 줄 문맥 (D-36, 0.3.0 버그 리포트)
+class LinuxPseudoDirs(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "리눅스 전용")
+    def test_pseudo_filesystems_skipped(self):
+        """D-40: '/' 를 검사해도 /proc·/sys·/dev·/run 에는 들어가지 않는다."""
+        from pii.scanner import Scanner
+        sc = Scanner()
+        sc.options = defaults()
+        for p in ("/proc", "/sys", "/dev", "/run"):
+            self.assertTrue(sc._excluded(os.path.basename(p), p), p)
+        self.assertFalse(sc._excluded("home", "/home"))
+        self.assertFalse(sc._excluded("proc", "/home/user/proc"))      # 같은 이름의 일반 폴더는 검사
+
+
 class HtmlAndNearContext(unittest.TestCase):
     def _html(self, body, head=""):
         d = tempfile.mkdtemp()

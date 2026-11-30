@@ -23,7 +23,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, "samples")
 FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf",
                          "C:/Windows/Fonts/gulim.ttc", "C:/Windows/Fonts/batang.ttc",
-                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc")   # 마지막: RHEL 계열
              if os.path.exists(p)), None)
 if FONT is None:
     sys.exit("한글 글꼴을 찾지 못했습니다 (PDF·이미지 샘플 생성에 필요). 맑은 고딕 등 한글 글꼴을 설치하세요.")

@@ -1,8 +1,16 @@
-"""엑셀 추출기: xlsx·xlsm(openpyxl 읽기 전용), xls(xlrd)."""
+"""엑셀 추출기: xlsx·xlsm(빠른 해석기 → 실패 시 openpyxl 읽기 전용), xls(xlrd).
+
+빠른 해석기(D-18 확정, BACKLOG B-03): 시트 XML 을 압축을 풀면서 조각 단위로 읽고
+칸(<c>)만 정규식으로 골라 값을 만든다. 칸 하나마다 객체를 만드는 openpyxl 보다 빠르다.
+값 해석 규칙(공유 문자열, 숫자형, 날짜 서식, 참/거짓, 수식 결과값)은 openpyxl 과 같게 맞춘다.
+"""
 from __future__ import annotations
 
 import datetime
+import posixpath
 import re
+import zipfile
+import xml.etree.ElementTree as ET
 
 from .base import CannotScan, Segment, build_row, is_ole
 
@@ -46,6 +54,8 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
     headers: dict[int, str] = {}
     header_row = None
     rid = rid_start
+    suf_cache: dict[int, list] = {}
+    hdr_cache: dict[int, list] = {}
     for rnum, cells in rows:
         strs, notes_idx = [], []
         for i, (v, numeric) in enumerate(cells):
@@ -59,33 +69,40 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
             header_row = rnum
             if _looks_header(strs):
                 headers = {i: s.strip() for i, s in enumerate(strs) if s.strip()}
+            suf_cache.clear()
+            hdr_cache.clear()
         is_header = rnum == header_row and headers
-        hdrs = ["" if is_header else headers.get(i, "") for i in range(len(strs))]
-        sufs = []
-        for i in range(len(strs)):
-            h = headers.get(i, "")
-            sufs.append(f" {_col_letter(i)}열" + (f" (열 '{h}')" if h else ""))
+        n = len(strs)
+        if is_header:
+            hdrs = [""] * n
+        else:
+            hdrs = hdr_cache.get(n)
+            if hdrs is None:
+                hdrs = hdr_cache[n] = [headers.get(i, "") for i in range(n)]
+        sufs = suf_cache.get(n)
+        if sufs is None:      # 열 꼬리말은 시트 안에서 같으므로 폭별로 한 번만 만든다
+            sufs = suf_cache[n] = [f" {_col_letter(i)}열" + (f" (열 '{headers[i]}')" if headers.get(i) else "")
+                                   for i in range(n)]
         text, cells_off = build_row(strs, sufs, hdrs)
         rid += 1
         seg = Segment(f"시트 '{sheet}' {rnum}행", text, rid, "행", cells=cells_off)
+        seg.row = rnum
         for i in notes_idx:
             s, e = cells_off[i][0], cells_off[i][1]
             seg.notes.append((s, e, RESTORE_NOTE))
         yield seg
 
 
-def extract_xlsx(path: str, settings: dict):
-    if is_ole(path):
-        raise CannotScan("암호가 걸린 문서")
+def _openpyxl_sheets(path: str):
+    """openpyxl 경로: [(시트 이름, 행 생성기)] 를 차례로 내준다."""
     try:
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     except Exception as e:
         raise CannotScan(f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
-    rid = 0
     try:
         for ws in wb.worksheets:
-            def rows():
+            def rows(ws=ws):
                 for r in ws.iter_rows():
                     cells = []
                     rnum = None
@@ -98,11 +115,278 @@ def extract_xlsx(path: str, settings: dict):
                         # 앞쪽 빈 칸이 생략될 수 있어 열 위치를 맞춘다
                         first_col = getattr(r[0], "column", 1) or 1
                         yield rnum, [(None, False)] * (first_col - 1) + cells
-            for seg in _rows_to_segments(ws.title, rows(), rid):
-                rid = seg.record_id
-                yield seg
+            yield ws.title, rows()
     finally:
         wb.close()
+
+
+def extract_xlsx_openpyxl(path: str, settings: dict = None):
+    if is_ole(path):
+        raise CannotScan("암호가 걸린 문서")
+    rid = 0
+    for title, rows in _openpyxl_sheets(path):
+        for seg in _rows_to_segments(title, rows, rid):
+            rid = seg.record_id
+            yield seg
+
+
+# ------------------------------------------------------------------ 빠른 해석기
+_P = r"(?:[\w.-]+:)?"          # 이름공간 접두어(x: 등)
+_ROW_END = re.compile(rf"</{_P}row>")
+_ROW = re.compile(rf"<{_P}row\b([^>]*?)(?:/>|>(.*?)</{_P}row>)", re.S)
+_CELL = re.compile(rf"<{_P}c\b([^>]*?)(?:/>|>(.*?)</{_P}c>)", re.S)
+_CATTR = re.compile(r"""(?<![\w:.-])([rst])\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_ATTR = re.compile(r"([\w:.-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+_V = re.compile(rf"<{_P}v(?:\s[^>]*)?>(.*?)</{_P}v>", re.S)
+_F = re.compile(rf"<{_P}f\b")
+_IS = re.compile(rf"<{_P}is(?:\s[^>]*)?>(.*?)</{_P}is>", re.S)
+_SI = re.compile(rf"<{_P}si(?:\s[^>]*)?(?:/>|>(.*?)</{_P}si>)", re.S)
+_RPH = re.compile(rf"<{_P}rPh\b.*?</{_P}rPh>", re.S)
+_T = re.compile(rf"<{_P}t(?:\s[^>]*)?>(.*?)</{_P}t>", re.S)
+_ENT = re.compile(r"&(lt|gt|amp|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
+_ENT_MAP = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}
+_REF = re.compile(r"([A-Za-z]{1,3})(\d+)")
+_NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+CHUNK = 1 << 20
+
+
+def _xml_text(s: str) -> str:
+    if "\r" in s:
+        s = s.replace("\r\n", "\n").replace("\r", "\n")    # XML 줄바꿈 정규화(ElementTree 와 같게)
+    if "&" not in s:
+        return s
+
+    return _ENT.sub(_ent_sub, s)
+
+
+def _ent_sub(m):
+    k = m.group(1)
+    v = _ENT_MAP.get(k)
+    if v is None:
+        v = _ENT_MAP[k] = chr(int(k[2:], 16) if k[1] in "xX" else int(k[1:]))
+    return v
+
+
+def _rich_text(inner: str) -> str:
+    """<si>·<is> 안의 글자: 서식 조각(<r><t>)을 이어 붙이고 발음 표기(<rPh>)는 뺀다 (openpyxl Text.content 와 같음)."""
+    if "rPh" in inner:
+        inner = _RPH.sub("", inner)
+    return "".join(_xml_text(t) for t in _T.findall(inner))
+
+
+def _attrs(s: str) -> dict:
+    out = {}
+    for k, v1, v2 in _ATTR.findall(s):
+        out.setdefault(k.split(":")[-1], v1 if v1 or not v2 else v2)
+    return out
+
+
+def _col_index(letters: str) -> int:
+    n = 0
+    for ch in letters.upper():
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _rels(z: zipfile.ZipFile, part: str) -> dict:
+    d, f = posixpath.split(part)
+    rp = posixpath.join(d, "_rels", f + ".rels")
+    out = {}
+    if rp not in z.namelist():
+        return out
+    for el in ET.fromstring(z.read(rp)).iter():
+        if _local(el.tag) == "Relationship":
+            tgt = el.get("Target", "")
+            if el.get("TargetMode") == "External":
+                continue
+            full = tgt.lstrip("/") if tgt.startswith("/") else posixpath.normpath(posixpath.join(d, tgt))
+            out[el.get("Id")] = (el.get("Type", "").rsplit("/", 1)[-1], full)
+    return out
+
+
+class _Book:
+    """통합 문서 구조(시트 목록·공유 문자열·날짜 서식)를 먼저 읽는다. 실패하면 openpyxl 로 넘긴다."""
+
+    def __init__(self, z: zipfile.ZipFile):
+        from openpyxl.styles.numbers import builtin_format_code, is_date_format, is_timedelta_format
+        from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900
+        root_rels = _rels(z, "")
+        wb_part = next((p for t, p in root_rels.values() if t == "officeDocument"), "xl/workbook.xml")
+        wb = ET.fromstring(z.read(wb_part))
+        rels = _rels(z, wb_part)
+        self.epoch = CALENDAR_WINDOWS_1900
+        self.sheets = []
+        for el in wb.iter():
+            n = _local(el.tag)
+            if n == "workbookPr" and el.get("date1904", "").lower() in ("1", "true"):
+                self.epoch = CALENDAR_MAC_1904
+            elif n == "sheet":
+                t = rels.get(el.get(_NS_R))
+                if t and t[0] == "worksheet":
+                    self.sheets.append((el.get("name", ""), t[1]))
+        if not self.sheets:
+            raise ValueError("시트 없음")
+        self.strings = []
+        ss = next((p for t, p in rels.values() if t == "sharedStrings"), None)
+        if ss and ss in z.namelist():
+            data = z.read(ss).decode("utf-8")
+            self.strings = [(_rich_text(m) if m else "").replace("x005F_", "") for m in _SI.findall(data)]
+        self.date_styles, self.td_styles = set(), set()
+        st = next((p for t, p in rels.values() if t == "styles"), None)
+        if st and st in z.namelist():
+            sroot = ET.fromstring(z.read(st))
+            custom = {}
+            xfs = []
+            for el in sroot:
+                n = _local(el.tag)
+                if n == "numFmts":
+                    for f in el:
+                        try:
+                            custom[int(f.get("numFmtId"))] = f.get("formatCode", "")
+                        except (TypeError, ValueError):
+                            pass
+                elif n == "cellXfs":
+                    xfs = [x for x in el if _local(x.tag) == "xf"]
+            for idx, x in enumerate(xfs):
+                try:
+                    nid = int(x.get("numFmtId", 0))
+                except ValueError:
+                    nid = 0
+                fmt = custom[nid] if nid in custom else builtin_format_code(nid)
+                if fmt and is_date_format(fmt):
+                    self.date_styles.add(idx)
+                if fmt and is_timedelta_format(fmt):
+                    self.td_styles.add(idx)
+
+    def cell_value(self, a: dict, inner: str):
+        """(값, 숫자형 여부) — openpyxl WorkSheetParser.parse_cell(data_only) 와 같은 규칙."""
+        t = a.get("t", "n")
+        if t == "inlineStr":
+            m = _IS.search(inner or "")
+            return (_rich_text(m.group(1)), False) if m else (None, False)
+        m = _V.search(inner or "") if inner else None
+        v = _xml_text(m.group(1)) if m else None
+        if not v:
+            return None, t == "n"
+        if t == "n":
+            num = float(v) if ("." in v or "E" in v or "e" in v) else int(v)
+            try:
+                sid = int(a.get("s", 0) or 0)
+            except ValueError:
+                sid = 0
+            if sid in self.date_styles:
+                from openpyxl.utils.datetime import from_excel
+                try:
+                    return from_excel(num, self.epoch, timedelta=sid in self.td_styles), False
+                except (OverflowError, ValueError):
+                    return "#VALUE!", False
+            return num, True
+        if t == "s":
+            return self.strings[int(v)], False
+        if t == "b":
+            return bool(int(v)), False
+        if t == "d":
+            from openpyxl.utils.datetime import from_ISO8601
+            return from_ISO8601(v), False
+        return v, False          # str(수식 결과 글자)·e(오류 값)
+
+
+def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
+    """시트 XML 을 1MB 조각씩 풀면서 완성된 <row> 만 해석한다 → (행 번호, [(값, 숫자형)])."""
+    import codecs
+    dec = codecs.getincrementaldecoder("utf-8")()
+    buf = ""
+    row_counter = 0
+    with z.open(part) as fh:
+        while True:
+            chunk = fh.read(CHUNK)
+            buf += dec.decode(chunk, final=not chunk)
+            if chunk:
+                last = None
+                for last in _ROW_END.finditer(buf):
+                    pass
+                if last is None:
+                    if len(buf) > 64 * CHUNK:
+                        raise ValueError("행 구분을 찾을 수 없음")
+                    continue
+                work, buf = buf[:last.end()], buf[last.end():]
+            else:
+                work, buf = buf, ""
+            for rm in _ROW.finditer(work):
+                ra = _attrs(rm.group(1))
+                try:
+                    rnum = int(ra["r"]) if "r" in ra else row_counter + 1
+                except ValueError:
+                    rnum = row_counter + 1
+                row_counter = rnum
+                inner = rm.group(2)
+                if not inner:
+                    continue
+                cells: dict[int, tuple] = {}
+                col = 0
+                for cm in _CELL.finditer(inner):
+                    ca = {k: (v1 if v1 or not v2 else v2) for k, v1, v2 in _CATTR.findall(cm.group(1))}
+                    ref = _REF.fullmatch(ca.get("r", "")) if ca.get("r") else None
+                    col = _col_index(ref.group(1)) if ref else col + 1
+                    val = book.cell_value(ca, cm.group(2))
+                    if val[0] is not None:
+                        cells[col] = val
+                if cells:
+                    width = max(cells)
+                    yield rnum, [cells.get(i, (None, False)) for i in range(1, width + 1)]
+            if not chunk:
+                break
+
+
+def extract_xlsx_fast(path: str, settings: dict = None):
+    """빠른 해석기. 구조를 못 읽으면 ValueError 등을 그대로 올린다(호출하는 쪽이 openpyxl 로 넘김)."""
+    with zipfile.ZipFile(path) as z:
+        book = _Book(z)
+        rid = 0
+        for title, part in book.sheets:
+            for seg in _rows_to_segments(title, _stream_rows(z, part, book), rid):
+                rid = seg.record_id
+                yield title, seg
+
+
+def extract_xlsx(path: str, settings: dict):
+    """빠른 해석기로 읽고, 처음부터 못 읽으면 openpyxl 로 읽는다.
+    도중에 실패하면 그 시트부터 openpyxl 로 다시 읽되 이미 내보낸 행은 건너뛴다(중복 검출 방지)."""
+    if is_ole(path):
+        raise CannotScan("암호가 걸린 문서")
+    done_sheets: list[str] = []
+    cur_title, last_row, rid = None, 0, 0
+    try:
+        for title, seg in extract_xlsx_fast(path, settings):
+            if title != cur_title:
+                if cur_title is not None:
+                    done_sheets.append(cur_title)
+                cur_title, last_row = title, 0
+            last_row = seg.row
+            rid = seg.record_id
+            yield seg
+        return
+    except CannotScan:
+        raise
+    except Exception:
+        pass        # 빠른 해석기로 못 읽음 → openpyxl 로 이어서 읽기
+    skip = set(done_sheets)
+    for title, rows in _openpyxl_sheets(path):
+        if title in skip:
+            continue
+        start = rid
+        for seg in _rows_to_segments(title, rows, start):
+            if title == cur_title and seg.row <= last_row:
+                continue
+            rid += 1
+            seg.record_id = rid
+            yield seg
+        if title == cur_title:
+            cur_title = None
 
 
 def extract_xls(path: str, settings: dict):

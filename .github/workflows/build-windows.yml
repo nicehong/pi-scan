@@ -23,6 +23,18 @@ jobs:
       - name: 빌드·테스트·설치 파일
         shell: cmd
         run: build.bat
+      - name: 성능 측정 (CSV 10만 행, 문서 300개, 메모리) — BACKLOG B-04
+        # 측정이 실패해도 설치 파일은 올린다. 결과는 build-report 의 perf_windows.md
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: cmd
+        run: .venv\Scripts\python.exe tests\perf.py --docs 300 --out build\perf_windows.md
+      - name: 빌드 요약 (Actions 실행 화면에 크기·성능 표시)
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path build/build_report.txt) { "## 크기`n" + (Get-Content build/build_report.txt -Raw) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+          if (Test-Path build/perf_windows.md) { Get-Content build/perf_windows.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
       - name: 설치 파일 올리기
         uses: actions/upload-artifact@v6
         with:
@@ -41,3 +53,4 @@ jobs:
           path: |
             build/build_report.txt
             build/selftest.json
+            build/perf_windows.md

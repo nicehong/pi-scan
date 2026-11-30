@@ -13,8 +13,8 @@ from .detectors import TYPE_MAP, TYPE_NAMES
 from .legal_basis import CATEGORIES, LAW_BASE_DATE, LAW_TABLE, LAW_VERSIONS, type_basis
 from .settings import GRADE_LABEL, GRADE_SYMBOL
 
-DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "근거", "민감정보 표지", "결합 판단", "근거 조문",
-               "처리 상태"]
+DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "같은 값 반복 수(이 파일)",
+               "같은 값이 있는 다른 파일 수", "근거", "민감정보 표지", "결합 판단", "근거 조문", "처리 상태"]
 
 
 def _safe(v):
@@ -29,13 +29,17 @@ def _ts(t: float) -> str:
 
 
 def detail_rows(scanner):
+    """상세는 한 줄에 검출 하나(묶지 않음). 같은 값 반복 수는 값 지문으로 센다 (BACKLOG B-01, 원문 미사용)."""
     n = 0
+    vidx = scanner._value_index()
     for f in scanner.files:
         for x in f["findings"]:
             n += 1
             cat = x["category"]
+            per = {} if x.get("fp") else vidx.get(scanner._gkey(x), {})
             yield [n, f["path"], x["type_name"], f"{cat} {CATEGORIES[cat]['name']}", x["risk"],
                    f"{GRADE_SYMBOL[x['grade']]} {GRADE_LABEL[x['grade']]}", x["location"], x["masked"],
+                   per.get(f["index"], 0) or "", sum(1 for i in per if i != f["index"]) or "",
                    ", ".join(x["evidence"]), ", ".join(x["sensitive_tags"]),
                    "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"]), x.get("fp", "")]
 
@@ -59,6 +63,7 @@ def summary_rows(scanner):
             ["검사한 파일", s["files_total"]], ["검출 파일", s["files_detected"]],
             ["확인 필요 파일(의심만 있음)", s["files_need_check"]], ["검사 못한 파일", s["files_skipped"]],
             ["미검출 파일", s["files_clean"]], ["개인정보 검출 건수", s["findings_total"]],
+            ["  서로 다른 값 (상세 기록분 기준, 같은 값 반복은 하나로 셈)", s.get("distinct_values", 0)],
             ["  확실", s["by_grade"]["sure"]], ["  가능성 높음", s["by_grade"]["likely"]],
             ["  의심", s["by_grade"]["suspect"]],
             ["가려진 값(조치 완료로 보임, 검출 건수 제외)", s["masked_total"]],
@@ -115,7 +120,7 @@ def export_xlsx(scanner, path: str):
           ["확실", "가능성 높음", "의심", "가려진 값", "결합 식별 레코드", "개인정보파일 가능성", "민감정보 동반",
            "최고 위험도", "검사 못한 사유", "비고", "크기(바이트)", "처리 시간(초)"],
           file_rows(scanner, type_ids), [60, 28, 10, 10, 10] + [12] * len(type_ids) + [8, 10, 8, 10, 14, 30, 16, 10, 30, 30, 14, 12])
-    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 60, 16, 14, 50, 30])
+    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 12, 12, 60, 16, 14, 50, 30])
     try:
         from .actions import history
         hist = list(reversed(history()))

@@ -236,6 +236,8 @@ class Scanner:
         self.paused_total = 0.0
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
+        self._gen = getattr(self, "_gen", 0) + 1  # 결과가 바뀔 때마다 늘림 → 같은 값 색인 캐시 무효화
+        self._vh_cache = None
 
     @property
     def running(self) -> bool:
@@ -299,7 +301,12 @@ class Scanner:
             self.thread.join(timeout)
 
     # ---- 파일 목록
+    # 리눅스 가상 파일 시스템(실제 파일이 아님) — '/' 전체 검사 때 들어가면 느려지거나 멈출 수 있다 (D-40)
+    LINUX_PSEUDO = ("/proc", "/sys", "/dev", "/run")
+
     def _excluded(self, name: str, full: str) -> bool:
+        if os.name != "nt" and os.path.abspath(full) in self.LINUX_PSEUDO:
+            return True
         low = name.lower()
         if low in {d.lower() for d in self.options["exclude_dirs"]}:
             return True
@@ -434,6 +441,7 @@ class Scanner:
         with self.lock:
             res["index"] = len(self.files)
             self.files.append(res)
+            self._gen += 1
         log.info("scan path=%s status=%s elapsed=%.3f err=%s", res["path"], res["status"], res.get("elapsed", 0),
                  res.get("error_type", ""))
 
@@ -487,6 +495,8 @@ class Scanner:
             "files_excepted": sum(1 for f in files if f["status"] == "excepted"),
             "files_removed": sum(1 for f in files if f["status"] == "removed"),
             "fp_total": sum(f.get("fp_count", 0) for f in files),
+            "distinct_values": len(self._value_index()),
+            "findings_recorded": sum(1 for f in files for x in f["findings"] if not x.get("fp")),
             "unreadable_dirs": list(self.unreadable_dirs[:200]),
             "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,
@@ -507,6 +517,7 @@ class Scanner:
             res["rescanned"] = time.strftime("%H:%M:%S")
             with self.lock:
                 self.files[i] = res
+                self._gen += 1
             out.append(res)
         return out
 
@@ -516,6 +527,7 @@ class Scanner:
             f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
                       "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0})
+            self._gen += 1
 
     def file_rows(self) -> list[dict]:
         with self.lock:
@@ -525,8 +537,34 @@ class Scanner:
         rows.sort(key=lambda f: (order[f["status"]], -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]))
         return rows
 
+    # ------------------------------------------------------------ 같은 값 묶기 (BACKLOG B-01)
+    @staticmethod
+    def _gkey(x: dict) -> str:
+        """같은 값 판별 열쇠: 값 지문(HMAC). 원문은 쓰지 않는다. 지문이 없으면 항목+가린 값으로 대신한다."""
+        return x.get("vh") or f"{x['type_id']}|{x['masked']}"
+
+    def _value_index(self) -> dict:
+        """값 열쇠 → {파일 번호: 그 파일 안의 건수} (오탐 처리 건 제외). 결과가 바뀌기 전까지 다시 만들지 않는다."""
+        c = self._vh_cache
+        if c is not None and c[0] == self._gen:
+            return c[1]
+        with self.lock:
+            files = list(self.files)
+            gen = self._gen
+        idx: dict[str, dict] = {}
+        for f in files:
+            for x in f["findings"]:
+                if x.get("fp"):
+                    continue
+                d = idx.setdefault(self._gkey(x), {})
+                d[f["index"]] = d.get(f["index"], 0) + 1
+        self._vh_cache = (gen, idx)
+        return idx
+
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
-                     text: str = "", order: str = "file") -> dict:
+                     text: str = "", order: str = "file", group: bool = False) -> dict:
+        """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
+        모든 줄에 '이 파일 안 같은 값 N곳', '같은 값이 있는 다른 파일'을 붙인다 (B-01 ②)."""
         with self.lock:
             files = list(self.files)
         if file_index not in (None, "", -1):
@@ -542,24 +580,57 @@ class Scanner:
                     continue
                 if order == "risk" and x.get("fp"):
                     continue                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
-                y = {k: v for k, v in x.items() if k != "vh"}  # 값 지문은 화면에 보내지 않는다
-                items.append(dict(y, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i))
+                items.append(dict(x, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i))
         if order == "risk":
             items.sort(key=lambda x: (-RISK_ORDER.get(x["risk"], 0), -GRADE_ORDER[x["grade"]]))
         else:
             items.sort(key=lambda x: bool(x.get("fp")))           # 오탐 처리 건은 뒤로
+        if group:
+            groups: dict = {}
+            out = []
+            for x in items:
+                k = (x["file_index"], x["type_id"], bool(x.get("fp")), self._gkey(x))
+                g = groups.get(k)
+                if g is None:
+                    g = groups[k] = dict(x, group_locations=[], group_seqs=[])
+                    out.append(g)
+                g["group_seqs"].append(x["seq"])
+                g["group_locations"].append(x["location"])
+            for g in out:
+                order_ = sorted(range(len(g["group_seqs"])), key=lambda j: g["group_seqs"][j])
+                g["group_seqs"] = [g["group_seqs"][j] for j in order_]
+                g["group_locations"] = [g["group_locations"][j] for j in order_]
+                g["group_count"] = len(g["group_seqs"])
+                g["group_locations"] = g["group_locations"][:200]
+            items = out
         total = len(items)
         page = items[offset: offset + limit]
-        # 같은 레코드의 다른 검출 (결합 판단 표시용)
+        vidx = self._value_index()
         for x in page:
             f = self.files[x["file_index"]]
+            # 같은 레코드의 다른 검출 (결합 판단 표시용)
             same = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
                     for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]]
             x["same_record"], x["same_record_total"] = same[:8], len(same)
-        return {"total": total, "offset": offset, "limit": limit, "items": page}
+            per_file = vidx.get(self._gkey(x), {}) if not x.get("fp") else {}
+            x["repeat_in_file"] = per_file.get(x["file_index"], 0)
+            others = [i for i in per_file if i != x["file_index"]]
+            x["other_files"] = len(others)
+            x["other_file_list"] = [{"index": i, "name": self.files[i]["name"], "count": per_file[i]}
+                                    for i in sorted(others, key=lambda i: -per_file[i])[:5]]
+            x.pop("vh", None)                                   # 값 지문은 화면에 보내지 않는다
+        return {"total": total, "offset": offset, "limit": limit, "items": page, "grouped": bool(group)}
+
+    def same_value_seqs(self, file_index: int, seq: int) -> list:
+        """이 파일에서 seq 검출과 같은 값(같은 항목)인 검출 번호들 — '이 파일의 같은 값 모두 오탐'용 (B-01 ④)."""
+        f = self.files[int(file_index)]
+        x = f["findings"][int(seq)]
+        k = self._gkey(x)
+        return [i for i, y in enumerate(f["findings"])
+                if y["type_id"] == x["type_id"] and self._gkey(y) == k and not y.get("fp")]
 
     def top_findings(self, n: int = 20) -> list[dict]:
         """요약 표: 파일 1개면 앞 20건, 여러 개면 위험도 높은 순 20건 (6.3)."""
         if len(self.files) == 1:
-            return self.get_findings(0, limit=n)["items"]
-        return self.get_findings(None, limit=n, order="risk")["items"]
+            return self.get_findings(0, limit=n, group=True)["items"]
+        return self.get_findings(None, limit=n, order="risk", group=True)["items"]

@@ -210,8 +210,10 @@ def extract_hwp(path: str, settings: dict):
         if not ole.exists("FileHeader"):
             raise CannotScan("한글(HWP) 문서 구조가 아님")
         f = hwp_flags(ole.openstream("FileHeader").read())
-        if f["password"] or f["distribution"] or ole.exists("ViewText"):
+        if f["password"]:
             raise CannotScan("암호가 걸린 문서")
+        if f["distribution"] or ole.exists("ViewText"):
+            raise CannotScan("배포용 문서(읽기 전용) — 내용이 암호화되어 있어 검사할 수 없음")
         secs = sorted((e for e in ole.listdir() if len(e) == 2 and e[0] == "BodyText"),
                       key=lambda e: int(re.sub(r"\D", "", e[1]) or 0))
         data = [ole.openstream(e).read() for e in secs]

@@ -236,6 +236,7 @@ function renderSummaryBar() {
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
     ["cannot", "검사 못함", s.files_skipped, "info"]];
   $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi ${c}" data-kpi="${tab}" title="${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
+    `<div class="kpi" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준)"><span>검출 / 서로 다른 값</span><b>${fmt(s.findings_total)}<small> / ${fmt(s.distinct_values || 0)}</small></b></div>` +
     `<div class="kpi danger"><span>고유식별정보</span><b>${fmt(s.a_total)}</b></div>` +
     `<div class="kpi muted"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
     `<button class="kpi" data-kpi="done" title="조치·예외 파일만 보기"><span>조치·예외</span><b>${fmt((s.files_removed || 0) + (s.files_excepted || 0))}</b></button>` +
@@ -310,7 +311,7 @@ $("fileList").onclick = (e) => {
   if (e.target.closest(".pick")) return;
   const b = e.target.closest("[data-sel]"); if (!b) return;
   S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
-  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0 };
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!(S.pane && S.pane.group) };
   document.querySelectorAll("#fileList .fitem").forEach((x) => x.setAttribute("aria-current", String(x === b)));
   renderPane();
 };
@@ -364,27 +365,45 @@ async function renderSummaryPane() {
   $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
     <div class="tbl all"><div class="row" style="padding:10px 14px;border-bottom:1px solid var(--line)"><strong class="grow">위험도 높은 발견 위치</strong>
-      <span class="muted small">${s.files_total === 1 ? "앞 20건" : "위험도 높은 순 20건"}</span>
+      <span class="muted small">${s.files_total === 1 ? "앞 20줄" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)</span>
       <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
       ${tableHead(true)}<div id="rows">${top.map((x) => rowHtml(x, true)).join("") || `<div class="empty">표시할 검출이 없습니다</div>`}</div></div>`;
   S.rows = top;
   bindPane();
-  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0 }; renderPane(); };
+  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group }; renderPane(); };
 }
 function tableHead(all) {
   return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span>가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
 }
+function locSummary(locs, n) {
+  // '13번째 줄' · '16번째 줄' → '13·16번째 줄' 처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
+  const m = locs.map((l) => /^(\d+)(번째 [^,]+)/.exec(l));
+  if (m.every((x) => x && x[2] === m[0][2])) {
+    const nums = m.map((x) => x[1]);
+    return `${nums.slice(0, 4).join("·")}${nums.length > 4 ? "…" : ""}${m[0][2]} (${fmt(n)}곳)`;
+  }
+  return `${locs.slice(0, 2).join(", ")}${n > 2 ? " …" : ""} (${fmt(n)}곳)`;
+}
 function rowHtml(x, all) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
+  const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
-        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}">이 위치 오탐</button>
+        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}">${grp ? "첫 위치만 오탐" : "이 위치 오탐"}</button>
+        ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
         <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
-  return `<div class="tr${x.fp ? " fp" : ""}" data-row="${i}" aria-expanded="false">
+  const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
+  const badges = (rep > 1 && !grp ? `<span class="rep" title="이 파일 안에 같은 값이 ${fmt(rep)}곳 있습니다">같은 값 ${fmt(rep)}곳</span>` : "") +
+    (x.other_files ? `<span class="rep other" title="같은 값이 다른 파일 ${fmt(x.other_files)}개에도 있습니다">다른 파일 ${fmt(x.other_files)}개</span>` : "");
+  const sameLocs = grp ? `<br><b>이 파일의 같은 값 위치 (${fmt(x.group_count)}곳)</b> ${x.group_locations.map((l) => esc(l)).join(" · ")}${x.group_count > x.group_locations.length ? ` 외 ${fmt(x.group_count - x.group_locations.length)}곳` : ""}`
+    : rep > 1 ? `<br><b>이 파일의 같은 값</b> ${fmt(rep)}곳 — 파일 상세에서 [같은 값 묶어 보기]로 한 줄에 모아 볼 수 있습니다` : "";
+  const others = x.other_files ? `<br><b>같은 값이 있는 다른 파일 (${fmt(x.other_files)}개)</b> ${x.other_file_list.map((o) =>
+      `<button class="link" data-gofile="${o.index}" title="이 파일의 상세로 이동">${esc(o.name)}</button> <span class="muted small">${fmt(o.count)}곳</span>`).join(" · ")}${x.other_files > x.other_file_list.length ? ` 외 ${fmt(x.other_files - x.other_file_list.length)}개` : ""}` : "";
+  return `<div class="tr${x.fp ? " fp" : ""}${grp ? " grp" : ""}" data-row="${i}" aria-expanded="false">
       <span>${x.fp ? `<span class="fpmark" title="${esc(x.fp)}">오탐 처리</span>` : gradeCell(x.grade)}</span>
       <span><button class="link" data-expand="${i}" aria-expanded="false" style="text-decoration:none;color:inherit;font-weight:600">${esc(x.type_name)}</button></span>
-      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span><span class="l">${esc(x.location)}</span>` : `<span class="f" title="${esc(x.location)}">${esc(x.location)}</span>`}</span>
-      <span class="v" title="${esc(x.masked)}">${esc(x.masked)}</span>
+      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span><span class="l" title="${esc(loc)}">${esc(loc)}</span>` : `<span class="f" title="${esc(loc)}">${esc(loc)}</span>`}</span>
+      <span class="v" title="${esc(x.masked)}"><span class="vv">${esc(x.masked)}</span>${badges}</span>
       <span class="ev" title="${esc(x.evidence.join(", "))}">${esc(x.evidence.join(", "))}</span>
       ${all ? `<span><button class="btn sm loc" data-folder="${esc(x.path)}">파일 위치</button></span>` : ""}
     </div>
@@ -393,6 +412,7 @@ function rowHtml(x, all) {
       <b>근거</b> ${esc(x.evidence.join(", "))}<br>
       <b>근거 조문</b> ${esc(S.info.type_basis[x.type_id] || "")}<br>
       <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.same_record_total > x.same_record.length ? ` 외 ${fmt(x.same_record_total - x.same_record.length)}건` : "") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
+      ${sameLocs}${others}
       ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
       ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
       ${x.fp ? `<br><b>처리 상태</b> ${esc(x.fp)}` : ""}
@@ -409,6 +429,8 @@ function bindPane() {
       if (r && r.error) toast(r.error, 4500);
       return;
     }
+    const gf = e.target.closest("[data-gofile]");
+    if (gf) { e.stopPropagation(); S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group }; renderFileList(); return renderPane(); }
     const fpb = e.target.closest("[data-fp]");
     if (fpb) { e.stopPropagation(); return confirmFp(fpb.dataset.fp, +fpb.dataset.fi, +fpb.dataset.seq, fpb.closest(".more")); }
     const am = e.target.closest("[data-act]");
@@ -437,19 +459,21 @@ function filtersHtml(typesForSelect) {
     <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
+    <label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>
     <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
 }
 function bindFilters(reload) {
   $("fType").onchange = () => { S.pane.type = $("fType").value; reload(); };
   $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
+  $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
 }
 async function loadRows(fileIndex, all, reset) {
   if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; }
-  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text);
+  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group);
   S.pane.offset += r.items.length; S.pane.total = r.total;
   $("rows").insertAdjacentHTML("beforeend", r.items.map((x) => rowHtml(x, all)).join("") || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
-  $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}건`;
+  $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}${r.grouped ? "줄(묶음)" : "건"}`;
   $("rowMore").hidden = S.pane.offset >= r.total;
 }
 
@@ -582,13 +606,19 @@ function confirmEncrypt(files) {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
     $("encPw").value = $("encPw2").value = "";
     if (pw !== pw2) return toast("비밀번호와 확인이 다릅니다. 다시 시도하세요", 4000);
-    const r = await call("encrypt_files", files.map((f) => f.index), pw, bundle, reason);
-    if (r.error) return toast(r.error, 5000);
-    const ok = r.results.filter((x) => x.ok), bad = r.results.filter((x) => !x.ok);
+    const st = await call("start_encrypt", files.map((f) => f.index), pw, bundle, reason);
+    if (st.error) return toast(st.error, 5000);
+    const r = await watchEncrypt(files.length);
+    if (!r || r.error) return toast((r && r.error) || "암호화 보관 결과를 받지 못했습니다", 6000);
+    const ok = r.results.filter((x) => x.ok), cancelled = r.results.filter((x) => x.cancelled),
+      bad = r.results.filter((x) => !x.ok && !x.cancelled);
     S.summary = r.summary; S.picked.clear();
     await refreshFiles(true); renderSummaryBar();
-    toast(bad.length ? `암호화 보관: ${fmt(ok.length)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}`
-      : `암호화 보관 완료: ${fmt(ok.length)}개 → ${baseName(ok[0].zip)}${ok.length > 1 && !bundle ? " 등" : ""}`, 7000);
+    const parts = [];
+    if (ok.length) parts.push(`${fmt(ok.length)}개 완료${ok.length ? ` → ${baseName(ok[0].zip)}${ok.length > 1 && !bundle ? " 등" : ""}` : ""}`);
+    if (cancelled.length) parts.push(`${fmt(cancelled.length)}개 취소(원본 그대로)`);
+    if (bad.length) parts.push(`${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}`);
+    toast(`암호화 보관: ${parts.join(", ")}`, 8000);
   });
   // 확인 단계에서 규칙 미리 알려 주기 (값은 보내지 않고 길이·종류만 화면에서 판단)
   const msg = () => {
@@ -599,10 +629,49 @@ function confirmEncrypt(files) {
   $("encPw").oninput = msg; $("encPw2").oninput = msg;
   setTimeout(() => $("encPw").focus(), 30);
 }
+// 암호화 보관 진행 창 (BACKLOG B-02): 뒤에서 도는 작업을 0.25초마다 확인한다
+function fmtBytes(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(1) + "GB" : n >= 1048576 ? (n / 1048576).toFixed(1) + "MB" : Math.max(0, Math.round(n / 1024)) + "KB"; }
+function fmtSec(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s / 60)}분 ${s % 60}초` : `${s}초`; }
+function watchEncrypt(nFiles) {
+  const order = ["compress", "verify", "wipe"];
+  $("encTitle").textContent = `암호화 보관 중 — ${fmt(nFiles)}개 파일`;
+  $("encCancel").disabled = false; $("encCancel").textContent = "취소";
+  $("encFile").textContent = "준비 중…"; $("encCount").textContent = ""; $("encTime").textContent = "";
+  $("encBar").querySelector("i").style.width = "0%"; $("encPct").textContent = "0%";
+  openScrim("encScrim", "encCancel");
+  $("encCancel").onclick = async () => {
+    const r = await call("cancel_encrypt");
+    if (r && r.error) return toast(r.error, 4500);
+    $("encCancel").disabled = true; $("encCancel").textContent = "취소하는 중…";
+  };
+  return new Promise((resolve) => {
+    const tick = async () => {
+      let s;
+      try { s = await call("get_encrypt_status"); } catch (e) { s = null; }
+      if (s && s.info) {
+        const i = s.info, pct = Math.min(100, Math.floor((i.done / Math.max(1, i.total)) * 100));
+        $("encBar").querySelector("i").style.width = pct + "%"; $("encBar").setAttribute("aria-valuenow", String(pct));
+        $("encPct").textContent = pct + "%";
+        $("encCount").textContent = `파일 ${fmt(i.files_done)} / ${fmt(i.files_total)} · 작업량 ${fmtBytes(i.done / 3)} / ${fmtBytes(i.total / 3)}`;
+        const k = order.indexOf(i.stage);
+        document.querySelectorAll("#encSteps span").forEach((sp, j) => { sp.classList.toggle("on", j === k); sp.classList.toggle("past", k >= 0 && j < k); });
+        $("encFile").textContent = i.name ? `${i.stage_label}: ${i.name}` : (i.stage_label || "");
+        if (pct > 2 && pct < 100 && s.elapsed > 2) $("encTime").textContent = `남은 시간 약 ${fmtSec(s.elapsed * (100 - pct) / pct)}`;
+        if (i.stage === "wipe" && !s.cancelling) { $("encCancel").disabled = true; $("encCancel").textContent = "원본 삭제 중(취소 불가)"; }
+        else if (!s.cancelling && i.stage !== "wipe") { $("encCancel").disabled = false; $("encCancel").textContent = "취소"; }
+      }
+      if (s && !s.running) { closeScrim("encScrim"); return resolve(s.result); }
+      setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
 function confirmFp(scope, fi, seq) {
-  const title = scope === "value" ? "오탐: 이 값은 항상 제외" : "오탐: 이 위치만";
+  const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두" : "오탐: 이 위치만";
   const body = scope === "value"
     ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
+    : scope === "file_value"
+    ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 오탐으로 처리합니다. 다른 파일의 같은 값은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출만 오탐으로 처리합니다. 파일 내용이 바뀌면 다시 검사합니다.</p>";
   openAct(title, body, true, "오탐 처리", false, async (reason) => {
     const r = await call("mark_finding", fi, seq, scope, reason);
@@ -725,6 +794,7 @@ $("privClose").onclick = () => closeScrim("privacyScrim");
 $("privacyScrim").onclick = (e) => { if (e.target === $("privacyScrim")) closeScrim("privacyScrim"); };
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
+  if (!$("encScrim").hidden) return;          // 암호화 진행 창은 Esc 로 닫지 않는다(취소 버튼만)
   const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
   if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }
   if (!$("actScrim").hidden) { actPending = null; return closeScrim("actScrim"); }

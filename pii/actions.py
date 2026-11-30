@@ -230,7 +230,7 @@ def _check_target(path: str):
         raise ActionError(f"파일을 열 수 없습니다 ({e.strerror or e})")
 
 
-def wipe_file(path: str) -> dict:
+def wipe_file(path: str, on_bytes=None) -> dict:
     """완전 삭제: 무작위 값으로 덮어쓰고 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제.
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD 는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)"""
     _check_target(path)
@@ -243,6 +243,8 @@ def wipe_file(path: str) -> dict:
                 n = min(left, 1024 * 1024)
                 fh.write(secrets.token_bytes(n))
                 left -= n
+                if on_bytes:
+                    on_bytes(n)
             fh.flush()
             os.fsync(fh.fileno())
             fh.seek(0)
@@ -277,14 +279,39 @@ def recycle_file(path: str) -> dict:
         if rc != 0 or op.fAnyOperationsAborted:
             raise ActionError(f"휴지통으로 보내지 못했습니다 (오류 코드 {rc})")
     else:
-        trash = os.path.join(os.path.expanduser("~"), ".local", "share", "Trash", "files")
-        os.makedirs(trash, exist_ok=True)
-        dest = os.path.join(trash, os.path.basename(path))
-        if os.path.exists(dest):
-            dest += "." + secrets.token_hex(4)
-        shutil.move(path, dest)
+        _freedesktop_trash(path)
     log_action("recycle", path, "완료")
     return {"ok": True}
+
+
+def _freedesktop_trash(path: str):
+    """리눅스 휴지통(freedesktop.org Trash 규격): files/ 로 옮기고 info/<이름>.trashinfo 에 원래 위치·지운 때를 남긴다.
+    그래야 파일 관리자(GNOME 파일 등)에서 '복원'이 된다. 홈과 다른 디스크의 파일은 그 디스크 최상위의
+    .Trash-<uid> 를 써야 하지만, 여기서는 홈 휴지통으로 옮긴다(옮기기 = 복사 후 삭제). — docs/PORTING_LINUX.md"""
+    from urllib.parse import quote
+    base = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "Trash")
+    files_dir, info_dir = os.path.join(base, "files"), os.path.join(base, "info")
+    os.makedirs(files_dir, exist_ok=True)
+    os.makedirs(info_dir, exist_ok=True)
+    name = os.path.basename(path)
+    stem, ext = os.path.splitext(name)
+    k = 1
+    while True:
+        try:   # 같은 이름이 있으면 '이름.2.확장자' — info 파일을 먼저 독점 생성해 이름 충돌을 막는다
+            fd = os.open(os.path.join(info_dir, name + ".trashinfo"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            k += 1
+            name = f"{stem}.{k}{ext}"
+    info = os.path.join(info_dir, name + ".trashinfo")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("[Trash Info]\nPath=" + quote(os.path.abspath(path)) + "\nDeletionDate="
+                 + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n")
+    try:
+        shutil.move(path, os.path.join(files_dir, name))
+    except OSError:
+        os.remove(info)
+        raise
 
 
 def disk_kind(path: str) -> str:
@@ -334,10 +361,23 @@ def _unique(path: str) -> str:
     return f"{stem}({n}){ext}"
 
 
-def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "") -> list:
+class Cancelled(Exception):
+    """사용자가 암호화 보관을 취소함."""
+
+
+STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "원본 삭제", "done": "마침"}
+
+
+def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
+                  progress=None, cancel=None) -> list:
     """AES-256 암호 zip 으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
     zip 을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
-    반환: [{"path", "ok", "zip"|"error"}]"""
+
+    progress(info): 진행 알림 — {"stage", "stage_label", "name", "done", "total", "files_done", "files_total"}.
+      done/total 은 바이트 기준 작업량(압축 + 검증 + 원본 삭제 = 파일 크기의 3배)이다 (BACKLOG B-02).
+    cancel(): True 를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip 을 지운다. 원본은 그대로 둔다.
+      원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
+    반환: [{"path", "ok", "zip"|"error", "cancelled"?}]"""
     import pyzipper
     msg = check_password(password)
     if msg:
@@ -345,9 +385,35 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     pw = password.encode("utf-8")
     for p in paths:
         _check_target(p)
+    real = {p: os.path.getsize(long_path(p)) for p in paths}
+    sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
+    st = {"done": 0, "total": 3 * sum(sizes.values()), "files_done": 0, "files_total": len(paths),
+          "stage": "compress", "name": ""}
+    last = [0.0]
+
+    def report(stage=None, name=None, add=0, force=False):
+        if stage:
+            st["stage"] = stage
+        if name is not None:
+            st["name"] = name
+        st["done"] = min(st["total"], st["done"] + add)
+        now = time.monotonic()
+        if progress and (force or now - last[0] >= 0.1):
+            last[0] = now
+            progress(dict(st, stage_label=STAGE_LABEL.get(st["stage"], "")))
+
+    def check_cancel():
+        if cancel and cancel():
+            raise Cancelled()
+
     groups = [list(paths)] if bundle else [[p] for p in paths]
     results = []
+    cancelled = False
     for group in groups:
+        if cancelled:
+            for p in group:
+                results.append({"path": p, "ok": False, "cancelled": True, "error": "취소해 암호화하지 않았습니다"})
+            continue
         first = group[0]
         folder = os.path.dirname(os.path.abspath(first))
         if bundle and len(group) > 1:
@@ -355,6 +421,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
         else:
             out = _unique(os.path.splitext(os.path.abspath(first))[0] + "_암호화.zip")
         names, digests = {}, {}
+        start_done = st["done"]
         try:
             with pyzipper.AESZipFile(long_path(out), "w", compression=pyzipper.ZIP_DEFLATED,
                                      encryption=pyzipper.WZ_AES) as z:
@@ -368,39 +435,76 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                         arc = f"{stem}({k}){ext}"
                         k += 1
                     names[p] = arc
-                    digests[p] = file_sha256(p)
-                    z.write(long_path(p), arcname=arc)
+                    report("compress", os.path.basename(p), force=True)
+                    # 원본을 한 번만 읽으며 압축과 지문 계산을 함께 한다
+                    zi = z.zipinfo_cls.from_file(long_path(p), arc)
+                    zi.compress_type = pyzipper.ZIP_DEFLATED
+                    h = hashlib.sha256()
+                    with open(long_path(p), "rb") as src, z.open(zi, "w") as dst:
+                        while True:
+                            check_cancel()
+                            b = src.read(1024 * 1024)
+                            if not b:
+                                break
+                            h.update(b)
+                            dst.write(b)
+                            report(add=len(b))
+                    digests[p] = h.hexdigest()
+                    if real[p] == 0:
+                        report(add=1)
             # 검증: 같은 비밀번호로 열어 내용 지문 비교
             with pyzipper.AESZipFile(long_path(out)) as z:
                 z.setpassword(pw)
                 for p, arc in names.items():
+                    report("verify", os.path.basename(p), force=True)
                     h = hashlib.sha256()
                     with z.open(arc) as fh:
-                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        while True:
+                            check_cancel()
+                            chunk = fh.read(1024 * 1024)
+                            if not chunk:
+                                break
                             h.update(chunk)
+                            report(add=len(chunk))
+                    if real[p] == 0:
+                        report(add=1)
                     if h.hexdigest() != digests[p]:
                         raise ActionError("암호 압축 파일 검증에 실패해 원본을 지우지 않았습니다")
-        except ActionError as e:
-            for p in group:
-                results.append({"path": p, "ok": False, "error": str(e)})
-                log_action("encrypt", p, "실패", str(e))
-            continue
-        except Exception as e:
+        except (ActionError, Cancelled, Exception) as e:
             try:
-                os.remove(long_path(out))
+                os.remove(long_path(out))          # 만들다 만(또는 검증 실패한) 압축 파일은 남기지 않는다
             except OSError:
                 pass
+            st["done"] = start_done + 3 * sum(sizes[p] for p in group)
+            if isinstance(e, Cancelled):
+                cancelled = True
+                err, word = "취소해 암호화하지 않았습니다", "취소"
+            elif isinstance(e, ActionError):
+                err, word = str(e), "실패"
+            else:
+                err, word = f"암호화하지 못했습니다 ({type(e).__name__})", "실패"
             for p in group:
-                err = f"암호화하지 못했습니다 ({type(e).__name__})"
-                results.append({"path": p, "ok": False, "error": err})
-                log_action("encrypt", p, "실패", err)
+                r = {"path": p, "ok": False, "error": err}
+                if word == "취소":
+                    r["cancelled"] = True
+                results.append(r)
+                log_action("encrypt", p, word, err)
+            st["files_done"] += len(group)
+            report(force=True)
             continue
         for p in group:
+            report("wipe", os.path.basename(p), force=True)
             try:
-                wipe_file(p)
+                wipe_file(p, on_bytes=lambda n: report(add=n))
+                if real[p] == 0:
+                    report(add=1)
                 log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else ""))
                 results.append({"path": p, "ok": True, "zip": out})
             except ActionError as e:
                 log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")
                 results.append({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
+            st["files_done"] += 1
+            report(force=True)
+    st["done"] = st["total"]
+    report("done", "", force=True)
     return results
