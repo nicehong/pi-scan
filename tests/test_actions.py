@@ -192,7 +192,9 @@ class SameValueTest(unittest.TestCase):
         self.assertEqual(same["repeat_in_file"], 2)
         self.assertEqual(same["other_files"], 1)
         self.assertEqual(same["other_file_list"][0]["name"], "다른.txt")
-        self.assertNotIn("vh", json.dumps(g, ensure_ascii=False))           # 값 지문은 화면에 보내지 않음
+        # 값 지문은 화면에 보내지 않음 — 항목의 칸 이름으로 확인 (전에는 글자 'vh' 를 찾아, 임시 폴더 이름에 vh 가 들어가면 실패)
+        self.assertFalse(any("vh" in x for x in g["items"]))
+        self.assertFalse(any("vh" in x for x in flat["items"]))
         top = self.api.get_top_findings(20)
         self.assertEqual(len([x for x in top if x["masked"] == same["masked"] and x["file_index"] == fi]), 1)
         s = self.api.get_summary()
