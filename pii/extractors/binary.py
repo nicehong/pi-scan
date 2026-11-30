@@ -39,16 +39,26 @@ def ocr_lines(img, settings: dict) -> list[str]:
     pytesseract.pytesseract.tesseract_cmd = cmd
     tessdata = os.path.join(os.path.dirname(cmd), "tessdata")
     # --psm 4: 문서처럼 줄이 나열된 이미지에 맞는 분석 방식 (DECISIONS D-06)
-    config = "--psm 4" + (f' --tessdata-dir "{tessdata}"' if os.path.isdir(tessdata) else "")
+    config = "--psm 4"
     img = ImageOps.exif_transpose(img).convert("L")
     if img.width < 2000:                                  # 작은 이미지는 2배 확대 (4.1, D-06)
         img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
+    # 학습 데이터 폴더는 환경 변수로 넘기고 끝나면 되돌린다. pytesseract 는 Windows 에서 설정 문자열의
+    # 따옴표를 벗기지 않아(shlex posix=False) '--tessdata-dir "경로"' 가 깨진다 (DECISIONS D-26)
+    old_prefix = os.environ.get("TESSDATA_PREFIX")
+    if os.path.isdir(tessdata):
+        os.environ["TESSDATA_PREFIX"] = tessdata
     try:
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config)
     except pytesseract.TesseractNotFoundError:
         raise CannotScan("글자 인식 프로그램 없음 (PI-SCAN 을 다시 설치해 주세요)")
     except pytesseract.TesseractError as e:
-        raise CannotScan(f"글자 인식 실패 ({str(e)[:60]})")
+        raise CannotScan(f"글자 인식 실패 ({str(e)[:300]})")
+    finally:
+        if old_prefix is None:
+            os.environ.pop("TESSDATA_PREFIX", None)
+        else:
+            os.environ["TESSDATA_PREFIX"] = old_prefix
     return [ln for ln in text.splitlines()]
 
 

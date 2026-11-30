@@ -275,6 +275,38 @@ class Extractors(unittest.TestCase):
         self.assertIn("엑셀 숫자형에서 앞 0 복원", f["evidence"])
 
 
+# ====================================================================== OCR 묶음 경로 (D-26)
+class BundledOcr(unittest.TestCase):
+    def test_tessdata_passed_by_env_not_quoted_config(self):
+        """Windows(pytesseract 는 shlex posix=False)에서도 깨지지 않도록 경로를 설정 문자열에 넣지 않는다."""
+        import shlex
+        import pytesseract
+        from unittest import mock
+        from PIL import Image
+        from pii.extractors import binary
+        seen = {}
+
+        def fake(img, lang=None, config=""):
+            seen["config"] = config
+            seen["split_win"] = shlex.split(config, posix=False)
+            seen["prefix"] = os.environ.get("TESSDATA_PREFIX")
+            return "연락처 010-1234-5678"
+        tmp = tempfile.mkdtemp(prefix="pi scan 공백 ")
+        try:
+            os.makedirs(os.path.join(tmp, "tessdata"))
+            exe = os.path.join(tmp, "tesseract.exe" if os.name == "nt" else "tesseract")
+            open(exe, "w").close()
+            with mock.patch.object(pytesseract, "image_to_string", fake):
+                lines = binary.ocr_lines(Image.new("L", (50, 20), 255), {"tesseract_path": exe})
+            self.assertEqual(lines, ["연락처 010-1234-5678"])
+            self.assertNotIn('"', seen["config"])
+            self.assertTrue(all('"' not in a for a in seen["split_win"]))
+            self.assertEqual(seen["prefix"], os.path.join(tmp, "tessdata"))
+            self.assertNotEqual(os.environ.get("TESSDATA_PREFIX"), seen["prefix"])   # 끝나면 되돌림
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ====================================================================== 정확도·검사기·저장 (M3~M5)
 class Integration(unittest.TestCase):
     @classmethod
