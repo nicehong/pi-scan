@@ -49,7 +49,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16
 .grow { flex: 1; } .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row { display: flex; align-items: center; gap: 8px; } .row.wrap { flex-wrap: wrap; } .row.center { justify-content: center; } .row.end { justify-content: flex-end; }
 h1 { font-size: 24px; margin: 0; } h2 { font-size: 15px; margin: 0 0 8px; } h3 { font-size: 14px; margin: 18px 0 8px; color: var(--accent); }
-code, .mono { font-family: Consolas, "D2Coding", ui-monospace, monospace; }
+/* 고정폭(영문·숫자) 뒤에 본문 글꼴: 한글이 굴림체(작은 크기에서 비트맵)로 넘어가 깨지던 문제 — Windows 점검으로 확인 (D-46) */
+code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 
 /* 버튼 */
 .btn { height: 34px; padding: 0 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--surface); color: var(--text); white-space: nowrap; }
@@ -202,7 +203,7 @@ button.kpi:hover { border-color: var(--accent); }
 .tbl .tr { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); }
 .tbl .tr:hover { background: var(--surface2); }
 .tbl .tr[aria-expanded="true"] { background: var(--sel); }
-.tbl .tr .v { font-family: Consolas, "D2Coding", monospace; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl .tr .v { font-family: Consolas, "D2Coding", var(--font); color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .ev { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc { min-width: 0; } .tbl .tr .loc .f { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc .l { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
