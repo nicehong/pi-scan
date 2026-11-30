@@ -11,7 +11,7 @@
 | M4 docx·pptx·pdf·hwpx·hwp·이미지 | 완료(HWP 실물 미검증) | 형식별 위치 100%, 암호 PDF·암호 xlsx·손상 docx·zip → '검사 못함'. HWP 는 합성 레코드 단위 시험만 |
 | M5 exporter | 완료 | 엑셀(5개 시트)·CSV·JSON 에 심은 원문 1,388개 중 0개 (자동 테스트) |
 | M6 화면 + pywebview | 완료(Windows 창 미검증) | 개발용 브라우저 모드에서 Playwright 로 끌어놓기 경로 전달·진행률·중지·결과·상세 카드·필터·더 보기·저장·설정·도움말 확인, 화면 오류 0건 |
-| M7 빌드·README·성능 | 부분 완료 | README·build.bat·pi-scan.iss·라이선스 작성, 성능 3개 목표 통과(docs/PERF.md). **깨끗한 Windows PC 에서 exe 실행 확인은 미완료** |
+| M7 빌드·README·성능 | 부분 완료 | GitHub Actions(windows-latest)에서 빌드 도구 자동 준비 → 시험 40개 → exe 빌드 → 묶음 OCR 점검 → 설치 파일 생성까지 **성공**(2026-11-30). **깨끗한 Windows PC 에서 설치·실행 확인은 미완료** |
 
 ## 화면 캡처 (M6)
 | 화면 | 파일 |
@@ -33,6 +33,13 @@
 ## 파일 위치
 - 진입점: `app.py`(화면), `cli.py`(명령줄) / 엔진: `pii/*` / 화면: `ui/*` / 빌드: `build.bat`, `installer/pi-scan.iss`
 - 문서: `README.md`, `docs/DESIGN.md`, `docs/DECISIONS.md`, `docs/PERF.md`
+
+## GitHub 빌드에서 고친 문제
+- Tesseract 설치 파일 서명 없음 → 패키지 관리자 설치(D-23)
+- Windows 콘솔 cp1252 한글 출력 오류 → UTF-8 고정(D-24)
+- OCR 줄 번호 차이 → 참고 정보로 보고(D-25)
+- pytesseract 따옴표 처리로 학습 데이터 경로 오류 → TESSDATA_PREFIX(D-26)
+- Actions 구성요소 Node.js 20 지원 종료 예고 → checkout@v5·setup-python@v6·upload-artifact@v5
 
 ## 다음 작업 (Windows PC 필요)
 1. `build_all.bat` 실행(빌드 도구 자동 설치 + 빌드) 또는 GitHub Actions 'Windows 빌드' 실행 → exe·설치 파일 생성, OCR 자동 점검 통과 확인
