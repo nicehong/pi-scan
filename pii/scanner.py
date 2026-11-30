@@ -13,7 +13,7 @@ from typing import Callable, Optional
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
 from .extractors import FORMAT_NAME, SUPPORTED_EXT, TABLE_EXT, CannotScan, iter_segments
-from .extractors.base import long_path
+from .extractors.base import from_extended, long_path, to_extended
 from .legal_basis import CATEGORIES, RISK_ORDER
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
@@ -219,7 +219,8 @@ class Scanner:
                     seen.add(t)
                     out.append(t)  # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
             elif os.path.isdir(t):
-                for root, dirs, files in os.walk(t, onerror=lambda e: None):
+                for root, dirs, files in os.walk(to_extended(t), onerror=lambda e: None):
+                    root = from_extended(root)   # 화면·결과에는 일반 경로 (읽을 때 다시 long_path 적용)
                     if self.cancel_event.is_set():
                         break
                     self.current = root

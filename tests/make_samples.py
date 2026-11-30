@@ -17,8 +17,21 @@ import zipfile
 R = random.Random(20261130)
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, "samples")
-FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf")
+FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf",
+                         "C:/Windows/Fonts/gulim.ttc", "C:/Windows/Fonts/batang.ttc",
+                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
              if os.path.exists(p)), None)
+if FONT is None:
+    sys.exit("한글 글꼴을 찾지 못했습니다 (PDF·이미지 샘플 생성에 필요). 맑은 고딕 등 한글 글꼴을 설치하세요.")
+
+
+def lp(path: str) -> str:
+    """Windows 260자 초과 경로 지원."""
+    if os.name == "nt":
+        path = os.path.abspath(path)
+        if not path.startswith("\\\\?\\"):
+            return "\\\\?\\" + path
+    return path
 ANS: dict = {"files": {}}
 
 SURN = list("김이박최정강조윤장임한오서신권황안송전홍")
@@ -247,7 +260,7 @@ def make_pdf():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.pdfgen import canvas
-    pdfmetrics.registerFont(TTFont("KR", FONT))
+    pdfmetrics.registerFont(TTFont("KR", FONT, subfontIndex=0) if FONT.lower().endswith(".ttc") else TTFont("KR", FONT))
     path = os.path.join(OUT, "06_재직증명서.pdf")
     c = canvas.Canvas(path)
     c.setFont("KR", 12)
@@ -381,17 +394,17 @@ def make_edge():
     add(p, expect=[{"type": "mobile", "loc": f"1번째 줄, {s + 1}~{s + len(mob)}번째 글자", "grade": "sure"}])
     # 260자 초과 긴 경로
     d = os.path.join(OUT, "long", *(["아주긴폴더이름_" + "가" * 20] * 8))
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(lp(d), exist_ok=True)
     p = os.path.join(d, "긴경로_연락처.txt")
     mob = mobile()
-    with open(p, "w", encoding="utf-16") as fh:   # UTF-16 판별도 함께 확인
+    with open(lp(p), "w", encoding="utf-16") as fh:   # UTF-16 판별도 함께 확인
         fh.write(f"연락처 {mob}\n")
     add(p, expect=[{"type": "mobile", "loc": "1번째 줄, 5~17번째 글자", "grade": "sure"}])
 
 
 def main():
     if os.path.isdir(OUT):
-        shutil.rmtree(OUT)
+        shutil.rmtree(lp(OUT))
     os.makedirs(OUT)
     make_csv(); make_xlsx(); make_xls(); make_docx(); make_pptx(); make_pdf(); make_hwpx(); make_png()
     make_fp(); make_memo(); make_edge()

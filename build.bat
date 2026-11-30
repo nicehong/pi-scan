@@ -10,6 +10,9 @@ cd /d "%~dp0"
 set VERSION=0.2.0
 set DIST=dist\PI-SCAN
 set TESS=third_party\tesseract
+rem 한글 출력 오류 방지: Python 입출력을 UTF-8 로 고정
+set PYTHONUTF8=1
+set PYTHONIOENCODING=utf-8
 
 echo [1/7] 가상환경 준비 (Python 3.12)
 if not exist .venv (

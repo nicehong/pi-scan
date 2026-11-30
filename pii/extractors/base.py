@@ -119,10 +119,27 @@ def open_text(path: str, forced: str = "auto"):
     return open(path, "r", encoding=enc, errors="replace", newline=""), enc
 
 
+def to_extended(path: str) -> str:
+    """Windows 확장 경로(\\\\?\\) — 260자 넘는 경로도 열 수 있게 한다. 네트워크 경로는 \\\\?\\UNC\\ 형식."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    p = os.path.abspath(path)
+    if p.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + p[2:]
+    return "\\\\?\\" + p
+
+
+def from_extended(path: str) -> str:
+    """화면·결과 표시용으로 확장 경로 접두어를 뗀다."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\"):
+        return path[4:]
+    return path
+
+
 def long_path(path: str) -> str:
-    """Windows 260자 초과 경로 지원."""
-    if os.name == "nt":
-        p = os.path.abspath(path)
-        if len(p) >= 248 and not p.startswith("\\\\?\\"):
-            return "\\\\?\\" + p
+    """파일을 열 때: 248자 이상이면 확장 경로로 바꾼다 (Windows)."""
+    if os.name == "nt" and len(os.path.abspath(path)) >= 248:
+        return to_extended(path)
     return path
