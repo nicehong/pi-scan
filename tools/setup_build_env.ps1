@@ -6,7 +6,7 @@
   - 내려받은 설치 파일은 전자서명(Authenticode)이 유효할 때만 실행한다.
   사용: tools\setup_build_env.bat 실행 (또는 powershell -ExecutionPolicy Bypass -File tools\setup_build_env.ps1)
 #>
-param([switch]$NoWinget)
+param([switch]$NoWinget, [switch]$TrustTesseractDownload)
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
@@ -92,9 +92,23 @@ if (Test-Path "$Tess\tesseract.exe") { Ok '이미 third_party\tesseract 에 있�
 else {
   if (-not $tessSrc) {
     Write-Host '  Tesseract 설치에는 관리자 권한 확인 창(UAC)이 뜰 수 있습니다.'
-    if (-not (Winget-Install 'UB-Mannheim.TesseractOCR')) {
+    # UB Mannheim 판 설치 파일은 신뢰된 전자서명이 없다 → 해시를 검증하는 패키지 관리자를 우선 사용
+    $done = Winget-Install 'UB-Mannheim.TesseractOCR'
+    if (-not $done -and (Get-Command choco -ErrorAction SilentlyContinue)) {
+      Write-Host '  Chocolatey 로 설치 (패키지 체크섬 검증)'
+      choco install tesseract -y --no-progress | Out-Host
+      $done = ($LASTEXITCODE -eq 0)
+    }
+    if (-not $done) {
       $f = Download $TESS_URL 'tesseract-ocr-w64-setup.exe'
-      Assert-Signed $f
+      $hash = (Get-FileHash $f -Algorithm SHA256).Hash
+      $sig = Get-AuthenticodeSignature $f
+      if ($sig.Status -ne 'Valid' -and -not $TrustTesseractDownload) {
+        Write-Host "  SHA256: $hash"
+        throw ("Tesseract 설치 파일에 신뢰된 전자서명이 없습니다. winget 또는 Chocolatey 를 설치해 다시 실행하거나, " +
+               "위 SHA256 을 배포 페이지와 대조한 뒤 '-TrustTesseractDownload' 옵션으로 다시 실행하세요.")
+      }
+      Write-Host "  SHA256: $hash (서명 상태: $($sig.Status))"
       Start-Process $f -Wait -Verb RunAs -ArgumentList '/S'
     }
     $tessSrc = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR") | Where-Object { Test-Path "$_\tesseract.exe" } | Select-Object -First 1
