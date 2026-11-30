@@ -113,5 +113,18 @@ class ApiV3Test(unittest.TestCase):
         self.assertIn('id="boot"', html)
 
 
+class ScriptEncodingTest(unittest.TestCase):
+    """빌드 스크립트 머리의 BOM 이 두 번 붙으면 PowerShell·cmd 가 첫 줄을 못 읽어 빌드가 멈춘다 (0.5.5 빌드 실패 원인)."""
+
+    def test_no_double_bom(self):
+        import glob
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for pat in ("*.bat", "tools/*.bat", "tools/*.ps1", "installer/*.iss", "*.py", "pii/**/*.py", "ui/*"):
+            for p in glob.glob(os.path.join(root, pat), recursive=True):
+                with open(p, "rb") as fh:
+                    head = fh.read(6)
+                self.assertFalse(head.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), p)
+
+
 if __name__ == "__main__":
     unittest.main()

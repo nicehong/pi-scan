@@ -1,4 +1,4 @@
-﻿﻿#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   PI-Scan 빌드 도구 자동 준비 (Windows)
   - Python 3.12, Inno Setup 6, Tesseract OCR 5 + 한국어 학습 데이터, WebView2 오프라인 설치본
