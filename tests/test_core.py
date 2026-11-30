@@ -245,7 +245,7 @@ class Extractors(unittest.TestCase):
     def test_zip_and_unknown(self):
         p = self.w("a.zip", b"PK\x05\x06" + bytes(18))
         with self.assertRaises(CannotScan):
-            iter_segments(p, defaults())
+            list(iter_segments(p, defaults()))     # 압축은 읽어 나갈 때 판정 (빈 압축 → 검사할 파일 없음)
 
     def test_hwp_records(self):
         def rec(tag, body=b"", level=0):

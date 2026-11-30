@@ -18,7 +18,7 @@ from .base import OLE_MAGIC, detect_encoding
 ZIP = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 MAGIC = {
     ".docx": ZIP + (OLE_MAGIC,), ".xlsx": ZIP + (OLE_MAGIC,), ".xlsm": ZIP + (OLE_MAGIC,), ".pptx": ZIP + (OLE_MAGIC,),
-    ".hwpx": ZIP, ".zip": ZIP, ".hwp": (OLE_MAGIC,), ".xls": (OLE_MAGIC,),
+    ".hwpx": ZIP, ".zip": ZIP, ".hwp": (OLE_MAGIC,), ".xls": (OLE_MAGIC,), ".doc": (OLE_MAGIC,), ".ppt": (OLE_MAGIC,),
     ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".bmp": (b"BM",),
     ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*"),
 }

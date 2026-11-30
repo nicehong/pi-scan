@@ -1,0 +1,141 @@
+"""압축 파일(zip) 안의 파일 검사 (D-50).
+
+안의 파일을 하나씩 임시 폴더에 꺼내 형식별 추출기로 읽고, 위치에 '안의 경로 › 위치'를 붙여 내보낸다.
+- 꺼낸 임시 파일은 읽은 직후 무작위 값으로 덮어쓴 뒤 지운다(검사 기록에는 남기지 않음).
+- 안의 파일 형식은 설정 › 파일 형식을 따른다. 압축 안의 압축은 2단계까지 연다.
+- 압축 폭탄 방지: 파일 수·풀린 크기 합계·압축률 상한. 크기 상한(max_file_mb)은 안의 파일에도 적용.
+- 한글 이름: UTF-8 표시가 없는 이름은 Windows 기본(CP949)으로 다시 읽는다.
+- 암호가 걸린 안의 파일은 건너뛰고 사유를 남긴다(모두 걸렸으면 '암호가 걸린 압축 파일').
+같은 순서로 다시 읽으면 같은 레코드 번호가 나오므로 [검출 값 보기]도 그대로 동작한다.
+"""
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import tempfile
+import zipfile
+
+from .base import CannotScan
+
+MAX_MEMBERS = 20000
+MAX_TOTAL = 4 * 1024 ** 3          # 풀린 크기 합계 상한 4GB
+BOMB_RATIO, BOMB_MIN = 200, 50 * 1024 ** 2   # 50MB 넘게 풀리면서 압축률이 200배를 넘으면 폭탄으로 봄
+MAX_DEPTH = 2
+SEP = " › "
+
+
+def member_name(info: zipfile.ZipInfo) -> str:
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        return info.filename.encode("cp437").decode("cp949")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
+
+
+def _shred(path: str):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "r+b", buffering=0) as fh:
+            left = size
+            while left > 0:
+                n = min(left, 1 << 20)
+                fh.write(secrets.token_bytes(n))
+                left -= n
+        os.remove(path)
+    except OSError:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
+    from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
+    from .protect import check_protected
+    report = settings.get("_zip_report")
+    top = state is None
+    state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
+    allow = allowed_ext(settings.get("file_groups"))
+    limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
+
+    def note(inner, why):
+        if report is not None:
+            report.append((prefix + inner, why))
+
+    try:
+        zf = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError) as e:
+        raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
+    tmpdir = tempfile.mkdtemp(prefix="piscan_")
+    try:
+        os.chmod(tmpdir, 0o700)
+    except OSError:
+        pass
+    try:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if len(infos) > MAX_MEMBERS:
+            raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(infos):,}개, 상한 {MAX_MEMBERS:,}개)")
+        if infos and all(i.flag_bits & 0x1 for i in infos):
+            raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+        for info in infos:
+            inner = member_name(info)
+            ext = os.path.splitext(inner)[1].lower()
+            nested = ext in ARCHIVE_EXT
+            if ext not in EXTRACTORS and not nested:
+                if ext in VIDEO_EXT:
+                    note(inner, "동영상 — 내용은 검사하지 않음")
+                continue                                             # 지원하지 않는 형식은 조용히 건너뜀
+            if ext not in allow:
+                note(inner, "설정 › 파일 형식에서 끈 형식")
+                continue
+            if info.flag_bits & 0x1:
+                note(inner, "암호가 걸린 파일")
+                continue
+            if info.file_size > limit:
+                note(inner, f"파일 크기 상한({settings.get('max_file_mb', 500)}MB) 초과")
+                continue
+            if info.file_size > BOMB_MIN and info.file_size > BOMB_RATIO * max(1, info.compress_size):
+                note(inner, "압축률이 비정상적으로 높아 열지 않음 (압축 폭탄 의심)")
+                continue
+            state["total"] += info.file_size
+            if state["total"] > MAX_TOTAL:
+                note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
+                break
+            if nested and depth >= MAX_DEPTH:
+                note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
+                continue
+            tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
+            try:
+                with zf.open(info) as src, open(tmp, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                if nested:
+                    yield from extract_zip(tmp, settings, prefix + inner + SEP, depth + 1, state)
+                    continue
+                if info.file_size == 0:
+                    continue
+                why = check_protected(tmp, ext)
+                if why:
+                    note(inner, why)
+                    continue
+                state["scanned"] += 1
+                for seg in EXTRACTORS[ext](tmp, settings):
+                    state["rid"] += 1
+                    seg.base = f"{prefix}{inner}{SEP}{seg.base}"
+                    seg.record_id = state["rid"]
+                    seg.member = prefix + inner
+                    yield seg
+            except CannotScan as e:
+                note(inner, str(e))
+            except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
+                note(inner, f"꺼내지 못함 ({type(e).__name__})")
+            finally:
+                if os.path.exists(tmp):
+                    _shred(tmp)
+        if top and state["scanned"] == 0:
+            skipped = len(report) if report is not None else 0
+            raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
+    finally:
+        zf.close()
+        shutil.rmtree(tmpdir, ignore_errors=True)

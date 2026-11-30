@@ -403,10 +403,13 @@ def make_edge():
     p = os.path.join(OUT, "93_빈파일.txt")
     open(p, "w").close()
     add(p, status="clean", expect=[])
+    # 압축 안의 파일도 꺼내 검사 (D-50): 위치는 '안의 경로 › 위치'
     p = os.path.join(OUT, "94_보관자료.zip")
-    with zipfile.ZipFile(p, "w") as z:
-        z.writestr("a.txt", "x")
-    add(p, status="cannot", expect=[], message="압축 파일은 풀어서 검사하세요")
+    zmob = mobile()
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("자료/명단.txt", f"행사 안내\n연락처 {zmob}\n")
+        z.writestr("자료/설명.mp4", b"\x00" * 16)
+    add(p, expect=[{"type": "mobile", "loc": f"자료/명단.txt › 2번째 줄, 5~{4 + len(zmob)}번째 글자", "grade": "sure"}])
     p = os.path.join(OUT, "95_매우긴줄.txt")
     mob = mobile()
     with open(p, "w", encoding="utf-8") as fh:

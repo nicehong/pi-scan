@@ -116,7 +116,7 @@ async function init() {
 }
 
 // 설정 › 파일 형식 (D-48)
-const FAST_OFF = ["image", "video", "subtitle", "zip"];
+const FAST_OFF = ["image", "video", "subtitle"];   // 압축은 켜 둠 — 안의 문서만 검사(안의 이미지 등은 이 설정에 따라 건너뜀)
 function renderFileTypes(on) {
   const defs = (S.info && S.info.file_groups) || [];
   const set = on ? new Set(on) : new Set(defs.map((g) => g.id));
@@ -638,7 +638,10 @@ async function renderFilePane(index) {
   }
   const byType = (S.summary ? S.summary.by_type : S.info.catalog.map((t) => ({ id: t.id, name: t.name, category: t.category, count: 0 })));
   const list = byType.filter((t) => f.counts[t.id]).map((t) => ({ id: t.id, name: t.name, category: t.category, count: f.counts[t.id] }));
-  $("pane").innerHTML = head + typeChips(list, S.pane.type, f.counts) +
+  // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50)
+  const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
+      <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${esc(z.reason)}</li>`).join("")}</ul></details>` : "";
+  $("pane").innerHTML = head + zipNote + typeChips(list, S.pane.type, f.counts) +
     filtersHtml(list.map((t) => ({ id: t.id, name: t.name, n: f.counts[t.id] }))) +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
       <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>

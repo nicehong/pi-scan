@@ -1,14 +1,8 @@
-# 화면 글꼴 점검 (약 3분) — Windows 에서 실제로 쓰이는 글꼴 이름과 화면 캡처
-# 점검 도구·고친 안(tools/font_*)이나 화면 글꼴(ui/style.css)이 바뀌어 올라오면 자동 실행, main 에 합친 뒤에는 수동 실행도 가능
+# 화면 글꼴 점검 (약 3분, 수동 실행만) — Windows 에서 실제로 쓰이는 글꼴 이름과 화면 캡처
+# Actions → 화면 글꼴 점검 → Run workflow. 빌드·점검은 사용자가 지시할 때만 돌린다(2026-11-30).
 name: 화면 글꼴 점검
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "tools/font_check.py"
-      - "tools/font_fix.css"
-      - "ui/style.css"
-      - ".github/workflows/font-check.yml"
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"

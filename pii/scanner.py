@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
-from .extractors import (FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
+from .extractors import (ARCHIVE_EXT, FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
@@ -105,8 +105,14 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sens_tags: set = set()
         segs = 0
         recent: list[str] = []
-        for seg in iter_segments(long_path(path), settings):
+        zip_report: list = []
+        src_settings = dict(settings, _zip_report=zip_report) if ext in ARCHIVE_EXT else settings
+        member = None
+        for seg in iter_segments(long_path(path), src_settings):
             segs += 1
+            if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
+                member = getattr(seg, "member", None)
+                recent = []
             if control is not None:
                 control._wait_if_paused()
                 if control.cancel_event.is_set():
@@ -169,6 +175,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows_by_type[t]}행" for t in hit)
         if segs == 0:
             res["message"] = "읽을 수 있는 글자가 없음"
+        if ext in ARCHIVE_EXT:
+            res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
+            if zip_report:
+                res["message"] = (f"압축 안 파일 중 {len(zip_report)}개는 검사하지 못함 — "
+                                  + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
     except CannotScan as e:

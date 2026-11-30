@@ -310,3 +310,5 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .ftypes .ft { display: flex; gap: 8px; align-items: flex-start; padding: 7px 4px; border-bottom: 1px solid var(--line); line-height: 1.55; }
 .ftypes .ft input { margin-top: 3px; }
 .warn-t { color: var(--warn); }
+.zipskip summary { cursor: pointer; font-weight: 600; }
+.zipskip ul { margin: 8px 0 0; padding-left: 20px; line-height: 1.7; word-break: break-all; }
