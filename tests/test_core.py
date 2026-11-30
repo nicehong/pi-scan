@@ -1,0 +1,356 @@
+"""단위·통합 테스트 (표준 unittest):  python -m unittest discover -s tests -v"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+SAMPLES = os.path.join(ROOT, "tests", "samples")
+
+from pii.context import apply_record_rules, load_sensitive  # noqa: E402
+from pii.detectors import Detector, normalize  # noqa: E402
+from pii.extractors import CannotScan, iter_segments  # noqa: E402
+from pii.extractors.base import detect_encoding  # noqa: E402
+from pii.extractors.binary import hwp_flags, hwp_para_text, hwp_segments_from_sections  # noqa: E402
+from pii.settings import ALL_TYPES, defaults  # noqa: E402
+
+ALL = Detector(ALL_TYPES)
+SENS = load_sensitive()
+
+
+def kinds(text, det=ALL):
+    return [(f.type_id, f.grade) for f in det.scan(text)]
+
+
+def record(text, det=ALL):
+    fs = det.scan(text)
+    info = apply_record_rules(fs, text, "행", SENS, True)
+    return fs, info
+
+
+def ensure_samples():
+    if not os.path.exists(os.path.join(SAMPLES, "answers.json")):
+        subprocess.run([sys.executable, os.path.join(ROOT, "tests", "make_samples.py")], check=True)
+
+
+# ====================================================================== M2 탐지기
+class DetectorRules(unittest.TestCase):
+    def test_rrn_grades(self):
+        self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
+        self.assertEqual(kinds("900101-1234567"), [("rrn", "likely")])        # 하이픈 + 검증번호 불일치
+        self.assertEqual(kinds("9001011234567"), [("rrn", "suspect")])        # 문맥·하이픈 없음
+        self.assertEqual(kinds("주민 9001011234567"), [("rrn", "likely")])
+        self.assertEqual(kinds("901301-1234568"), [])                         # 날짜 무효
+        self.assertEqual(kinds("990101-3234568"), [])                         # 2099년 → 미래
+        self.assertEqual(kinds("99900101-12345680"), [])                      # 긴 숫자열 일부
+
+    def test_rrn_1800s_gender(self):
+        self.assertTrue(kinds("주민 990101-9234567"))
+
+    def test_frn(self):
+        self.assertEqual(kinds("외국인 900101-5234561"), [("frn", "sure")])
+        self.assertEqual(kinds("900101-5234560"), [("frn", "likely")])
+
+    def test_fullwidth_digits_keep_offsets(self):
+        t = "연락처 ０１０－１２３４－５６７８ 끝"
+        self.assertEqual(len(normalize(t)), len(t))
+        f = ALL.scan(t)[0]
+        self.assertEqual((f.type_id, f.grade, f.start, f.end), ("mobile", "sure", 4, 17))
+
+    def test_card(self):
+        self.assertEqual(kinds("4556-7375-8689-9855"), [("card", "sure")])
+        self.assertEqual(kinds("4556737586899855"), [("card", "likely")])
+        self.assertEqual(kinds("결제 카드 4556737586899855"), [("card", "sure")])
+        self.assertEqual(kinds("4556-7375-8689-9856"), [])                   # Luhn 실패
+        self.assertEqual(kinds("3782-822463-10005"), [("card", "sure")])     # 아멕스 4-6-5
+
+    def test_driver(self):
+        self.assertEqual(kinds("서울 12-345678-90"), [("driver", "sure")])
+        self.assertEqual(kinds("11-23-456789-01"), [("driver", "likely")])
+        self.assertEqual(kinds("면허 112345678901"), [("driver", "suspect")])
+        self.assertEqual(kinds("112345678901"), [])
+        self.assertEqual(kinds("31-23-456789-01"), [])                        # 지역코드 범위 밖
+
+    def test_passport(self):
+        self.assertEqual(kinds("여권 M12345678"), [("passport", "likely")])
+        self.assertEqual(kinds("M123A4567"), [("passport", "suspect")])
+
+    def test_mobile_tel(self):
+        self.assertEqual(kinds("010-1234-5678"), [("mobile", "sure")])
+        self.assertEqual(kinds("01012345678"), [("mobile", "likely")])
+        self.assertEqual(kinds("016-234-5678"), [("mobile", "likely")])
+        self.assertEqual(kinds("+82 10-1234-5678"), [("mobile", "sure")])
+        self.assertEqual(kinds("자택 031-123-4567"), [("tel", "likely")])
+        self.assertEqual(kinds("02-1234-5678"), [("tel", "suspect")])
+        self.assertEqual(kinds("021234 5678"), [])
+        self.assertEqual(kinds("대표번호 1588-1234"), [])
+
+    def test_account(self):
+        self.assertEqual(kinds("123-456-789012"), [])                         # 문맥 필수
+        self.assertEqual(kinds("입금 계좌 123-456-789012"), [("account", "likely")])
+        fs = ALL.scan("우리은행 1002-123-456789 예금주 김철수")
+        self.assertEqual([(f.type_id, f.grade) for f in fs], [("account", "sure"), ("name", "likely")])
+
+    def test_email(self):
+        self.assertEqual(kinds("hong@example.com"), [("email", "sure")])
+        self.assertEqual(kinds("noreply@example.com"), [("email", "likely")])
+
+    def test_birth_requires_context(self):
+        self.assertEqual(kinds("1990.01.01"), [])
+        self.assertEqual(kinds("생년월일 1990년 1월 1일"), [("birth", "likely")])
+        self.assertEqual(kinds("DOB 900101"), [("birth", "likely")])
+
+    def test_vehicle_address_name(self):
+        self.assertEqual(kinds("12가3456"), [("vehicle", "suspect")])
+        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "likely")])
+        self.assertEqual(kinds("12퍼3456"), [])                               # 허용 목록 밖 글자
+        self.assertEqual(kinds("부산광역시 해운대구 센텀로 99"), [("address", "suspect")])
+        self.assertEqual(kinds("거주지: 부산광역시 해운대구 센텀로 99"), [("address", "likely")])
+        self.assertEqual(kinds("부산광역시 해운대구 센텀로 99, 101동 1202호"), [("address", "sure")])
+        self.assertEqual(kinds("성명: 홍길동"), [("name", "likely")])
+        self.assertEqual(kinds("담당자 안내"), [])
+        self.assertEqual(kinds("이름 표시"), [])
+        self.assertEqual(kinds("홍길동"), [])                                 # 표지어 없으면 탐지 안 함
+
+    def test_password_other_ids(self):
+        self.assertEqual(kinds("PW: qwer1234"), [("password", "likely")])
+        self.assertEqual(kinds("비밀번호 = ********"), [])
+        self.assertEqual(kinds("사번 2024-00123"), [("other_id", "likely")])
+        self.assertEqual(kinds("학번: 20241234"), [("other_id", "likely")])
+
+    def test_ip_mac_geo_bizno(self):
+        self.assertEqual(kinds("192.168.10.20"), [("ip", "suspect")])
+        self.assertEqual(kinds("접속 IP 192.168.10.20"), [("ip", "likely")])
+        self.assertEqual(kinds("127.0.0.1 0.0.0.0"), [])
+        self.assertEqual(kinds("version 1.2.3.4"), [])
+        self.assertEqual(kinds("fe80::1ff:fe23:4567:890a"), [("ip", "suspect")])
+        self.assertEqual(kinds("AA-BB-CC-11-22-33"), [("mac", "likely")])
+        self.assertEqual(kinds("37.5665, 126.9780"), [("geo", "suspect")])
+        self.assertEqual(kinds("12.5678 127.1234"), [])
+        self.assertEqual(kinds("사업자 220-81-62517"), [("bizno", "suspect")])
+        self.assertEqual(Detector().scan("220-81-62517"), [])                 # 기본 꺼짐
+
+    def test_false_positive_list(self):
+        for t in ["2026-11-30", "2026.11.30", "1,234,567원", "버전 1.2.3.4", "우편번호 06236", "1588-0000",
+                  "제2026-123호", "주문번호 20261130123456", "송장번호 6012-3456-7890", "엑셀 일련번호 45291",
+                  "3.14159 2.71828", "바코드 8801234567893", "주문번호 4556737586899855", "주문번호 9001011234568", "10:30:00"]:
+            got = [k for k in kinds(t) if k[1] in ("sure", "likely")]
+            self.assertEqual(got, [], t)
+
+    def test_masked_values(self):
+        fs = ALL.scan("900101-1******, 010-****-1234, 1234-****-****-5678, ab***@example.com")
+        self.assertEqual([f.type_id for f in fs], ["masked"] * 4)
+        self.assertTrue(all(f.grade is None for f in fs))
+
+    def test_overlap_keeps_one(self):
+        fs = ALL.scan("계좌 010-1234-5678")
+        self.assertEqual([(f.type_id, f.grade) for f in fs], [("mobile", "sure")])
+
+    def test_custom_keywords(self):
+        d = Detector(ALL_TYPES, {"passport": ["PP No"]})
+        self.assertEqual(kinds("PP No M12345678", d), [("passport", "likely")])
+
+    def test_header_column_rules(self):
+        text = "1\t김철수\tqwer1234\tP-123456"
+        cells = [(0, 1, "번호"), (2, 5, "고객명"), (6, 14, "비밀번호"), (15, 23, "환자번호")]
+        got = {(f.type_id, f.grade) for f in ALL.scan(text, lambda p: next((h for s, e, h in cells if s <= p <= e), ""), cells)}
+        self.assertEqual(got, {("name", "likely"), ("password", "likely"), ("other_id", "likely")})
+
+
+# ====================================================================== M2 결합 판단·민감정보
+class ContextRules(unittest.TestCase):
+    def test_combo_and_raise(self):
+        fs, info = record("성명: 김민수, 접속 IP 10.1.2.3")
+        self.assertTrue(info["combo"])
+        ip = next(f for f in fs if f.type_id == "ip")
+        self.assertEqual(ip.grade, "sure")
+        self.assertIn("같은 행에 성명 함께 있음", ip.evidence)
+
+    def test_geo_with_identifier(self):
+        fs, _ = record("010-1234-5678 37.5665, 126.9780")
+        g = next(f for f in fs if f.type_id == "geo")
+        self.assertEqual((g.grade, g.risk), ("likely", "보통"))
+
+    def test_sensitive_only_with_identifier(self):
+        fs, info = record("진단명: 우울증, 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], ["건강"])
+        self.assertEqual(fs[0].risk, "매우 높음")
+        fs, info = record("진단명: 우울증 환자 수 120명")
+        self.assertEqual((fs, info["sensitive"]), ([], []))
+
+    def test_sensitive_keyword_inside_name_ignored(self):
+        _, info = record("성명: 홍채원, 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], [])
+        _, info = record("홍채원 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], [])
+        _, info = record("홍채 인식 등록, 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], ["생체특징"])
+
+    def test_kcd_needs_diagnosis_keyword(self):
+        _, info = record("상병 J18.9 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], ["건강"])
+        _, info = record("코드 J18.9 연락처 010-1234-5678")
+        self.assertEqual(info["sensitive"], [])
+
+    def test_bizno_with_name(self):
+        d = Detector(ALL_TYPES)
+        fs = d.scan("대표자 홍길동 사업자번호 220-81-62517")
+        apply_record_rules(fs, "대표자 홍길동 사업자번호 220-81-62517", "행", SENS)
+        self.assertEqual(next(f for f in fs if f.type_id == "bizno").grade, "likely")
+
+
+# ====================================================================== M3·M4 추출기
+class Extractors(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def w(self, name, data: bytes):
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return p
+
+    def test_encodings(self):
+        self.assertEqual(detect_encoding("가나다".encode("utf-8")), "utf-8")
+        self.assertEqual(detect_encoding("가나다라마".encode("cp949")), "cp949")
+        self.assertEqual(detect_encoding("﻿가".encode("utf-8")), "utf-8-sig")
+        self.assertEqual(detect_encoding("연락처 abc".encode("utf-16-le")), "utf-16-le")
+
+    def test_csv_options(self):
+        p = self.w("a.csv", "이름;연락처\n홍길동;010-1111-2222\n".encode("cp949"))
+        segs = list(iter_segments(p, defaults()))
+        loc = segs[1].locate(4, 17)
+        self.assertEqual(loc, ("2행, 열 '연락처'", "연락처"))
+        s = defaults()
+        s["csv"]["header"] = "no"
+        segs = list(iter_segments(p, s))
+        self.assertEqual(segs[1].locate(4, 17)[0], "2행, 2열")
+
+    def test_zip_and_unknown(self):
+        p = self.w("a.zip", b"PK\x05\x06" + bytes(18))
+        with self.assertRaises(CannotScan):
+            iter_segments(p, defaults())
+
+    def test_hwp_records(self):
+        def rec(tag, body=b"", level=0):
+            return struct.pack("<I", tag | (level << 10) | (len(body) << 20)) + body
+        text = "성명: 홍길동".encode("utf-16-le") + struct.pack("<H", 9) + bytes(14) + \
+            struct.pack("<H", 11) + bytes(14) + " 010-1234-5678".encode("utf-16-le") + struct.pack("<H", 13)
+        sec = rec(66) + rec(67, text) + rec(66) + rec(66) + rec(67, "주민 900101-1234568".encode("utf-16-le"))
+        self.assertEqual(hwp_para_text(text), "성명: 홍길동  010-1234-5678 ")
+        comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+        raw = comp.compress(sec) + comp.flush()
+        segs = list(hwp_segments_from_sections([raw], True))
+        self.assertEqual([s.base for s in segs], ["1번째 문단", "3번째 문단"])
+        head = b"HWP Document File".ljust(32, b"\0") + struct.pack("<II", 0x05000000, 0x03)
+        self.assertEqual(hwp_flags(head), {"compressed": True, "password": True, "distribution": False})
+
+    def test_excel_zero_restore_note(self):
+        import openpyxl
+        p = os.path.join(self.tmp, "a.xlsx")
+        wb = openpyxl.Workbook()
+        wb.active.append(["연락처"])
+        wb.active.append([1012345678])
+        wb.save(p)
+        from pii.scanner import scan_file
+        r = scan_file(p, defaults())
+        f = r["findings"][0]
+        self.assertEqual((f["type_id"], f["masked"]), ("mobile", "010-****-5678"))
+        self.assertIn("엑셀 숫자형에서 앞 0 복원", f["evidence"])
+
+
+# ====================================================================== 정확도·검사기·저장 (M3~M5)
+class Integration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ensure_samples()
+        from accuracy import evaluate, run
+        cls.sc = run(workers=1)
+        cls.rep = evaluate(cls.sc)
+
+    def test_accuracy_criteria(self):
+        r = self.rep
+        self.assertGreaterEqual(r["a_recall"], 0.99)
+        self.assertGreaterEqual(r["ab_precision"], 0.95)
+        self.assertEqual(r["loc_accuracy"], 1.0, r["missing"][:5])
+        for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors"):
+            self.assertEqual(r[k], [], k)
+
+    def test_process_pool_same_result(self):
+        from accuracy import evaluate, run
+        sc2 = run(workers=3)
+        self.assertEqual(sc2.summary()["findings_total"], self.sc.summary()["findings_total"])
+        self.assertEqual(evaluate(sc2)["missing"], [])
+
+    def test_exports_have_no_raw_values(self):
+        from pii.exporter import export
+        with open(os.path.join(ROOT, "tests", "raw_values.json"), encoding="utf-8") as fh:
+            raw = json.load(fh)
+        tmp = tempfile.mkdtemp()
+        try:
+            blobs = []
+            for fmt in ("xlsx", "csv", "json"):
+                p = export(self.sc, os.path.join(tmp, "r." + fmt))
+                if fmt == "xlsx":
+                    with zipfile.ZipFile(p) as z:
+                        blobs.append("".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist()))
+                else:
+                    with open(p, encoding="utf-8-sig") as fh:
+                        blobs.append(fh.read())
+            all_text = "\n".join(blobs)
+            leaked = [v for v in raw if v in all_text]
+            self.assertEqual(leaked, [])
+            self.assertIn("010-****-", all_text)
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_cancel_returns_partial(self):
+        from pii.scanner import Scanner
+        s = defaults()
+        s["workers"] = 1
+        sc = Scanner()
+        sc.start([SAMPLES], s)
+        sc.cancel()
+        sc.wait(30)
+        self.assertIn(sc.state, ("cancelled", "done"))
+        self.assertLessEqual(len(sc.files), self.sc.summary()["files_total"])
+
+    def test_findings_cap_but_full_counts(self):
+        from pii.scanner import scan_file
+        s = defaults()
+        s["max_findings_per_file"] = 50
+        r = scan_file(os.path.join(SAMPLES, "01_고객명부.csv"), s)
+        self.assertEqual(len(r["findings"]), 50)
+        self.assertTrue(r["truncated"])
+        self.assertEqual(r["total"], 1500)
+
+    def test_exclude_dirs(self):
+        from pii.scanner import Scanner
+        tmp = tempfile.mkdtemp()
+        try:
+            for d in ("AppData", "업무"):
+                os.makedirs(os.path.join(tmp, d))
+                with open(os.path.join(tmp, d, "a.txt"), "w", encoding="utf-8") as fh:
+                    fh.write("연락처 010-1234-5678")
+            sc = Scanner()
+            sc.start([tmp], defaults())
+            sc.wait()
+            self.assertEqual([os.path.basename(os.path.dirname(f["path"])) for f in sc.files], ["업무"])
+        finally:
+            shutil.rmtree(tmp)
+
+
+if __name__ == "__main__":
+    unittest.main()

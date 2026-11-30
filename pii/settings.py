@@ -1,0 +1,121 @@
+"""설정 불러오기·저장 (설계서 9장). 위치: %APPDATA%\\PI-SCAN\\settings.json"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+
+from . import APP_NAME
+
+GRADES = ("sure", "likely", "suspect")
+GRADE_LABEL = {"sure": "확실", "likely": "가능성 높음", "suspect": "의심"}
+GRADE_SYMBOL = {"sure": "●", "likely": "◐", "suspect": "○"}
+GRADE_ORDER = {"sure": 3, "likely": 2, "suspect": 1}
+
+
+def app_dir() -> str:
+    """실행 파일(또는 소스) 폴더. PyInstaller onedir 에서는 exe 가 있는 폴더."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resource_dir() -> str:
+    """ui/, pii/dictionaries 같은 묶음 자료 폴더."""
+    return getattr(sys, "_MEIPASS", app_dir())
+
+
+def data_dir() -> str:
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, APP_NAME)
+
+
+def settings_path() -> str:
+    return os.path.join(data_dir(), "settings.json")
+
+
+def bundled_tesseract() -> str:
+    exe = "tesseract.exe" if os.name == "nt" else "tesseract"
+    return os.path.join(app_dir(), "third_party", "tesseract", exe)
+
+
+def _read_list(name: str) -> list[str]:
+    path = os.path.join(resource_dir(), "pii", "dictionaries", name)
+    out = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.split("#", 1)[0].strip() if not line.lstrip().startswith("#") else ""
+            if line:
+                out.append(line)
+    return out
+
+
+def default_exclude_dirs() -> list[str]:
+    return _read_list("exclude_dirs.txt")
+
+
+ALL_TYPES = ["rrn", "frn", "card", "driver", "passport", "mobile", "tel", "account", "email", "birth",
+             "vehicle", "address", "name", "password", "other_id", "ip", "mac", "geo", "bizno"]
+DEFAULT_OFF = {"bizno"}
+
+DEFAULTS = {
+    "min_grade": "suspect",
+    "include_subfolders": True,
+    "ocr_enabled": True,
+    "tesseract_path": "",                 # 비우면 묶음 경로 사용
+    "enabled_types": [t for t in ALL_TYPES if t not in DEFAULT_OFF],
+    "sensitive_tags": True,
+    "workers": "auto",
+    "max_file_mb": 500,
+    "csv": {"delimiter": "auto", "header": "auto", "encoding": "auto"},
+    "exclude_dirs": None,                 # None → exclude_dirs.txt
+    "custom_keywords": {},
+    "pii_file_min_rows": 10,
+    "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
+}
+
+
+def defaults() -> dict:
+    d = copy.deepcopy(DEFAULTS)
+    d["exclude_dirs"] = default_exclude_dirs()
+    return d
+
+
+def normalize(s: dict | None) -> dict:
+    out = defaults()
+    for k, v in (s or {}).items():
+        if k not in out:
+            continue
+        if k == "csv" and isinstance(v, dict):
+            out["csv"].update({kk: vv for kk, vv in v.items() if kk in out["csv"]})
+        else:
+            out[k] = v
+    if out["min_grade"] not in GRADES:
+        out["min_grade"] = "suspect"
+    out["enabled_types"] = [t for t in out["enabled_types"] if t in ALL_TYPES]
+    if out["exclude_dirs"] is None:
+        out["exclude_dirs"] = default_exclude_dirs()
+    return out
+
+
+def load() -> dict:
+    try:
+        with open(settings_path(), encoding="utf-8") as fh:
+            return normalize(json.load(fh))
+    except (OSError, ValueError):
+        return defaults()
+
+
+def save(s: dict) -> dict:
+    s = normalize(s)
+    os.makedirs(data_dir(), exist_ok=True)
+    with open(settings_path(), "w", encoding="utf-8") as fh:
+        json.dump(s, fh, ensure_ascii=False, indent=1)
+    return s
+
+
+def resolve_workers(value) -> int:
+    if isinstance(value, int) and value > 0:
+        return min(value, 8)
+    return max(1, min(8, (os.cpu_count() or 2) - 1))

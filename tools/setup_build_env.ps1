@@ -1,0 +1,139 @@
+﻿#Requires -Version 5.1
+<#
+  PI-SCAN 빌드 도구 자동 준비 (Windows)
+  - Python 3.12, Inno Setup 6, Tesseract OCR 5 + 한국어 학습 데이터, WebView2 오프라인 설치본
+  - 이미 있으면 건너뛰고, 없으면 winget(가능할 때) 또는 공식 배포처에서 내려받아 조용히 설치한다.
+  - 내려받은 설치 파일은 전자서명(Authenticode)이 유효할 때만 실행한다.
+  사용: tools\setup_build_env.bat 실행 (또는 powershell -ExecutionPolicy Bypass -File tools\setup_build_env.ps1)
+#>
+param([switch]$NoWinget)
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+
+$Root = Split-Path -Parent $PSScriptRoot
+$Dl   = Join-Path $Root 'build\downloads'
+$Tess = Join-Path $Root 'third_party\tesseract'
+New-Item -ItemType Directory -Force $Dl | Out-Null
+
+# ---- 공식 배포 주소 (버전 고정) -------------------------------------------
+$PY_URL   = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe'
+$INNO_URL = 'https://jrsoftware.org/download.php/is.exe'
+$TESS_URL = 'https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe'
+$TD_BEST  = 'https://github.com/tesseract-ocr/tessdata_best/raw/main'
+$TD_STD   = 'https://github.com/tesseract-ocr/tessdata/raw/main'
+$WV2_URL  = 'https://go.microsoft.com/fwlink/?linkid=2124701'   # WebView2 런타임 오프라인 설치본(x64)
+
+function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
+function Ok($m)   { Write-Host "  [완료] $m" -ForegroundColor Green }
+function Has-Winget { (-not $NoWinget) -and ($null -ne (Get-Command winget -ErrorAction SilentlyContinue)) }
+function Refresh-Path {
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+}
+function Download($url, $name) {
+  $out = Join-Path $Dl $name
+  if (-not (Test-Path $out)) {
+    Write-Host "  내려받는 중: $url"
+    Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+  }
+  return $out
+}
+function Assert-Signed($file) {
+  $sig = Get-AuthenticodeSignature $file
+  if ($sig.Status -ne 'Valid') {
+    Remove-Item $file -Force -ErrorAction SilentlyContinue
+    throw "전자서명이 유효하지 않아 실행하지 않습니다: $file ($($sig.Status))"
+  }
+  Write-Host "  서명 확인: $($sig.SignerCertificate.Subject)"
+}
+function Winget-Install($id, [string[]]$extra = @()) {
+  if (-not (Has-Winget)) { return $false }
+  Write-Host "  winget 으로 설치: $id"
+  winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements @extra | Out-Host
+  return ($LASTEXITCODE -eq 0)
+}
+
+# ---- 1. Python 3.12 ----------------------------------------------------------
+Step '1/5 Python 3.12'
+function Test-Py312 {
+  try { & py -3.12 -c "import sys" 2>$null; return ($LASTEXITCODE -eq 0) } catch { return $false }
+}
+if (Test-Py312) { Ok '이미 설치되어 있습니다' }
+else {
+  if (-not (Winget-Install 'Python.Python.3.12' @('--scope', 'user'))) {
+    $f = Download $PY_URL 'python-3.12.10-amd64.exe'
+    Assert-Signed $f
+    Start-Process $f -Wait -ArgumentList '/quiet', 'InstallAllUsers=0', 'InstallLauncherAllUsers=0', 'PrependPath=1', 'Include_launcher=1', 'Include_test=0'
+  }
+  Refresh-Path
+  if (-not (Test-Py312)) { throw 'Python 3.12 설치를 확인하지 못했습니다. 새 명령 창을 열어 다시 실행해 보세요.' }
+  Ok 'Python 3.12 설치'
+}
+
+# ---- 2. Inno Setup 6 ---------------------------------------------------------
+Step '2/5 Inno Setup 6'
+$isccPaths = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
+function Find-Iscc { $isccPaths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+if (Find-Iscc) { Ok "이미 설치되어 있습니다 ($(Find-Iscc))" }
+else {
+  if (-not (Winget-Install 'JRSoftware.InnoSetup')) {
+    $f = Download $INNO_URL 'innosetup-6.exe'
+    Assert-Signed $f
+    Start-Process $f -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
+  }
+  if (-not (Find-Iscc)) { throw 'Inno Setup 6 설치를 확인하지 못했습니다.' }
+  Ok "Inno Setup 6 설치 ($(Find-Iscc))"
+}
+
+# ---- 3. Tesseract OCR → third_party\tesseract --------------------------------
+Step '3/5 Tesseract OCR (묶음용 복사)'
+$tessSrc = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR") | Where-Object { Test-Path "$_\tesseract.exe" } | Select-Object -First 1
+if (Test-Path "$Tess\tesseract.exe") { Ok '이미 third_party\tesseract 에 있습니다' }
+else {
+  if (-not $tessSrc) {
+    Write-Host '  Tesseract 설치에는 관리자 권한 확인 창(UAC)이 뜰 수 있습니다.'
+    if (-not (Winget-Install 'UB-Mannheim.TesseractOCR')) {
+      $f = Download $TESS_URL 'tesseract-ocr-w64-setup.exe'
+      Assert-Signed $f
+      Start-Process $f -Wait -Verb RunAs -ArgumentList '/S'
+    }
+    $tessSrc = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR") | Where-Object { Test-Path "$_\tesseract.exe" } | Select-Object -First 1
+    if (-not $tessSrc) { throw 'Tesseract 설치를 확인하지 못했습니다.' }
+  }
+  New-Item -ItemType Directory -Force $Tess | Out-Null
+  Copy-Item "$tessSrc\*" $Tess -Recurse -Force -Exclude 'README.md'
+  Ok "복사: $tessSrc → third_party\tesseract"
+}
+
+# ---- 4. 학습 데이터 kor·eng·osd ----------------------------------------------
+Step '4/5 한국어·영어 학습 데이터 (tessdata_best, DECISIONS D-14)'
+$td = Join-Path $Tess 'tessdata'
+New-Item -ItemType Directory -Force $td | Out-Null
+foreach ($item in @(@('kor', $TD_BEST), @('eng', $TD_BEST), @('osd', $TD_STD))) {
+  $lang, $base = $item
+  $out = Join-Path $td "$lang.traineddata"
+  $marker = Join-Path $td "$lang.source"
+  if ((Test-Path $out) -and ((Get-Item $out).Length -gt 1MB) -and ($lang -eq 'osd' -or (Test-Path $marker))) { Ok "$lang 이미 있음"; continue }
+  Invoke-WebRequest -Uri "$base/$lang.traineddata" -OutFile $out -UseBasicParsing
+  if ((Get-Item $out).Length -lt 1MB) { throw "$lang.traineddata 내려받기가 올바르지 않습니다." }
+  Set-Content $marker $base
+  Ok "$lang.traineddata ($([math]::Round((Get-Item $out).Length / 1MB, 1)) MB)"
+}
+& "$Tess\tesseract.exe" --version 2>&1 | Select-Object -First 1 | Out-Host
+& "$Tess\tesseract.exe" --list-langs --tessdata-dir $td 2>&1 | Out-Host
+
+# ---- 5. WebView2 오프라인 설치본 (설치 파일에 함께 넣음, 선택) --------------
+Step '5/5 WebView2 런타임 오프라인 설치본'
+$wv = Join-Path $Root 'installer\redist\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+if (Test-Path $wv) { Ok '이미 있습니다' }
+else {
+  try {
+    Invoke-WebRequest -Uri $WV2_URL -OutFile $wv -UseBasicParsing
+    Assert-Signed $wv
+    Ok "내려받음 ($([math]::Round((Get-Item $wv).Length / 1MB, 1)) MB)"
+  } catch {
+    Write-Warning "WebView2 설치본을 받지 못했습니다: $($_.Exception.Message)  (없어도 빌드는 됩니다. Windows 11 은 기본 포함)"
+  }
+}
+
+Write-Host "`n빌드 도구 준비가 끝났습니다. 이제 build.bat 을 실행하세요." -ForegroundColor Green

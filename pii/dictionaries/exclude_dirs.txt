@@ -1,0 +1,11 @@
+# 기본 제외 폴더 이름 (대소문자 구분 안 함)
+$Recycle.Bin
+System Volume Information
+Windows
+Program Files
+Program Files (x86)
+ProgramData
+AppData
+node_modules
+.git
+__pycache__

@@ -1,0 +1,85 @@
+@echo off
+rem ======================================================================
+rem  PI-SCAN Windows 빌드 (설계서 11장)
+rem  1) 가상환경 2) 패키지 설치 3) 테스트 4) Tesseract 점검
+rem  5) PyInstaller --onedir --windowed 6) 묶음 OCR 자동 점검 7) 설치 파일
+rem ======================================================================
+chcp 65001 >nul
+setlocal EnableDelayedExpansion
+cd /d "%~dp0"
+set VERSION=0.2.0
+set DIST=dist\PI-SCAN
+set TESS=third_party\tesseract
+
+echo [1/7] 가상환경 준비 (Python 3.12)
+if not exist .venv (
+  py -3.12 -m venv .venv || python -m venv .venv || goto :err
+)
+call .venv\Scripts\activate.bat || goto :err
+
+echo [2/7] 패키지 설치 (버전 고정)
+python -m pip install --upgrade pip >nul
+python -m pip install -r requirements.txt -r requirements-dev.txt || goto :err
+
+echo [3/7] 테스트 (합성 샘플 생성 후 단위·통합 테스트)
+python tests\make_samples.py || goto :err
+python -m unittest discover -s tests || goto :err
+
+echo [4/7] 묶음 Tesseract 점검
+if not exist "%TESS%\tesseract.exe" (
+  set TSRC=
+  if exist "%ProgramFiles%\Tesseract-OCR\tesseract.exe" set TSRC=%ProgramFiles%\Tesseract-OCR
+  if exist "%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe" set TSRC=%LOCALAPPDATA%\Programs\Tesseract-OCR
+  if "!TSRC!"=="" (
+    echo   ! third_party\tesseract\tesseract.exe 가 없습니다. 먼저 tools\setup_build_env.bat 을 실행하세요.
+    goto :err
+  )
+  echo   - !TSRC! 에서 복사합니다
+  xcopy /E /I /Y /Q "!TSRC!" "%TESS%" >nul || goto :err
+)
+for %%L in (kor eng osd) do (
+  if not exist "%TESS%\tessdata\%%L.traineddata" (
+    echo   ! %TESS%\tessdata\%%L.traineddata 가 없습니다. tools\setup_build_env.bat 을 실행하세요.
+    goto :err
+  )
+)
+rem 묶음에서 빼도 되는 큰 파일(다른 언어 학습 데이터) 정리
+for %%F in ("%TESS%\tessdata\*.traineddata") do (
+  set N=%%~nF
+  if /I not "!N!"=="kor" if /I not "!N!"=="eng" if /I not "!N!"=="osd" del /Q "%%F"
+)
+
+echo [5/7] PyInstaller 빌드 (--onedir --windowed)
+pyinstaller --noconfirm --clean --onedir --windowed --name PI-SCAN --icon installer\pi-scan.ico ^
+  --add-data "ui;ui" --add-data "pii\dictionaries;pii\dictionaries" --add-data "licenses;licenses" ^
+  --collect-submodules webview --hidden-import pypdfium2 app.py || goto :err
+xcopy /E /I /Y /Q "%TESS%" "%DIST%\third_party\tesseract" >nul || goto :err
+xcopy /E /I /Y /Q licenses "%DIST%\licenses" >nul || goto :err
+copy /Y README.md "%DIST%\README.md" >nul
+python tools\collect_licenses.py "%DIST%" || goto :err
+
+echo [6/7] 묶음 OCR 자동 점검 (빌드된 exe 로 샘플 이미지 검사)
+if exist build\selftest.json del build\selftest.json
+start /wait "" "%DIST%\PI-SCAN.exe" --selftest "%CD%\build\selftest.json" "%CD%\tests\samples\08_신청서_스캔.png"
+python -c "import json,sys;d=json.load(open(r'build\selftest.json',encoding='utf-8'));f=d['files'][0];print('  OCR 점검:',f['status'],f['counts'],f['message']);sys.exit(0 if f['counts'].get('mobile') else 1)" || goto :err
+
+echo [7/7] 설치 파일 (Inno Setup)
+set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
+if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
+if exist "%ISCC%" (
+  "%ISCC%" /DAppVersion=%VERSION% installer\pi-scan.iss || goto :err
+) else (
+  echo   ! Inno Setup 6 이 없어 설치 파일 단계를 건너뜁니다. dist\PI-SCAN 폴더는 그대로 쓸 수 있습니다.
+)
+
+rem 크기 기록 (설계서 11장: 설치 파일 크기와 설치 후 용량)
+powershell -NoProfile -Command "$d=(Get-ChildItem -Recurse '%DIST%' | Measure-Object Length -Sum).Sum/1MB; $s=0; if (Test-Path 'installer\Output\PI-SCAN_Setup_%VERSION%.exe') { $s=(Get-Item 'installer\Output\PI-SCAN_Setup_%VERSION%.exe').Length/1MB }; ('설치 후 용량(dist): {0:N1} MB, 설치 파일: {1:N1} MB' -f $d,$s) | Tee-Object build\build_report.txt"
+echo.
+echo 완료: %DIST%\PI-SCAN.exe
+exit /b 0
+
+:err
+echo.
+echo *** 빌드 실패 — 위 메시지를 확인하세요 ***
+exit /b 1

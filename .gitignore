@@ -1,0 +1,15 @@
+tests/samples/
+__pycache__/
+*.pyc
+build/
+dist/
+.venv/
+third_party/tesseract/*
+!third_party/tesseract/README.md
+installer/redist/*
+!installer/redist/README.md
+installer/Output/
+tests/raw_values.json
+tests/fixtures/manual/*
+!tests/fixtures/manual/README.md
+tests/perf_data/

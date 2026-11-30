@@ -1,0 +1,128 @@
+"""추출기 공통: Segment(검사 단위), 검사 못함 예외, 인코딩 판별."""
+from __future__ import annotations
+
+import codecs
+import os
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+class CannotScan(Exception):
+    """오류로 멈추지 않고 '검사 못함(사유)'로 기록할 때 쓴다."""
+
+
+@dataclass
+class Segment:
+    """추출기가 내보내는 검사 단위(=레코드).
+
+    cells: 표 형식일 때 [(시작, 끝, 위치 꼬리말, 열 제목)] — 한 행의 칸을 탭으로 이어 붙인 오프셋
+    notes: [(시작, 끝, 근거 문구)] — 예: 엑셀 숫자형에서 앞 0 복원, 글자 인식(OCR)
+    """
+    base: str
+    text: str
+    record_id: int
+    record_word: str = "줄"
+    cells: Optional[list] = None
+    notes: list = field(default_factory=list)
+    char_pos: bool = False
+    offset: int = 0
+
+    def cell_at(self, pos: int):
+        if not self.cells:
+            return None
+        for c in self.cells:
+            if c[0] <= pos < c[1] + 1:
+                return c
+        return None
+
+    def header_at(self, pos: int) -> str:
+        c = self.cell_at(pos)
+        return (c[3] or "") if c else ""
+
+    def cells_for_header(self):
+        return [(s, e, h) for s, e, _, h in self.cells] if self.cells else None
+
+    def locate(self, start: int, end: int) -> tuple[str, str]:
+        c = self.cell_at(start)
+        if c:
+            return self.base + c[2], c[3] or ""
+        if self.char_pos:
+            return f"{self.base}, {self.offset + start + 1}~{self.offset + end}번째 글자", ""
+        return self.base, ""
+
+
+def build_row(values: list[str], suffixes: list[str], headers: list[str]) -> tuple[str, list]:
+    """칸 값들을 탭으로 이어 붙이고 칸별 오프셋 표를 만든다."""
+    parts, cells, pos = [], [], 0
+    for v, suf, hdr in zip(values, suffixes, headers):
+        v = (v or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
+        cells.append((pos, pos + len(v), suf, hdr))
+        parts.append(v)
+        pos += len(v) + 1
+    return "\t".join(parts), cells
+
+
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def is_ole(path: str) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(8) == OLE_MAGIC
+    except OSError:
+        return False
+
+
+def detect_encoding(sample: bytes, forced: str = "auto") -> str:
+    """UTF-8 BOM → UTF-8 → CP949 → UTF-16 순서로 판별 (설계서 4.1)."""
+    if forced and forced != "auto":
+        return {"utf-8": "utf-8-sig", "cp949": "cp949"}.get(forced.lower(), forced)
+    if sample.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    if sample.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if not sample:
+        return "utf-8"
+    # BOM 없는 UTF-16 은 NUL 바이트가 많다 → CP949 로 잘못 읽히는 것을 막기 위해 먼저 본다
+    nul_even = sample[0::2].count(0)
+    nul_odd = sample[1::2].count(0)
+    half = max(1, len(sample) // 2)
+    if nul_odd / half > 0.3 and nul_even / half < 0.05:
+        return "utf-16-le"
+    if nul_even / half > 0.3 and nul_odd / half < 0.05:
+        return "utf-16-be"
+    dec = codecs.getincrementaldecoder("utf-8")()
+    try:
+        dec.decode(sample, final=False)
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        codecs.getincrementaldecoder("cp949")().decode(sample, final=False)
+        return "cp949"
+    except UnicodeDecodeError:
+        pass
+    try:
+        from charset_normalizer import from_bytes
+        best = from_bytes(sample).best()
+        if best:
+            return best.encoding
+    except Exception:
+        pass
+    return "cp949"
+
+
+def open_text(path: str, forced: str = "auto"):
+    with open(path, "rb") as fh:
+        sample = fh.read(65536)
+    enc = detect_encoding(sample, forced)
+    return open(path, "r", encoding=enc, errors="replace", newline=""), enc
+
+
+def long_path(path: str) -> str:
+    """Windows 260자 초과 경로 지원."""
+    if os.name == "nt":
+        p = os.path.abspath(path)
+        if len(p) >= 248 and not p.startswith("\\\\?\\"):
+            return "\\\\?\\" + p
+    return path

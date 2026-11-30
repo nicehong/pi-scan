@@ -1,0 +1,48 @@
+# PI-SCAN 진행 기록
+
+> 작업이 중단되면 이 파일부터 읽고 '다음 작업'부터 이어서 진행한다. 기준 문서: docs/DESIGN.md, 결정 기록: docs/DECISIONS.md
+
+## 단계별 상태 (설계서 13장)
+| 단계 | 상태 | 완료 기준 확인 결과 |
+|---|---|---|
+| M1 뼈대·설정·legal_basis·생성기 | 완료 | `tests/make_samples.py` → 형식별 샘플 17개 + answers.json(정답) + raw_values.json(심은 가짜 원문 1,388개) |
+| M2 detectors·context | 완료 | 19개 항목·결합 판단·민감정보·가려진 값. A 재현율 100%, A·B 정밀도 100%, 오탐 방지 목록 0건 |
+| M3 텍스트·CSV·엑셀 + scanner + cli | 완료 | `python cli.py tests/samples -o result.xlsx` 결과가 정답과 일치 (위치 정확도 100%) |
+| M4 docx·pptx·pdf·hwpx·hwp·이미지 | 완료(HWP 실물 미검증) | 형식별 위치 100%, 암호 PDF·암호 xlsx·손상 docx·zip → '검사 못함'. HWP 는 합성 레코드 단위 시험만 |
+| M5 exporter | 완료 | 엑셀(5개 시트)·CSV·JSON 에 심은 원문 1,388개 중 0개 (자동 테스트) |
+| M6 화면 + pywebview | 완료(Windows 창 미검증) | 개발용 브라우저 모드에서 Playwright 로 끌어놓기 경로 전달·진행률·중지·결과·상세 카드·필터·더 보기·저장·설정·도움말 확인, 화면 오류 0건 |
+| M7 빌드·README·성능 | 부분 완료 | README·build.bat·pi-scan.iss·라이선스 작성, 성능 3개 목표 통과(docs/PERF.md). **깨끗한 Windows PC 에서 exe 실행 확인은 미완료** |
+
+## 화면 캡처 (M6)
+| 화면 | 파일 |
+|---|---|
+| 시작 전 | ![](docs/screenshots/1_시작.png) |
+| 검사 완료 요약 | ![](docs/screenshots/2_결과요약.png) |
+| 다음에 할 일·파일별 결과 | ![](docs/screenshots/3_결과_파일별.png) |
+| 상세 카드(3열) | ![](docs/screenshots/4_상세카드.png) |
+| 설정 바꾸기(탐지 항목 선택) | ![](docs/screenshots/5_설정.png) |
+| 도움말 | ![](docs/screenshots/6_도움말.png) |
+| 개인정보 처리 방식 | ![](docs/screenshots/7_처리방식.png) |
+| 검사 중 | ![](docs/screenshots/8_검사중.png) |
+
+## 시험 현황
+- 단위·통합 시험 39개 통과: `python -m unittest discover -s tests`
+- 정확도: `python tests/accuracy.py` → a_recall 1.0, ab_precision 1.0, loc_accuracy 1.0, 누락·초과·등급 불일치·오탐 0
+- 성능(리눅스 4코어): CSV 10만×20열 19.1초, 문서 1,000개(평균 0.95MB) 215.4초, 최대 메모리 567MB
+
+## 파일 위치
+- 진입점: `app.py`(화면), `cli.py`(명령줄) / 엔진: `pii/*` / 화면: `ui/*` / 빌드: `build.bat`, `installer/pi-scan.iss`
+- 문서: `README.md`, `docs/DESIGN.md`, `docs/DECISIONS.md`, `docs/PERF.md`
+
+## 다음 작업 (Windows PC 필요)
+1. `build_all.bat` 실행(빌드 도구 자동 설치 + 빌드) 또는 GitHub Actions 'Windows 빌드' 실행 → exe·설치 파일 생성, OCR 자동 점검 통과 확인
+   - `tools/setup_build_env.ps1` 은 작업 환경에 PowerShell 이 없어 **실행 검증을 못 했음** (첫 실행 결과 확인 필요)
+2. 깨끗한 Windows 10/11 에서 설치 → 끌어놓기(pywebview 실제 경로 전달)·파일/폴더 선택 창·저장 창·[파일 열기] 확인
+3. 실물 HWP 샘플(가짜 정보)로 위치 대조 (`tests/fixtures/manual/`)
+4. `python tests/perf.py` 를 Windows 에서 다시 실행해 docs/PERF.md 갱신, 설치 파일 크기 기록(build\build_report.txt)
+
+## 사용자 확인 필요 (docs/DECISIONS.md)
+- D-01 미결 사항 기본값(민감정보 사전 그대로, 원문 저장 옵션 없음, zip·얼굴 2차)
+- D-03 외국인등록번호 검증식 공식 출처
+- D-14 tessdata_best / fast 선택
+- D-18 엑셀(xlsx) 속도 개선을 위한 전용 파서 도입 여부

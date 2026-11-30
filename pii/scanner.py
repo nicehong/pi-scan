@@ -1,0 +1,402 @@
+"""파일 목록 작성, 병렬 검사, 진행률, 취소 (설계서 5.3)."""
+from __future__ import annotations
+
+import logging
+import multiprocessing
+import os
+import stat
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from typing import Callable, Optional
+
+from .context import apply_record_rules, load_sensitive
+from .detectors import Detector, TYPE_NAMES
+from .extractors import FORMAT_NAME, SUPPORTED_EXT, TABLE_EXT, CannotScan, iter_segments
+from .extractors.base import long_path
+from .legal_basis import CATEGORIES, RISK_ORDER
+from .settings import GRADE_ORDER, normalize, resolve_workers
+
+log = logging.getLogger("pi-scan")
+
+STATUS_LABEL = {"detected": "검출", "need_check": "확인 필요", "clean": "미검출", "cannot": "검사 못함"}
+
+# ------------------------------------------------------------------ 작업자(프로세스)에서 실행
+_cache: dict = {}
+
+
+def _detector(settings: dict):
+    key = (tuple(sorted(settings["enabled_types"])), repr(sorted(settings.get("custom_keywords", {}).items())))
+    if _cache.get("key") != key:
+        _cache["key"] = key
+        _cache["det"] = Detector(settings["enabled_types"], settings.get("custom_keywords"))
+        _cache["sens"] = load_sensitive()
+    return _cache["det"], _cache["sens"]
+
+
+def scan_file(path: str, settings: dict) -> dict:
+    """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다."""
+    t0 = time.time()
+    name = os.path.basename(path)
+    ext = os.path.splitext(name)[1].lower()
+    res = {"path": path, "name": name, "ext": ext, "format": FORMAT_NAME.get(ext, ext), "size": 0,
+           "status": "clean", "message": "", "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
+           "findings": [], "truncated": False, "record_combos": 0, "is_pii_file": False, "elapsed": 0.0,
+           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0}
+    try:
+        st = os.stat(long_path(path))
+        res["size"] = st.st_size
+        res["mtime"] = st.st_mtime
+        limit = int(settings["max_file_mb"]) * 1024 * 1024
+        if st.st_size > limit:
+            raise CannotScan(f"파일 크기 상한({settings['max_file_mb']}MB) 초과")
+        if st.st_size == 0:
+            res["message"] = "빈 파일 (0바이트)"
+            return _finish(res, t0)
+        det, sens = _detector(settings)
+        min_order = GRADE_ORDER[settings["min_grade"]]
+        cap = int(settings.get("max_findings_per_file", 2000))
+        table = ext in TABLE_EXT
+        rows_by_type: dict[str, int] = {}
+        sens_tags: set = set()
+        segs = 0
+        for seg in iter_segments(long_path(path), settings):
+            segs += 1
+            found = det.scan(seg.text, seg.header_at, seg.cells_for_header())
+            if not found:
+                continue
+            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True))
+            if info["combo"]:
+                res["record_combos"] += 1
+            sens_tags.update(info["sensitive"])
+            seen_types = set()
+            for f in found:
+                if f.type_id == "masked":
+                    res["masked_count"] += 1
+                    continue
+                if GRADE_ORDER[f.grade] < min_order:
+                    continue
+                for s, e, note in seg.notes:
+                    if s <= f.start < e + 1 and note not in f.evidence:
+                        f.evidence.append(note)
+                f.location, f.column = seg.locate(f.start, f.end)
+                f.record_id = seg.record_id
+                res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
+                res["grade_counts"][f.grade] += 1
+                if f.category == "A":
+                    res["a_count"] += 1
+                if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
+                    res["max_risk"] = f.risk
+                seen_types.add(f.type_id)
+                if len(res["findings"]) < cap:
+                    res["findings"].append(f.to_dict())
+                else:
+                    res["truncated"] = True
+            if table:
+                for t in seen_types:
+                    rows_by_type[t] = rows_by_type.get(t, 0) + 1
+        res["sensitive"] = sorted(sens_tags)
+        # 개인정보파일 가능성 (법 제2조제4호): 표 형식에서 같은 항목이 일정 행 이상 반복
+        need = int(settings.get("pii_file_min_rows", 10))
+        hit = [t for t, n in rows_by_type.items() if n >= need]
+        if hit:
+            res["is_pii_file"] = True
+            res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows_by_type[t]}행" for t in hit)
+        if segs == 0:
+            res["message"] = "읽을 수 있는 글자가 없음"
+        if res["truncated"]:
+            res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
+    except CannotScan as e:
+        res["status"] = "cannot"
+        res["message"] = str(e)
+        res["findings"] = []
+    except MemoryError:
+        res["status"], res["message"] = "cannot", "메모리가 부족해 검사하지 못함"
+    except PermissionError:
+        res["status"], res["message"] = "cannot", "파일 접근 권한 없음 (다른 프로그램에서 열려 있을 수 있음)"
+    except Exception as e:  # 손상 파일 등: 멈추지 않고 기록 (4.2)
+        res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
+        res["error_type"] = type(e).__name__
+    return _finish(res, t0)
+
+
+def _finish(res: dict, t0: float) -> dict:
+    if res["status"] != "cannot":
+        g = res["grade_counts"]
+        if g["sure"] or g["likely"]:
+            res["status"] = "detected"
+        elif g["suspect"]:
+            res["status"] = "need_check"
+        else:
+            res["status"] = "clean"
+    res["status_label"] = STATUS_LABEL[res["status"]]
+    res["total"] = sum(res["counts"].values())
+    res["elapsed"] = round(time.time() - t0, 3)
+    return res
+
+
+def _worker_init():
+    try:
+        os.nice(5)  # 작업자 우선순위를 조금 낮춰 PC 사용에 지장을 줄인다
+    except (AttributeError, OSError):
+        pass
+
+
+# ------------------------------------------------------------------ 검사 관리자(주 프로세스)
+class Scanner:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread: Optional[threading.Thread] = None
+        self.cancel_event = threading.Event()
+        self._reset()
+
+    def _reset(self):
+        self.files: list[dict] = []
+        self.targets: list[str] = []
+        self.options: dict = {}
+        self.state = "idle"          # idle / listing / scanning / done / cancelled
+        self.current = ""
+        self.total = 0
+        self.started_at = self.finished_at = 0.0
+        self.listed = 0
+
+    @property
+    def running(self) -> bool:
+        return bool(self.thread and self.thread.is_alive())
+
+    def start(self, paths: list[str], settings: dict,
+              on_progress: Optional[Callable] = None, on_done: Optional[Callable] = None,
+              on_error: Optional[Callable] = None):
+        if self.running:
+            raise RuntimeError("이미 검사가 진행 중입니다")
+        self._reset()
+        self.options = normalize(settings)
+        self.targets = list(paths)
+        self.cancel_event.clear()
+        self.thread = threading.Thread(target=self._run, args=(on_progress, on_done, on_error), daemon=True)
+        self.thread.start()
+
+    def cancel(self):
+        self.cancel_event.set()
+
+    def wait(self, timeout=None):
+        if self.thread:
+            self.thread.join(timeout)
+
+    # ---- 파일 목록
+    def _excluded(self, name: str, full: str) -> bool:
+        low = name.lower()
+        if low in {d.lower() for d in self.options["exclude_dirs"]}:
+            return True
+        if name.startswith((".", "$", "~")):
+            return True
+        try:
+            attrs = getattr(os.stat(full), "st_file_attributes", 0)
+            if attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
+                return True
+        except (OSError, AttributeError):
+            pass
+        return False
+
+    def _list(self) -> list[str]:
+        out, seen = [], set()
+
+        def add(p):
+            ext = os.path.splitext(p)[1].lower()
+            base = os.path.basename(p)
+            if ext in SUPPORTED_EXT and not base.startswith("~$") and p not in seen:
+                seen.add(p)
+                out.append(p)
+                self.listed = len(out)
+
+        for target in self.targets:
+            t = os.path.abspath(target)
+            if os.path.isfile(t):
+                ext = os.path.splitext(t)[1].lower()
+                if ext in SUPPORTED_EXT:
+                    add(t)
+                else:
+                    seen.add(t)
+                    out.append(t)  # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
+            elif os.path.isdir(t):
+                for root, dirs, files in os.walk(t, onerror=lambda e: None):
+                    if self.cancel_event.is_set():
+                        break
+                    self.current = root
+                    if self.options["include_subfolders"]:
+                        dirs[:] = sorted(d for d in dirs if not self._excluded(d, os.path.join(root, d)))
+                    else:
+                        dirs[:] = []
+                    for f in sorted(files):
+                        add(os.path.join(root, f))
+        return out
+
+    # ---- 실행
+    def _run(self, on_progress, on_done, on_error):
+        self.started_at = time.time()
+        last_tick = 0.0
+        try:
+            self.state = "listing"
+            paths = self._list()
+            self.total = len(paths)
+            self.state = "scanning"
+            workers = resolve_workers(self.options.get("workers"))
+            opts = self.options
+
+            def tick(force=False):
+                nonlocal last_tick
+                now = time.time()
+                if on_progress and (force or now - last_tick >= 0.2):
+                    last_tick = now
+                    on_progress(self.progress())
+
+            if workers <= 1 or len(paths) <= 2:
+                for p in paths:
+                    if self.cancel_event.is_set():
+                        break
+                    self.current = p
+                    tick()
+                    self._add(scan_file(p, opts))
+                    tick()
+            else:
+                # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
+                ctx = multiprocessing.get_context("spawn")
+                with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
+                    pending = {}
+                    it = iter(paths)
+                    # 한꺼번에 다 넣지 않고 작업자 수의 4배만큼 유지 → 취소가 빠르고 메모리 절약
+                    for p in it:
+                        pending[ex.submit(scan_file, p, opts)] = p
+                        if len(pending) >= workers * 4:
+                            break
+                    while pending:
+                        done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                        for fut in done:
+                            p = pending.pop(fut)
+                            try:
+                                self._add(fut.result())
+                            except Exception as e:  # 작업자 프로세스 비정상 종료 등
+                                self._add(_finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
+                                                   "size": 0, "status": "cannot", "message": f"검사 중 오류 ({type(e).__name__})",
+                                                   "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
+                                                   "findings": [], "truncated": False, "record_combos": 0,
+                                                   "is_pii_file": False, "masked_count": 0, "sensitive": [],
+                                                   "max_risk": "", "a_count": 0}, time.time()))
+                            self.current = p
+                            if not self.cancel_event.is_set():
+                                nxt = next(it, None)
+                                if nxt:
+                                    pending[ex.submit(scan_file, nxt, opts)] = nxt
+                        if self.cancel_event.is_set():
+                            for fut in list(pending):
+                                if fut.cancel():
+                                    pending.pop(fut)
+                        tick()
+            self.state = "cancelled" if self.cancel_event.is_set() else "done"
+        except Exception as e:
+            log.exception("검사 오류")
+            self.state = "done"
+            if on_error:
+                on_error({"message": f"검사 중 오류가 발생했습니다 ({type(e).__name__})"})
+        finally:
+            self.finished_at = time.time()
+            if on_progress:
+                on_progress(self.progress())
+            if on_done:
+                on_done(self.summary())
+
+    def _add(self, res: dict):
+        with self.lock:
+            res["index"] = len(self.files)
+            self.files.append(res)
+        log.info("scan path=%s status=%s elapsed=%.3f err=%s", res["path"], res["status"], res.get("elapsed", 0),
+                 res.get("error_type", ""))
+
+    # ------------------------------------------------------------ 조회
+    def progress(self) -> dict:
+        with self.lock:
+            done = len(self.files)
+            found = sum(f["total"] for f in self.files)
+        return {"state": self.state, "current": self.current, "done": done, "total": self.total,
+                "listed": self.listed, "findings": found,
+                "elapsed": round((self.finished_at or time.time()) - self.started_at, 1) if self.started_at else 0}
+
+    def summary(self) -> dict:
+        with self.lock:
+            files = list(self.files)
+        by_type: dict[str, int] = {}
+        by_cat: dict[str, int] = {}
+        by_grade = {"sure": 0, "likely": 0, "suspect": 0}
+        for f in files:
+            for t, n in f["counts"].items():
+                by_type[t] = by_type.get(t, 0) + n
+            for g, n in f["grade_counts"].items():
+                by_grade[g] += n
+        from .detectors import TYPE_MAP
+        for t, n in by_type.items():
+            c = TYPE_MAP[t].category
+            by_cat[c] = by_cat.get(c, 0) + n
+        types = [{"id": t, "name": TYPE_NAMES[t], "count": n, "category": TYPE_MAP[t].category}
+                 for t, n in sorted(by_type.items(), key=lambda kv: (-kv[1], TYPE_MAP[kv[0]].rank))]
+        return {
+            "state": self.state, "targets": self.targets, "options": self.options,
+            "files_total": len(files),
+            "files_detected": sum(1 for f in files if f["status"] == "detected"),
+            "files_need_check": sum(1 for f in files if f["status"] == "need_check"),
+            "files_skipped": sum(1 for f in files if f["status"] == "cannot"),
+            "files_clean": sum(1 for f in files if f["status"] == "clean"),
+            "findings_total": sum(by_type.values()),
+            "by_type": types, "by_category": by_cat, "by_grade": by_grade,
+            "a_total": by_cat.get("A", 0),
+            "rrn_total": by_type.get("rrn", 0),
+            "ab_total": by_cat.get("A", 0) + by_cat.get("B", 0),
+            "masked_total": sum(f["masked_count"] for f in files),
+            "sensitive_files": sum(1 for f in files if f["sensitive"]),
+            "sensitive_tags": sorted({t for f in files for t in f["sensitive"]}),
+            "pii_files": sum(1 for f in files if f["is_pii_file"]),
+            "truncated_files": sum(1 for f in files if f["truncated"]),
+            "started_at": self.started_at, "finished_at": self.finished_at,
+            "elapsed": round((self.finished_at or time.time()) - self.started_at, 2) if self.started_at else 0,
+        }
+
+    def file_rows(self) -> list[dict]:
+        with self.lock:
+            files = list(self.files)
+        order = {"detected": 0, "need_check": 1, "cannot": 2, "clean": 3}
+        rows = [{k: v for k, v in f.items() if k != "findings"} for f in files]
+        rows.sort(key=lambda f: (order[f["status"]], -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]))
+        return rows
+
+    def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
+                     text: str = "", order: str = "file") -> dict:
+        with self.lock:
+            files = list(self.files)
+        if file_index not in (None, "", -1):
+            files = [files[int(file_index)]]
+        items = []
+        for f in files:
+            for i, x in enumerate(f["findings"]):
+                if type_id and x["type_id"] != type_id:
+                    continue
+                if grade and x["grade"] != grade:
+                    continue
+                if text and text.lower() not in (f["path"] + " " + x["location"] + " " + x["type_name"]).lower():
+                    continue
+                items.append(dict(x, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i))
+        if order == "risk":
+            items.sort(key=lambda x: (-RISK_ORDER.get(x["risk"], 0), -GRADE_ORDER[x["grade"]]))
+        total = len(items)
+        page = items[offset: offset + limit]
+        # 같은 레코드의 다른 검출 (결합 판단 표시용)
+        for x in page:
+            f = self.files[x["file_index"]]
+            x["same_record"] = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
+                                for j, y in enumerate(f["findings"])
+                                if y["record_id"] == x["record_id"] and j != x["seq"]][:8]
+        return {"total": total, "offset": offset, "limit": limit, "items": page}
+
+    def top_findings(self, n: int = 20) -> list[dict]:
+        """요약 표: 파일 1개면 앞 20건, 여러 개면 위험도 높은 순 20건 (6.3)."""
+        if len(self.files) == 1:
+            return self.get_findings(0, limit=n)["items"]
+        return self.get_findings(None, limit=n, order="risk")["items"]

@@ -1,0 +1,5 @@
+# 합성 샘플 생성(tests/make_samples.py)에만 필요 — 배포본에는 들어가지 않음
+python-docx==1.2.0
+python-pptx==1.0.2
+reportlab==5.0.1
+xlwt==1.3.0

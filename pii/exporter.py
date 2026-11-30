@@ -1,0 +1,153 @@
+"""검사 결과 저장: 엑셀·CSV·JSON (설계서 7.1).
+
+결과 파일에는 원문 값을 넣지 않고 가린 값과 위치만 저장한다 (결과 파일이 새 개인정보파일이 되지 않게 함).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import time
+
+from . import APP_NAME, VERSION
+from .detectors import TYPE_MAP, TYPE_NAMES
+from .legal_basis import CATEGORIES, LAW_BASE_DATE, LAW_TABLE, LAW_VERSIONS, type_basis
+from .settings import GRADE_LABEL, GRADE_SYMBOL
+
+DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "근거", "민감정보 표지", "결합 판단", "근거 조문"]
+
+
+def _safe(v):
+    """스프레드시트 수식으로 해석되지 않게 한다."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "@") or (isinstance(v, str) and v[:1] == "-" and not v[1:2].isdigit()):
+        return "'" + v
+    return v
+
+
+def _ts(t: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else ""
+
+
+def detail_rows(scanner):
+    n = 0
+    for f in scanner.files:
+        for x in f["findings"]:
+            n += 1
+            cat = x["category"]
+            yield [n, f["path"], x["type_name"], f"{cat} {CATEGORIES[cat]['name']}", x["risk"],
+                   f"{GRADE_SYMBOL[x['grade']]} {GRADE_LABEL[x['grade']]}", x["location"], x["masked"],
+                   ", ".join(x["evidence"]), ", ".join(x["sensitive_tags"]),
+                   "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"])]
+
+
+def file_rows(scanner, type_ids):
+    for f in scanner.file_rows():
+        g = f["grade_counts"]
+        yield ([f["path"], f["name"], f.get("format", ""), f["status_label"], f["total"]] +
+               [f["counts"].get(t, 0) for t in type_ids] +
+               [g["sure"], g["likely"], g["suspect"], f["masked_count"], f["record_combos"],
+                ("예 (" + f.get("pii_file_reason", "") + ")") if f["is_pii_file"] else "아니오",
+                ", ".join(f["sensitive"]), f["max_risk"], f["message"] if f["status"] == "cannot" else "",
+                f["message"] if f["status"] != "cannot" else "", f["size"], f["elapsed"]])
+
+
+def summary_rows(scanner):
+    s = scanner.summary()
+    rows = [["검사 일시", f"{_ts(s['started_at'])} ~ {_ts(s['finished_at'])}"],
+            ["검사 대상", "; ".join(s["targets"])],
+            ["검사 상태", {"done": "완료", "cancelled": "중지됨(부분 결과)"}.get(s["state"], s["state"])],
+            ["검사한 파일", s["files_total"]], ["검출 파일", s["files_detected"]],
+            ["확인 필요 파일(의심만 있음)", s["files_need_check"]], ["검사 못한 파일", s["files_skipped"]],
+            ["미검출 파일", s["files_clean"]], ["개인정보 검출 건수", s["findings_total"]],
+            ["  확실", s["by_grade"]["sure"]], ["  가능성 높음", s["by_grade"]["likely"]],
+            ["  의심", s["by_grade"]["suspect"]],
+            ["가려진 값(조치 완료로 보임, 검출 건수 제외)", s["masked_total"]],
+            ["개인정보파일 가능성 파일", s["pii_files"]],
+            ["민감정보 동반 파일", s["sensitive_files"]],
+            ["상세 기록 상한에 걸린 파일", s["truncated_files"]], [], ["분류별 건수", ""]]
+    for c in ("A", "B", "C", "D", "E", "X"):
+        if s["by_category"].get(c):
+            rows.append([f"  {c} {CATEGORIES[c]['name']} (위험도 {CATEGORIES[c]['risk']})", s["by_category"][c]])
+    rows += [[], ["항목별 건수", ""]]
+    rows += [[f"  {t['name']}", t["count"]] for t in s["by_type"]]
+    rows += [[], ["안내", "결과 파일에는 원문 값이 없고 가린 값과 위치만 들어 있습니다. 파일별 상세는 최대 "
+                  f"{scanner.options.get('max_findings_per_file', 2000):,}건까지 기록하고 건수는 끝까지 집계합니다."]]
+    return rows
+
+
+def export_xlsx(scanner, path: str):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook(write_only=True)
+    head_font = Font(bold=True, color="FFFFFF")
+    head_fill = PatternFill("solid", fgColor="16324F")
+
+    def sheet(title, header, rows, widths):
+        ws = wb.create_sheet(title)
+        for i, w in enumerate(widths):
+            ws.column_dimensions[chr(65 + i) if i < 26 else "A" + chr(65 + i - 26)].width = w
+        ws.freeze_panes = "A2"
+        if header:
+            cells = []
+            from openpyxl.cell import WriteOnlyCell
+            for h in header:
+                c = WriteOnlyCell(ws, value=h)
+                c.font, c.fill = head_font, head_fill
+                c.alignment = Alignment(vertical="center")
+                cells.append(c)
+            ws.append(cells)
+        for r in rows:
+            ws.append([_safe(v) for v in r])
+        return ws
+
+    sheet("요약", ["구분", "값"], summary_rows(scanner), [44, 90])
+    s = scanner.summary()
+    type_ids = [t["id"] for t in s["by_type"]]
+    sheet("파일별 결과",
+          ["경로", "파일 이름", "형식", "상태", "검출 건수"] + [TYPE_NAMES[t] for t in type_ids] +
+          ["확실", "가능성 높음", "의심", "가려진 값", "결합 식별 레코드", "개인정보파일 가능성", "민감정보 동반",
+           "최고 위험도", "검사 못한 사유", "비고", "크기(바이트)", "처리 시간(초)"],
+          file_rows(scanner, type_ids), [60, 28, 10, 10, 10] + [12] * len(type_ids) + [8, 10, 8, 10, 14, 30, 16, 10, 30, 30, 14, 12])
+    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 60, 16, 14, 50])
+    law = [[a, b, c] for a, b, c in LAW_TABLE] + [[], ["항목", "근거 조문 요지", "분류"]]
+    law += [[TYPE_NAMES[t.id], type_basis(t.id), f"{t.category} {CATEGORIES[t.category]['name']}"] for t in TYPE_MAP.values()]
+    law += [[], ["법령 기준일", LAW_BASE_DATE, LAW_VERSIONS]]
+    sheet("법적 근거", ["근거", "요지", "설계 반영"], law, [36, 90, 50])
+    opt = scanner.options
+    conf = [["앱", f"{APP_NAME} {VERSION}"], ["법령 기준일", LAW_BASE_DATE]]
+    for k, v in opt.items():
+        if k == "enabled_types":
+            v = ", ".join(TYPE_NAMES.get(t, t) for t in v)
+        elif isinstance(v, (dict, list)):
+            v = json.dumps(v, ensure_ascii=False)
+        conf.append([k, v])
+    sheet("검사 설정", ["항목", "값"], conf, [26, 100])
+    wb.save(path)
+
+
+def export_csv(scanner, path: str):
+    with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(DETAIL_COLS)
+        for r in detail_rows(scanner):
+            w.writerow([_safe(v) for v in r])
+
+
+def export_json(scanner, path: str):
+    data = {"app": f"{APP_NAME} {VERSION}", "law_base_date": LAW_BASE_DATE, "summary": scanner.summary(),
+            "files": [dict(f) for f in scanner.files]}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+
+
+EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json}
+
+
+def export(scanner, path: str, fmt: str | None = None) -> str:
+    fmt = (fmt or path.rsplit(".", 1)[-1]).lower()
+    if fmt not in EXPORTERS:
+        raise ValueError(f"지원하지 않는 형식: {fmt}")
+    if not path.lower().endswith("." + fmt):
+        path += "." + fmt
+    EXPORTERS[fmt](scanner, path)
+    return path

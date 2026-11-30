@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PI-SCAN 개인정보 탐지</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <!-- ======================= 왼쪽 사이드바 (6.2) ======================= -->
+  <aside class="side" aria-label="검사 메뉴">
+    <div class="brand">
+      <svg width="28" height="30" viewBox="0 0 26 28" aria-hidden="true"><path d="M13 1 2 5v8c0 7 4.7 12 11 14 6.3-2 11-7 11-14V5L13 1z" fill="#13304A" stroke="#3EE0C4" stroke-width="1.6"/><circle cx="12" cy="12.5" r="4" fill="none" stroke="#3EE0C4" stroke-width="1.8"/><path d="m15 15.6 3.4 3.4" stroke="#3EE0C4" stroke-width="2" stroke-linecap="round"/></svg>
+      <div><b>PI-SCAN</b><small>개인정보 탐지</small></div>
+    </div>
+    <div class="tabs" role="tablist">
+      <button class="tab on" role="tab" aria-selected="true" data-tab="scan" id="tabScan">검사</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="help" id="tabHelp">도움말</button>
+    </div>
+    <p class="desc">파일에 주민등록번호, 연락처, 계좌번호 같은 개인정보가 들어 있는지 검사합니다. 파일은 이 PC 밖으로 나가지 않습니다.</p>
+
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="파일 고르기. 검사할 파일이나 폴더를 여기에 끌어다 놓으면 바로 검사합니다.">
+      검사할 파일이나 폴더를<br>여기에 끌어다 놓으세요.<br>바로 검사합니다.
+    </div>
+    <button class="btn primary" id="btnFiles">파일 고르기</button>
+    <button class="btn" id="btnFolder">폴더 고르기</button>
+
+    <details class="fold" id="csvOpt">
+      <summary>CSV 형식 검사 옵션</summary>
+      <div class="grid2">
+        <label for="csvDelim">구분자</label>
+        <select id="csvDelim"><option value="auto">자동</option><option value="comma">쉼표 ( , )</option><option value="tab">탭</option><option value="semicolon">세미콜론 ( ; )</option><option value="pipe">세로선 ( | )</option></select>
+        <label for="csvHeader">첫 줄 머리글</label>
+        <select id="csvHeader"><option value="auto">자동</option><option value="yes">예</option><option value="no">아니오</option></select>
+        <label for="csvEnc">인코딩</label>
+        <select id="csvEnc"><option value="auto">자동</option><option value="utf-8">UTF-8</option><option value="cp949">CP949(EUC-KR)</option></select>
+      </div>
+    </details>
+    <label class="check"><input type="checkbox" id="optSub"> 폴더 안의 하위 폴더도 검사</label>
+
+    <section class="side-sec" aria-labelledby="setTitle">
+      <h2 id="setTitle">검사 설정</h2>
+      <dl class="kv" id="setSummary"></dl>
+      <button class="btn" id="btnSettings" aria-expanded="false" aria-controls="setPanel">설정 바꾸기</button>
+      <div id="setPanel" class="set-panel" hidden>
+        <div class="grid2">
+          <label for="setGrade">결과에 남길 등급</label>
+          <select id="setGrade"><option value="suspect">의심까지 모두</option><option value="likely">가능성 높음까지</option><option value="sure">확실만</option></select>
+          <label for="setWorkers">검사 속도</label>
+          <select id="setWorkers"></select>
+          <label for="setMaxMb">파일 크기 상한</label>
+          <span class="inl"><input id="setMaxMb" type="number" min="1" max="10000"> MB</span>
+        </div>
+        <label class="check"><input type="checkbox" id="setOcr"> 이미지 속 글자 읽기 (글자 인식)</label>
+        <label class="check"><input type="checkbox" id="setSens"> 민감정보 표지 (건강·노조 등 키워드)</label>
+        <h3>탐지 항목 선택</h3>
+        <div id="typeGroups"></div>
+        <div class="row-btns"><button class="link" id="typesDefault">기본값으로</button></div>
+        <label for="setExclude" class="lbl">제외할 폴더 (한 줄에 하나)</label>
+        <textarea id="setExclude" rows="4"></textarea>
+        <div class="row-btns">
+          <button class="btn sm" id="setCancel">취소</button>
+          <button class="btn sm primary" id="setSave">저장</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="side-foot">
+      <p class="safe">● 파일은 이 PC 밖으로 나가지 않습니다.</p>
+      <button class="link" id="btnPrivacy">개인정보 처리 방식</button>
+      <p id="verText"></p>
+    </footer>
+  </aside>
+
+  <!-- ======================= 결과 영역 (6.3) ======================= -->
+  <main id="main" tabindex="-1">
+    <!-- 1. 시작 전 -->
+    <section id="vStart" class="view">
+      <h1 class="page-title">이렇게 검사합니다</h1>
+      <ol class="steps">
+        <li class="card step"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="10" y="14" width="44" height="36" rx="6" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="6 5"/><path d="M32 22v18M24 32l8 8 8-8" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <b>1. 끌어다 놓기</b><span>검사할 파일이나 폴더를 왼쪽 점선 상자에 끌어다 놓거나 [파일 고르기]를 누릅니다.</span></li>
+        <li class="card step"><svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="28" cy="28" r="14" fill="none" stroke="currentColor" stroke-width="3"/><path d="m39 39 12 12" stroke="currentColor" stroke-width="4" stroke-linecap="round"/><path d="M21 28h14M28 21v14" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+          <b>2. 자동 검사</b><span>주민등록번호·연락처·계좌번호 등 개인정보를 이 PC 안에서 찾습니다. 인터넷으로 아무것도 보내지 않습니다.</span></li>
+        <li class="card step"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="14" y="10" width="36" height="44" rx="5" fill="none" stroke="currentColor" stroke-width="3"/><path d="M22 24h20M22 32h20M22 40h12" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="46" cy="46" r="9" fill="#0E1C2A" stroke="currentColor" stroke-width="3"/><path d="m42 46 3 3 5-6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+          <b>3. 확인하고 조치</b><span>어느 파일 어디에 있는지 보고, 필요 없으면 지우고 보관해야 하면 암호화합니다.</span></li>
+      </ol>
+      <div class="card info">
+        <h2>무엇을 찾나요?</h2>
+        <p id="startItems"></p>
+        <h2>어떤 파일을 읽나요?</h2>
+        <p>텍스트·CSV·엑셀(xlsx·xls), 한글(HWP·HWPX), 워드(docx), 파워포인트(pptx), PDF, 이미지(jpg·png·bmp·tif — 글자 인식). 압축 파일(zip)은 풀어서 검사하세요.</p>
+        <p class="note" id="ocrNote"></p>
+      </div>
+    </section>
+
+    <!-- 2. 검사 중 -->
+    <section id="vProgress" class="view" hidden>
+      <div class="card">
+        <div class="head-row">
+          <div class="grow">
+            <p class="eyebrow" id="pState">검사 준비 중</p>
+            <h1 id="pTitle" aria-live="polite">파일 목록을 만드는 중…</h1>
+            <div class="prog" id="pBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+            <p class="cur" id="pCur"></p>
+          </div>
+          <button class="abtn" id="btnCancel">중지</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat"><span>처리한 파일</span><b id="pDone">0</b></div>
+        <div class="stat"><span>전체 파일</span><b id="pTotal">0</b></div>
+        <div class="stat danger"><span>누적 검출</span><b id="pFound">0</b></div>
+        <div class="stat"><span>경과 시간</span><b id="pTime">0초</b></div>
+      </div>
+    </section>
+
+    <!-- 3. 검사 완료 -->
+    <section id="vResult" class="view" hidden>
+      <div class="card">
+        <div class="head-row">
+          <div class="grow">
+            <p class="eyebrow" id="rEyebrow">검사 완료</p>
+            <h1 id="rTitle"></h1>
+            <p class="sub" id="rSub1"></p>
+            <p class="sub" id="rSub2"></p>
+            <p class="sub">검출 결과는 참고용입니다. <button class="link" data-goto-help>판단 기준 보기</button></p>
+          </div>
+          <div class="actions">
+            <button class="abtn primary" id="btnXlsx">엑셀로 저장</button>
+            <div class="menu-wrap">
+              <button class="abtn" id="btnOther" aria-haspopup="true" aria-expanded="false">다른 형식으로 저장 ▾</button>
+              <div class="menu" id="menuOther" role="menu" hidden>
+                <button role="menuitem" data-fmt="csv">CSV (상세, 엑셀 호환)</button>
+                <button role="menuitem" data-fmt="json">JSON (전체)</button>
+              </div>
+            </div>
+            <button class="abtn" id="btnAgain">다른 파일 검사</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><span>검사한 파일</span><b id="sTotal">0</b></div>
+        <div class="stat danger"><span>검출</span><b id="sDet">0</b></div>
+        <div class="stat warn"><span>확인 필요</span><b id="sNeed">0</b></div>
+        <div class="stat"><span>검사 못함</span><b id="sSkip">0</b></div>
+      </div>
+
+      <div class="card">
+        <p class="eyebrow">개인정보</p>
+        <p class="big" id="sFind"></p>
+        <p class="a-line" id="sA"></p>
+        <div class="chips" id="typeChips" aria-label="항목별 건수"></div>
+        <p class="sub" id="sExtra"></p>
+      </div>
+
+      <div class="card">
+        <div class="sec-title">
+          <h2>발견 위치 <small id="topNote"></small></h2>
+          <button class="abtn sm" id="btnAllDetail">전체 상세 보기</button>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th scope="col">항목</th><th scope="col">위치</th><th scope="col">가린 값</th><th scope="col"><span class="sr">동작</span></th></tr></thead>
+            <tbody id="topBody"></tbody>
+          </table>
+        </div>
+        <p class="note">값은 일부 가려서 보여 줍니다. 원문은 아래 파일별 결과에서 줄을 눌러 [파일 열기]로 원본을 직접 확인하세요.</p>
+      </div>
+
+      <div class="card next">
+        <h2>다음에 할 일</h2>
+        <ul id="nextBody"></ul>
+      </div>
+
+      <div class="card">
+        <div class="sec-title">
+          <h2>파일별 결과</h2>
+          <span class="legend"><span class="g-sure">● 확실</span> <span class="g-likely">◐ 가능성 높음</span> <span class="g-suspect">○ 의심</span></span>
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead id="fileHead"></thead>
+            <tbody id="fileBody"></tbody>
+          </table>
+        </div>
+        <div class="pager"><span id="fileInfo"></span><button class="abtn sm" id="fileMore">더 보기</button></div>
+      </div>
+    </section>
+
+    <!-- 4. 상세 보기 -->
+    <section id="vDetail" class="view" hidden>
+      <div class="card">
+        <div class="head-row">
+          <div class="grow">
+            <button class="link" id="btnBack">← 결과 요약으로</button>
+            <h1 id="dTitle"></h1>
+            <p class="sub" id="dSub"></p>
+          </div>
+          <div class="actions" id="dActions">
+            <button class="abtn" id="dOpenFile">파일 열기</button>
+            <button class="abtn" id="dOpenFolder">폴더에서 보기</button>
+          </div>
+        </div>
+        <div class="filters">
+          <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option></select>
+          <label class="sr" for="fGrade">등급</label>
+          <select id="fGrade"><option value="">모든 등급</option><option value="sure">● 확실</option><option value="likely">◐ 가능성 높음</option><option value="suspect">○ 의심</option></select>
+          <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색">
+          <span class="count" id="dCount" aria-live="polite"></span>
+        </div>
+      </div>
+      <div class="cards" id="cardGrid"></div>
+      <div class="more-row"><button class="abtn" id="btnMore">더 보기</button></div>
+    </section>
+
+    <!-- 도움말 -->
+    <section id="vHelp" class="view help" hidden>
+      <div class="card">
+        <h1>도움말</h1>
+        <h2>사용 방법</h2>
+        <ol>
+          <li>검사할 파일이나 폴더를 왼쪽 점선 상자에 끌어다 놓거나 [파일 고르기]·[폴더 고르기]를 누릅니다.</li>
+          <li>검사가 끝나면 검출된 개인정보의 종류·건수·위치가 나옵니다. 파일별 결과의 줄을 누르면 상세 카드를 볼 수 있습니다.</li>
+          <li>[파일 열기]로 원본을 확인하고, 필요 없는 파일은 지우거나 보관해야 하면 암호화·접근 권한 제한을 합니다.</li>
+          <li>[엑셀로 저장]으로 결과를 보관합니다. 결과 파일에는 원문 값 없이 가린 값과 위치만 들어갑니다.</li>
+        </ol>
+        <h2>등급 (확신도)</h2>
+        <table class="plain">
+          <tr><th>등급</th><th>뜻</th><th>예</th></tr>
+          <tr><td class="g-sure">● 확실</td><td>형식과 검증식(검증번호·유효 날짜 등)이 모두 맞거나 형식이 매우 특이함</td><td>검증번호가 맞는 주민등록번호, 하이픈 있는 010 번호</td></tr>
+          <tr><td class="g-likely">◐ 가능성 높음</td><td>형식은 맞고 문맥 키워드나 열 제목이 뒷받침함</td><td>'계좌' 문맥이 있는 숫자열, 2020년 10월 이후 체계라 검증번호가 맞지 않는 주민등록번호</td></tr>
+          <tr><td class="g-suspect">○ 의심</td><td>형식만 맞고 근거가 약함 — 사람이 확인해야 함</td><td>문맥 없는 차량번호 형식, 문맥 없는 IP 주소</td></tr>
+        </table>
+        <h2>분류 (위험도)와 법적 근거</h2>
+        <div id="helpCats"></div>
+        <h2>검사 항목</h2>
+        <div id="helpTypes"></div>
+        <h2>알려진 한계</h2>
+        <ul>
+          <li>형식 기반 탐지이므로 형식이 없는 개인정보(자유롭게 적은 병력, 별명 등)는 놓칠 수 있습니다.</li>
+          <li>살아 있는 개인인지, 법령상 보관 근거가 있는지는 판단하지 않습니다.</li>
+          <li>글자 인식(OCR) 정확도는 이미지 품질에 따라 달라집니다.</li>
+          <li>의심 등급은 오탐이 포함될 수 있으므로 사람이 확인해야 합니다.</li>
+          <li>압축 파일(zip)은 풀어서 검사하세요. 암호가 걸린 문서는 '검사 못함'으로 표시됩니다.</li>
+        </ul>
+        <h2>안내</h2>
+        <p id="helpDisclaimer"></p>
+        <p class="note" id="helpLaw"></p>
+        <h2>오픈소스 고지</h2>
+        <pre class="licenses" id="helpLicenses"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 개인정보 처리 방식 -->
+<div class="modal-bg" id="privacyModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="privTitle">
+    <h2 id="privTitle">개인정보 처리 방식</h2>
+    <ul>
+      <li>PI-SCAN 은 인터넷에 연결하지 않습니다. 업데이트 확인도 하지 않으며 화면에 필요한 글꼴·스크립트도 모두 프로그램 안에 들어 있습니다.</li>
+      <li>검사 대상 파일은 읽기 전용으로 열고 절대 고치지 않습니다.</li>
+      <li>찾아낸 원문 값은 메모리에서 판정에만 쓰고, 화면·결과 파일·로그·설정에는 <b>가린 값</b>(예: 010-****-1234)과 위치만 남깁니다. 화면에 원문 보기 기능은 없습니다.</li>
+      <li>로그(%APPDATA%\PI-SCAN\logs)에는 파일 경로, 처리 시간, 오류 유형만 남습니다.</li>
+      <li>이미지·PDF 글자 인식은 메모리 안에서 처리하며 임시 파일을 남기지 않습니다.</li>
+      <li>검사 결과는 프로그램을 닫으면 사라지고, 사용자가 저장한 결과 파일만 남습니다.</li>
+    </ul>
+    <div class="row-btns"><button class="btn sm primary" id="privClose">닫기</button></div>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

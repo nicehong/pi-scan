@@ -1,0 +1,746 @@
+"""항목 정의·정규식·검증식·등급·마스킹 (설계서 3장).
+
+등급: sure(확실) / likely(가능성 높음) / suspect(의심)
+원문 값은 Finding 에 넣지 않는다. 마스킹 값과 위치만 남긴다.
+"""
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Callable, Optional
+
+from .legal_basis import CATEGORIES
+from .settings import GRADE_ORDER, resource_dir
+
+# ------------------------------------------------------------------ 사전
+_DICT_DIR = os.path.join(resource_dir(), "pii", "dictionaries")
+
+
+def _load_words(name: str) -> list[str]:
+    out = []
+    with open(os.path.join(_DICT_DIR, name), encoding="utf-8") as fh:
+        for line in fh:
+            if line.lstrip().startswith("#"):
+                continue
+            out.extend(w for w in line.split() if w)
+    return out
+
+
+SURNAMES = set(_load_words("surnames_ko.txt"))
+BANKS = [w for w in _load_words("banks_ko.txt")]
+
+# ------------------------------------------------------------------ 정규화 (3.1): 길이를 바꾸지 않는 1:1 치환 → 오프셋 유지
+_FW = {ord("０") + i: ord("0") + i for i in range(10)}
+_FW.update({ord("Ａ") + i: ord("A") + i for i in range(26)})
+_FW.update({ord("ａ") + i: ord("a") + i for i in range(26)})
+_FW.update({ord(c): ord("-") for c in "－‐‑‒–—―"})
+_FW.update({ord("＠"): ord("@"), ord("．"): ord("."), ord("："): ord(":"), ord("（"): ord("("), ord("）"): ord(")"),
+            ord("　"): ord(" "), ord("\xa0"): ord(" ")})
+
+
+def normalize(text: str) -> str:
+    return text.translate(_FW)
+
+
+NB = r"(?<![0-9A-Za-z])"
+NA = r"(?![0-9A-Za-z])"
+SEP = r"[-\s.]?"
+
+
+def digits(s: str) -> str:
+    return re.sub(r"\D", "", s)
+
+
+# ------------------------------------------------------------------ 자료형
+@dataclass
+class Finding:
+    type_id: str
+    type_name: str
+    category: str
+    grade: Optional[str]           # masked 는 None
+    masked: str
+    evidence: list = field(default_factory=list)
+    start: int = 0
+    end: int = 0
+    location: str = ""
+    column: str = ""
+    record_id: int = 0
+    sensitive_tags: list = field(default_factory=list)
+    combo: bool = False
+    risk: str = ""
+    priority: int = 99
+
+    def to_dict(self) -> dict:
+        return {
+            "type_id": self.type_id, "type_name": self.type_name, "category": self.category,
+            "grade": self.grade, "masked": self.masked, "evidence": list(self.evidence),
+            "location": self.location, "column": self.column, "record_id": self.record_id,
+            "sensitive_tags": list(self.sensitive_tags), "combo": self.combo, "risk": self.risk,
+        }
+
+
+class Ctx:
+    """검사 중인 레코드의 문맥 정보 (3.1: 값 앞 30자, 뒤 10자, 표의 열 제목)."""
+
+    def __init__(self, text: str, header_at: Callable[[int], str], custom: dict):
+        self.text = text
+        self.header_at = header_at
+        self.custom = custom or {}
+
+    def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
+                before: int = 30, after: int = 10) -> Optional[str]:
+        kws = list(keywords) + list(self.custom.get(type_id, []))
+        header = (self.header_at(m_start) or "").lower()
+        for k in kws:
+            if header and k.lower() in header:
+                return f"열 제목 '{self.header_at(m_start)}'"
+        win = (self.text[max(0, m_start - before): m_start] + " \x00 " + self.text[m_end: m_end + after]).lower()
+        for k in kws:
+            if k.lower() in win:
+                return f"문맥 키워드 '{k}'"
+        return None
+
+    def header(self, pos: int) -> str:
+        return self.header_at(pos) or ""
+
+
+@dataclass
+class TypeDef:
+    id: str
+    name: str
+    category: str
+    rank: int
+    keywords: tuple
+    pattern: re.Pattern
+    check: Callable           # (m, ctx) -> (grade, [evidence], masked) | None
+    needs_digit: bool = True
+    group: int = 0
+
+
+# 번호처럼 보여도 개인 식별번호가 아닌 문맥 (3.3 오탐 방지 목록)
+NEG_CTX = ("주문번호", "송장", "운송장", "문서번호", "접수번호", "일련번호", "우편번호", "모델명", "제품번호",
+           "품번", "바코드", "시리얼", "serial", "order", "invoice", "tracking", "금액", "합계")
+
+
+def _neg(ctx: Ctx, m, before: int = 20) -> bool:
+    win = ctx.text[max(0, m.start() - before): m.start()].lower()
+    hdr = ctx.header(m.start()).lower()
+    return any(k.lower() in win or (hdr and k.lower() in hdr) for k in NEG_CTX)
+
+
+# ------------------------------------------------------------------ 마스킹
+def mask_keep(v: str, head: int, tail: int) -> str:
+    n = sum(c.isalnum() for c in v)
+    out, i = [], 0
+    for c in v:
+        if c.isalnum():
+            out.append(c if i < head or i >= n - tail else "*")
+            i += 1
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def mask_rrn(v):
+    d = digits(v)
+    return f"{d[:6]}-{d[6]}******"
+
+
+def mask_phone(v):
+    d = digits(v)
+    if d.startswith("82"):
+        d = "0" + d[2:]
+    head = "02" if d.startswith("02") else d[:3]
+    rest = d[len(head):]
+    return f"{head}-{'*' * (len(rest) - 4)}-{rest[-4:]}"
+
+
+def mask_card(v):
+    d = digits(v)
+    return f"{d[:4]}-****-****-{d[-4:]}"
+
+
+def mask_email(v):
+    local, _, dom = v.partition("@")
+    keep = local[:2] if len(local) > 2 else local[:1]
+    return f"{keep}***@{dom}"
+
+
+def mask_name(v):
+    return v[0] + "*" if len(v) == 2 else v[0] + "*" * (len(v) - 2) + v[-1]
+
+
+# ------------------------------------------------------------------ 검증 함수
+def _birth_from_rrn(d: str) -> Optional[date]:
+    century = {"1": 1900, "2": 1900, "5": 1900, "6": 1900, "3": 2000, "4": 2000, "7": 2000, "8": 2000,
+               "9": 1800, "0": 1800}[d[6]]
+    try:
+        b = date(century + int(d[:2]), int(d[2:4]), int(d[4:6]))
+    except ValueError:
+        return None
+    return None if b > date.today() else b
+
+
+_W = [2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5]
+
+
+def rrn_checksum(d: str) -> bool:
+    s = sum(int(a) * b for a, b in zip(d[:12], _W))
+    return (11 - s % 11) % 10 == int(d[12])
+
+
+def frn_checksum(d: str) -> bool:
+    """외국인등록번호 구 체계 검증식 (docs/DECISIONS.md D-03 참고)."""
+    s = sum(int(a) * b for a, b in zip(d[:12], _W))
+    return (13 - s % 11) % 10 == int(d[12])
+
+
+def _id13(foreign: bool):
+    genders = "5678" if foreign else "123490"
+    tid = "frn" if foreign else "rrn"
+    kws = ("외국인", "등록번호", "체류") if foreign else ("주민", "주민번호", "주민등록", "등록번호", "생년")
+
+    def check(m, ctx):
+        raw = m.group(0)
+        d = digits(raw)
+        if len(d) != 13 or d[6] not in genders or len(set(d)) < 3:
+            return None
+        if _birth_from_rrn(d) is None:
+            return None
+        if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
+            return None
+        ev = ["생년월일 유효"]
+        kw = ctx.keyword(tid, kws, m.start(), m.end())
+        ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        hyphen = "-" in raw
+        if ok:
+            grade = "sure"
+            ev.append("검증번호 일치")
+        else:
+            ev.append("검증번호 불일치" + ("" if foreign else "(2020.10 이후 새 체계일 수 있음)"))
+            grade = "likely" if (hyphen or kw) else "suspect"
+        if kw:
+            ev.append(kw)
+        return grade, ev, mask_rrn(raw)
+    return check
+
+
+def _luhn(d: str) -> bool:
+    s, alt = 0, False
+    for c in reversed(d):
+        n = int(c) * (2 if alt else 1)
+        s += n - 9 if n > 9 else n
+        alt = not alt
+    return s % 10 == 0
+
+
+def check_card(m, ctx):
+    raw = m.group(0)
+    d = digits(raw)
+    if not 13 <= len(d) <= 19 or not _luhn(d) or len(set(d)) < 4 or _neg(ctx, m):
+        return None
+    has_sep = not raw.isdigit()
+    if not has_sep and (d[0] not in "3456" and not d.startswith("9")):
+        return None
+    ev = ["카드번호 형식", "Luhn 검증 통과"]
+    kw = ctx.keyword("card", ("카드", "결제", "card"), m.start(), m.end())
+    if kw:
+        ev.append(kw)
+    grade = "sure" if (has_sep or kw) else "likely"
+    if has_sep:
+        ev.append("구분자 있음")
+    return grade, ev, mask_card(raw)
+
+
+REGIONS = ["서울", "부산", "경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주", "대구", "인천",
+           "광주", "대전", "울산", "세종"]
+REGION_RE = "|".join(REGIONS)
+
+
+def check_driver(m, ctx):
+    raw = m.group(0)
+    region = m.group("rname")
+    kw = ctx.keyword("driver", ("면허", "운전", "면허번호"), m.start(), m.end())
+    if region:
+        ev = [f"운전면허 지역명 '{region}'"]
+        grade = "sure"
+    else:
+        code = int(m.group("rcode"))
+        if not 11 <= code <= 28:
+            return None
+        ev = [f"운전면허 지역코드 {code}"]
+        if "-" in raw:
+            grade = "likely"
+        elif kw:
+            grade = "suspect"
+        else:
+            return None
+    if kw:
+        ev.append(kw)
+    d = digits(raw)
+    masked = (f"{region} " if region else "") + (f"{d[:2]}-{d[2:4]}-******-**" if not region else f"{d[:2]}-******-**")
+    return grade, ev, masked
+
+
+def check_passport(m, ctx):
+    raw = m.group(0)
+    if _neg(ctx, m):
+        return None
+    kw = ctx.keyword("passport", ("여권", "passport"), m.start(), m.end())
+    ev = [f"여권번호 형식 (종류 기호 {raw[0]})"]
+    if kw:
+        ev.append(kw)
+    return ("likely" if kw else "suspect"), ev, raw[:3] + "*" * (len(raw) - 3)
+
+
+def check_mobile(m, ctx):
+    raw = m.group(0)
+    d = digits(raw)
+    intl = raw.startswith("+")
+    if intl:
+        d = "0" + (d[2:] if not d[2:].startswith("0") else d[3:])
+    if len(d) not in (10, 11) or (d.startswith("010") and len(d) != 11):
+        return None
+    ev = [f"이동통신 식별번호 {d[:3]}"]
+    has_sep = bool(re.search(r"[-\s.]", raw))
+    if d.startswith("010") and (has_sep or intl):
+        grade = "sure"
+    else:
+        grade = "likely"
+        if not has_sep:
+            ev.append("구분자 없음")
+    kw = ctx.keyword("mobile", ("휴대", "핸드폰", "연락처", "전화", "HP", "mobile", "phone"), m.start(), m.end())
+    if kw:
+        ev.append(kw)
+    return grade, ev, mask_phone(d)
+
+
+AREA = {"02": "서울", "031": "경기", "032": "인천", "033": "강원", "041": "충남", "042": "대전", "043": "충북",
+        "044": "세종", "051": "부산", "052": "울산", "053": "대구", "054": "경북", "055": "경남", "061": "전남",
+        "062": "광주", "063": "전북", "064": "제주", "070": "인터넷전화"}
+
+
+def check_tel(m, ctx):
+    d = digits(m.group(0))
+    code = "02" if d.startswith("02") else d[:3]
+    if code not in AREA or len(d) not in (9, 10, 11):
+        return None
+    ev = [f"지역번호 {code}({AREA[code]})"]
+    personal = ctx.keyword("tel", ("자택", "집", "연락처"), m.start(), m.end())
+    general = None if personal else ctx.keyword("tel", ("전화", "TEL", "팩스", "FAX"), m.start(), m.end())
+    if personal:
+        ev.append(personal)
+    elif general:
+        ev.append(general)
+    return ("likely" if personal else "suspect"), ev, mask_phone(d)
+
+
+ACCOUNT_KW = ("계좌", "은행", "입금", "예금주", "송금", "환불", "account", "bank")
+
+
+def check_account(m, ctx):
+    raw = m.group(0)
+    d = digits(raw)
+    if not 10 <= len(d) <= 14 or len(set(d)) < 3 or _neg(ctx, m):
+        return None
+    if re.match(r"(19|20)\d{2}-\d{1,2}-\d{1,2}", raw):
+        return None
+    kw = ctx.keyword("account", ACCOUNT_KW + tuple(BANKS), m.start(), m.end())
+    if not kw:
+        return None  # 문맥 필수
+    ev = ["숫자 그룹 계좌번호 형식", kw]
+    rec = ctx.text
+    bank = next((b for b in BANKS if b in rec), None)
+    if bank and "예금주" in rec:
+        ev.append(f"은행명 '{bank}'과 '예금주'가 함께 있음")
+        grade = "sure"
+    else:
+        grade = "likely"
+    keep = mask_keep(raw, 3, 3)
+    return grade, ev, keep
+
+
+ROLE_ACCOUNTS = {"info", "admin", "help", "webmaster", "noreply", "no-reply", "support", "master", "contact",
+                 "sales", "root", "postmaster", "office", "service", "cs", "hr", "privacy"}
+
+
+def check_email(m, ctx):
+    v = m.group(0)
+    local, _, dom = v.lower().partition("@")
+    if re.search(r"\.(png|jpe?g|gif|svg|js|css|webp)$", dom):
+        return None
+    ev = [f"이메일 형식 (@{dom})"]
+    if local in ROLE_ACCOUNTS:
+        ev.append(f"대표 계정 '{local}'")
+        return "likely", ev, mask_email(v)
+    return "sure", ev, mask_email(v)
+
+
+BIRTH_KW = ("생년월일", "생일", "출생", "생년", "DOB", "birth")
+
+
+def check_birth(m, ctx):
+    raw = m.group(0)
+    nums = re.findall(r"\d+", raw)
+    if len(nums) == 1:              # YYMMDD
+        s = nums[0]
+        y, mo, dd = int(s[:2]), int(s[2:4]), int(s[4:6])
+        y += 1900 if y > date.today().year % 100 else 2000
+    else:
+        y, mo, dd = (int(x) for x in nums[:3])
+    try:
+        b = date(y, mo, dd)
+    except ValueError:
+        return None
+    if b > date.today() or y < 1900:
+        return None
+    kw = ctx.keyword("birth", BIRTH_KW, m.start(), m.end())
+    if not kw:
+        return None  # 날짜는 너무 흔해 문맥 없으면 제외
+    masked = re.sub(r"\d", "*", raw[4:]) if len(nums) > 1 else raw[:2] + "****"
+    if len(nums) > 1:
+        masked = raw[:4] + masked
+    return "likely", ["생년월일 유효", kw], masked
+
+
+VEHICLE_CHARS = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배허하호"
+
+
+def check_vehicle(m, ctx):
+    raw = m.group(0)
+    kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
+    ev = ["번호판 형식"]
+    if kw:
+        ev.append(kw)
+    before = ctx.text[max(0, m.start() - 3): m.start()].rstrip()
+    region = next((r for r in REGIONS if before.endswith(r)), "")
+    if not region and m.start() > 0 and "가" <= ctx.text[m.start() - 1] <= "힣":
+        return None   # '제12가3456' 처럼 한글 낱말에 붙은 숫자는 번호판으로 보지 않음
+    compact = region + raw.replace(" ", "")
+    return ("likely" if kw else "suspect"), ev, compact[:-4] + "**" + compact[-2:]
+
+
+SIDO = ("서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시|세종특별자치시|경기도|"
+        "강원특별자치도|강원도|충청북도|충청남도|전북특별자치도|전라북도|전라남도|경상북도|경상남도|제주특별자치도|"
+        "서울시|부산시|대구시|인천시|광주시|대전시|울산시|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|"
+        "전북|전남|경북|경남|제주")
+
+
+def check_address(m, ctx):
+    tail = ctx.text[m.end(): m.end() + 20]
+    ev = ["도로명주소 형식" if m.group("road") else "지번주소 형식"]
+    if re.match(r"\s*,?\s*(?:\d+\s*동\s*)?\d+\s*호", tail) or re.match(r"\s*,?\s*\d+\s*동\s*\d+\s*호", tail):
+        ev.append("동·호수 포함")
+        grade = "sure"
+    else:
+        kw = ctx.keyword("address", ("주소", "거주지", "배송지", "주거지", "소재지"), m.start(), m.end())
+        if kw:
+            ev.append(kw)
+        grade = "likely" if kw else "suspect"
+    head = m.group("head").strip()
+    return grade, ev, f"{head} ***"
+
+
+NAME_MARKERS = ("성명", "이름", "고객명", "성함", "신청인", "보호자", "예금주", "수령인", "담당자")
+NAME_STOP = {"없음", "미상", "입력", "확인", "기재", "작성", "본인", "고객", "담당", "성명", "이름", "주소", "연락처",
+             "생년월일", "번호", "직급", "부서", "서명", "날짜", "일자", "안내", "변경", "등록", "정보", "미정",
+             "요청", "참고", "기타", "날인", "일동", "지정", "배정", "선임", "란", "칸", "표시", "필수", "선택",
+             "공란", "별도", "동일", "동의", "전화", "주소지", "가족", "신청", "접수", "명의", "전원", "명단", "목록",
+             "현황", "변경", "수정", "삭제", "추가", "기준", "정정", "공개", "비공개", "제외", "포함", "부분"}
+
+
+def is_korean_name(v: str) -> bool:
+    if not re.fullmatch(r"[가-힣]{2,4}", v) or v in NAME_STOP:
+        return False
+    if len(v) >= 3 and v[:2] in SURNAMES:
+        return True
+    return v[0] in SURNAMES
+
+
+def check_name(m, ctx):
+    v = m.group("val")
+    if not is_korean_name(v):
+        return None
+    return "likely", [f"표지어 '{m.group('kw')}' 뒤", "성씨 목록 일치"], mask_name(v)
+
+
+def check_password(m, ctx):
+    v = m.group("val")
+    if re.fullmatch(r"[*●•xX#]+", v):
+        return None
+    return "likely", [f"표지어 '{m.group('kw')}' 뒤 값"], "****"
+
+
+OTHER_ID_KW = ("건강보험증", "보험증번호", "학번", "사번", "회원번호", "고객번호", "환자번호")
+
+
+def check_other_id(m, ctx):
+    v = m.group("val")
+    if sum(c.isdigit() for c in v) < 4:
+        return None
+    return "likely", [f"문맥 키워드 '{m.group('kw')}'"], mask_keep(v, 2, 2)
+
+
+def check_ip(m, ctx):
+    v = m.group(0)
+    if ":" in v:
+        if v.count(":") < 2:
+            return None
+        try:
+            ipaddress.IPv6Address(v)
+        except ValueError:
+            return None
+        if v in ("::", "::1"):
+            return None
+        groups = v.split(":")
+        masked = ":".join(groups[:2]) + ":*:*"
+        ev = ["IPv6 주소 형식"]
+    else:
+        parts = v.split(".")
+        if any(int(p) > 255 or (len(p) > 1 and p[0] == "0") for p in parts):
+            return None
+        if parts[0] in ("0", "127") or v == "255.255.255.255":
+            return None
+        before = ctx.text[max(0, m.start() - 9): m.start()].lower()
+        if re.search(r"(v|ver|version|버전|release|build)\s*\.?\s*$", before):
+            return None
+        masked = f"{parts[0]}.{parts[1]}.*.*"
+        ev = ["IPv4 주소 형식"]
+    kw = ctx.keyword("ip", ("IP", "접속", "아이피"), m.start(), m.end())
+    if kw:
+        ev.append(kw)
+    return ("likely" if kw else "suspect"), ev, masked
+
+
+def check_mac(m, ctx):
+    v = m.group(0)
+    sep = v[2]
+    p = v.upper().split(sep)
+    if len(set(p)) == 1:
+        return None
+    return "likely", ["MAC 주소 형식"], sep.join(p[:3] + ["**"] * 3)
+
+
+def check_geo(m, ctx):
+    lat, lon = m.group("lat"), m.group("lon")
+    ev = ["한반도 범위 위도·경도 좌표쌍"]
+    kw = ctx.keyword("geo", ("위도", "경도", "좌표", "GPS", "lat", "lon"), m.start(), m.end())
+    if kw:
+        ev.append(kw)
+    mk = lambda v: v[: v.index(".") + 2] + "***"
+    return "suspect", ev, f"{mk(lat)}, {mk(lon)}"
+
+
+def check_bizno(m, ctx):
+    d = digits(m.group(0))
+    w = [1, 3, 7, 1, 3, 7, 1, 3, 5]
+    s = sum(int(a) * b for a, b in zip(d[:9], w)) + (int(d[8]) * 5) // 10
+    if (10 - s % 10) % 10 != int(d[9]):
+        return None
+    return "suspect", ["사업자등록번호 검증번호 일치"], f"{d[:3]}-{d[3:5]}-*****"
+
+
+# ------------------------------------------------------------------ 항목 표 (3.2) — rank 가 작을수록 우선
+def _kwpat(words):
+    return "|".join(sorted(map(re.escape, words), key=len, reverse=True))
+
+
+TYPES: list[TypeDef] = [
+    TypeDef("rrn", "주민등록번호", "A", 1, ("주민", "등록번호"),
+            re.compile(NB + r"\d{6}\s?-?\s?[0-49]\d{6}" + NA), _id13(False)),
+    TypeDef("frn", "외국인등록번호", "A", 2, ("외국인",),
+            re.compile(NB + r"\d{6}\s?-?\s?[5-8]\d{6}" + NA), _id13(True)),
+    TypeDef("card", "신용카드번호", "B", 3, ("카드",),
+            re.compile(NB + r"\d{4}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15})" + NA),
+            check_card),
+    TypeDef("driver", "운전면허번호", "A", 4, ("면허",),
+            re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s]?)\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA),
+            check_driver),
+    TypeDef("passport", "여권번호", "A", 5, ("여권",),
+            re.compile(NB + r"[MSRGDO](?:\d{8}|\d{3}[A-Z]\d{4})" + NA), check_passport),
+    TypeDef("mobile", "휴대전화번호", "C", 6, ("휴대",),
+            re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789])[-\s.]?\d{3,4}[-\s.]?\d{4}" + NA),
+            check_mobile),
+    TypeDef("tel", "일반전화번호", "C", 7, ("전화",),
+            re.compile(NB + r"\(?0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:[-.\s]|\)\s?)\d{3,4}[-.\s]\d{4}" + NA),
+            check_tel),
+    TypeDef("account", "계좌번호", "B", 8, ACCOUNT_KW,
+            re.compile(NB + r"\d{2,6}(?:-\d{2,7}){1,3}" + NA), check_account),
+    TypeDef("email", "이메일", "C", 9, ("메일",),
+            re.compile(r"(?<![\w.%+\-*])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![\w])"), check_email,
+            needs_digit=False),
+    TypeDef("birth", "생년월일", "C", 10, BIRTH_KW,
+            re.compile(NB + r"(?:(?:19|20)\d{2}\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}\.?|(?:19|20)\d{2}년\s?\d{1,2}월\s?\d{1,2}일|\d{6})" + NA),
+            check_birth),
+    TypeDef("vehicle", "차량번호", "C", 11, ("차량",),
+            re.compile(r"(?<![0-9A-Za-z])\d{2,3}\s?[" + VEHICLE_CHARS + r"]\s?\d{4}(?![0-9])"),
+            check_vehicle),
+    TypeDef("address", "주소", "C", 12, ("주소",),
+            re.compile(r"(?P<head>(?:" + SIDO + r")\s+[가-힣]{1,6}(?:시|군|구)\s+(?:[가-힣]{1,6}(?:구|읍|면)\s+)?)"
+                       r"(?:(?P<road>[가-힣0-9]{1,12}(?:로|길))\s*\d+(?:-\d+)?|(?P<jibun>[가-힣0-9]{1,8}(?:동|리|가))\s+(?:산\s?)?\d+(?:-\d+)?(?:번지)?)"),
+            check_address, needs_digit=True),
+    TypeDef("name", "성명", "C", 13, NAME_MARKERS,
+            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS) + r")[ \t]*[:：]?[ \t]*(?P<val>[가-힣]{2,4})(?![가-힣])"),
+            check_name, needs_digit=False, group="val"),
+    TypeDef("password", "비밀번호", "B", 14, ("비밀번호",),
+            re.compile(r"(?P<kw>비밀번호|패스워드|(?i:password|passwd|pwd)|PW)\s*[:=]\s*(?P<val>\S{4,})"),
+            check_password, needs_digit=False, group="val"),
+    TypeDef("other_id", "기타 식별번호", "C", 15, OTHER_ID_KW,
+            re.compile(r"(?P<kw>" + _kwpat(OTHER_ID_KW) + r")(?:번호)?\s*[:：]?\s*(?P<val>(?<![A-Za-z0-9-])[A-Za-z0-9-]{6,14})(?![A-Za-z0-9-])"),
+            check_other_id, group="val"),
+    TypeDef("ip", "IP 주소", "D", 16, ("IP",),
+            re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w]|\.\d)"),
+            check_ip),
+    TypeDef("mac", "MAC 주소", "D", 17, ("MAC",),
+            re.compile(r"(?<![0-9A-Fa-f:-])[0-9A-Fa-f]{2}([:-])(?:[0-9A-Fa-f]{2}\1){4}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:-])"),
+            check_mac),
+    TypeDef("geo", "위도·경도", "E", 18, ("위도",),
+            re.compile(r"(?<![\d.])(?P<lat>3[3-9]\.\d{4,})(?![\d.])\D{1,12}?(?<![\d.])(?P<lon>1(?:2[4-9]|3[0-2])\.\d{4,})(?![\d.])"),
+            check_geo),
+    TypeDef("bizno", "사업자등록번호", "X", 19, ("사업자",),
+            re.compile(NB + r"\d{3}-\d{2}-\d{5}" + NA), check_bizno),
+]
+TYPE_MAP = {t.id: t for t in TYPES}
+IPV6 = re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f:]*::?[0-9A-Fa-f])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
+_GEO = re.compile(r"3[3-9]\.\d{4}")
+TYPE_NAMES = {t.id: t.name for t in TYPES}
+TYPE_NAMES["masked"] = "부분 마스킹된 값"
+
+# 이미 가려진 값 (2.6)
+MASKED_PATTERNS = [
+    re.compile(NB + r"\d{6}\s?-\s?[0-9*]\*{5,6}" + r"(?![0-9A-Za-z*])"),
+    re.compile(r"(?<![0-9A-Za-z*])\*{6}\s?-\s?\*{7}(?![0-9A-Za-z*])"),
+    re.compile(NB + r"0\d{1,2}-(?=[\d*]*\*)[\d*]{3,4}-[\d*]{4}(?![0-9A-Za-z*])"),
+    re.compile(NB + r"\d{4}-(?=[\d*-]*\*)[\d*]{4}-[\d*]{4}-[\d*]{4}(?![0-9A-Za-z*])"),
+    re.compile(r"(?<![\w.%+-])[A-Za-z0-9._%+-]*\*{2,}[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+]
+
+
+def catalog() -> list[dict]:
+    from .settings import DEFAULT_OFF
+    return [{"id": t.id, "name": t.name, "category": t.category, "category_name": CATEGORIES[t.category]["name"],
+             "default_on": t.id not in DEFAULT_OFF, "rank": t.rank} for t in TYPES]
+
+
+# ------------------------------------------------------------------ 표 열 제목 기반 검출 (성명·비밀번호·기타 식별번호)
+NAME_HEADER = re.compile(r"성명|이름|고객명|성함|신청인|보호자|예금주|수령인|담당자|환자명|대표자")
+PASSWORD_HEADER = re.compile(r"비밀번호|패스워드|password|passwd|pwd", re.I)
+OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
+
+
+def header_cells(text: str, cells) -> list:
+    """cells: [(start, end, header)] → 열 제목으로 판단하는 추가 후보"""
+    out = []
+    for s, e, hdr in cells:
+        if not hdr:
+            continue
+        val = text[s:e].strip()
+        if not val:
+            continue
+        vs = s + text[s:e].index(val)
+        if NAME_HEADER.search(hdr) and is_korean_name(val):
+            out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
+                        mask_name(val)))
+        elif PASSWORD_HEADER.search(hdr) and len(val) >= 4 and not re.fullmatch(r"[*●•]+", val):
+            out.append(("password", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], "****"))
+        elif OTHER_ID_HEADER.search(hdr) and re.fullmatch(r"[A-Za-z0-9-]{6,14}", val) and sum(c.isdigit() for c in val) >= 4:
+            out.append(("other_id", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], mask_keep(val, 2, 2)))
+    return out
+
+
+# ------------------------------------------------------------------ 탐지기
+_D4 = re.compile(r"\d{4}")
+_DIGIT = re.compile(r"\d")
+_HANGUL = re.compile(r"[가-힣]")
+_D5 = re.compile(r"\d{5}")
+
+
+class Detector:
+    def __init__(self, enabled=None, custom_keywords=None):
+        from .settings import ALL_TYPES, DEFAULT_OFF
+        keys = set(enabled) if enabled is not None else {t for t in ALL_TYPES if t not in DEFAULT_OFF}
+        self.types = [t for t in TYPES if t.id in keys]
+        self.enabled = keys
+        self.custom = custom_keywords or {}
+        self._kwre: dict = {}
+
+    def _kw(self, tid, base, low, hdr) -> bool:
+        rx = self._kwre.get(tid)
+        if rx is None:
+            words = list(base) + list(self.custom.get(tid, []))
+            rx = self._kwre[tid] = re.compile("|".join(re.escape(w.lower()) for w in sorted(words, key=len, reverse=True)))
+        return rx.search(low) is not None or (bool(hdr) and rx.search(hdr) is not None)
+
+    def _gates(self, text: str, cells, has_digit: bool) -> dict:
+        """사전 필터 (설계서 5.5): 항목별 필수 조건이 없으면 그 항목의 정규식을 돌리지 않는다."""
+        low = text.lower()
+        hdr = " ".join(h for _, _, h in cells).lower() if cells else ""
+        d4 = has_digit and _D4.search(text) is not None
+        d5 = d4 and _D5.search(text) is not None
+        return {
+            "rrn": d5, "frn": d5, "driver": d5, "bizno": d5, "card": d4, "mobile": d4, "tel": d4, "vehicle": d4,
+            "passport": d4 and any(c in text for c in "MSRGDO"),
+            "account": d4 and self._kw("account", ACCOUNT_KW + tuple(BANKS), low, hdr),
+            "birth": d4 and self._kw("birth", BIRTH_KW, low, hdr),
+            "email": "@" in text,
+            "address": any(r in text for r in REGIONS),
+            "name": any(k in text for k in NAME_MARKERS),
+            "password": any(k in low for k in ("비밀번호", "패스워드", "password", "passwd", "pwd")) or "PW" in text,
+            "other_id": any(k in text for k in OTHER_ID_KW),
+            "ip": (has_digit and text.count(".") >= 3) or text.count(":") >= 2,
+            "mac": text.count(":") >= 5 or text.count("-") >= 5,
+            "geo": d4 and _GEO.search(text) is not None,
+        }
+
+    def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None) -> list[Finding]:
+        """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, header)]"""
+        if not text or not text.strip():
+            return []
+        text = normalize(text)
+        header_at = header_at or (lambda pos: "")
+        has_digit = _DIGIT.search(text) is not None
+        has_star = "*" in text
+        ctx = Ctx(text, header_at, self.custom)
+        cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
+        if has_star:
+            for p in MASKED_PATTERNS:
+                for m in p.finditer(text):
+                    cands.append((9, 0, -(m.end() - m.start()), "masked", m.start(), m.end(), None,
+                                  ["일부가 이미 가려진 값"], m.group(0)))
+        if has_digit or "@" in text or _HANGUL.search(text):
+            gate = self._gates(text, cells, has_digit)
+            for t in self.types:
+                if (t.needs_digit and not has_digit) or not gate.get(t.id, True):
+                    continue
+                it = t.pattern.finditer(text)
+                if t.id == "ip" and text.count(":") >= 2:
+                    it = list(it) + list(IPV6.finditer(text))
+                for m in it:
+                    r = t.check(m, ctx)
+                    if not r:
+                        continue
+                    grade, ev, masked = r
+                    s, e = m.span(t.group)
+                    cands.append((GRADE_ORDER[grade], -t.rank, -(e - s), t.id, s, e, grade, ev, masked))
+        if cells:
+            for tid, s, e, grade, ev, masked in header_cells(text, cells):
+                if tid in self.enabled:
+                    cands.append((GRADE_ORDER[grade], -TYPE_MAP[tid].rank, -(e - s), tid, s, e, grade, ev, masked))
+        # 겹치면 등급 높은 것 → 순위 높은 것 → 긴 것 하나만 (3.1)
+        cands.sort(key=lambda c: (-c[0], -c[1], c[2]))
+        taken: list[tuple[int, int]] = []
+        out: list[Finding] = []
+        for _, _, _, tid, s, e, grade, ev, masked in cands:
+            if any(s < te and ts < e for ts, te in taken):
+                continue
+            taken.append((s, e))
+            if tid == "masked":
+                out.append(Finding("masked", TYPE_NAMES["masked"], "", None, masked, ev, s, e))
+            else:
+                t = TYPE_MAP[tid]
+                out.append(Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank))
+        out.sort(key=lambda f: f.start)
+        return out
