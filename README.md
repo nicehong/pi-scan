@@ -1,6 +1,6 @@
 # PI-Scan — PC 개인정보 탐지 프로그램
 
-PC에 저장된 문서·데이터 파일에서 개인정보를 찾아 **어느 파일 어디에 있는지**와 **판정 근거**를 보여 주는 Windows용 프로그램입니다.
+PC에 저장된 문서·데이터 파일에서 개인정보를 찾아 **어느 파일 어디에 있는지**와 **판정 근거**를 보여 주는 프로그램입니다. **Windows**용 설치 파일을 제공하고, **리눅스**에서는 소스로 실행해 쓸 수 있습니다(아래 '지원 운영체제').
 모든 처리는 PC 안에서만 이뤄지며 인터넷으로 아무것도 보내지 않습니다. 결과 파일·로그에는 `010-****-6673`처럼 **가린 값**만 남습니다. 화면도 가린 값으로 보여 주고, 오탐인지 확인할 때만 한 건씩 [검출 값 보기]로 원래 값을 파일에서 다시 읽어 15초 동안 보여 줍니다(저장·기록하지 않음).
 
 - 기준 문서: [docs/DESIGN.md](docs/DESIGN.md) (설계서 v0.2) · 결정 기록: [docs/DECISIONS.md](docs/DECISIONS.md) · 성능: [docs/PERF.md](docs/PERF.md)
@@ -16,6 +16,26 @@ PC에 저장된 문서·데이터 파일에서 개인정보를 찾아 **어느 �
 
 실행 환경: Windows 10/11 64비트, Microsoft Edge WebView2 런타임(Windows 11 기본 포함).
 글자 인식(OCR)용 Tesseract 는 설치 파일에 함께 들어 있어 따로 설치하지 않습니다.
+
+### 지원 운영체제
+
+| 운영체제 | 제공 형태 | 쓸 수 있는 것 | 확인 상태 |
+|---|---|---|---|
+| **Windows 10/11 (64비트)** | 설치 파일·압축 해제형 | 모든 기능 (데스크톱 창, 끌어다 놓기, 탐색기에서 파일 위치 열기, 휴지통 등) | 정식 지원 — GitHub Windows 빌드에서 매번 시험 |
+| **리눅스** (Ubuntu 24.04 등) | 소스 실행 (설치 파일 없음) | 검사 엔진 전부(모든 파일 형식·동영상·압축·조치·엑셀 저장), 명령줄 검사(`cli.py`), 브라우저 화면(`python app.py --browser`) | 저장소에 올릴 때마다 Python 3.11·3.12 로 자동 시험 통과 |
+| **RHEL 9 계열** | 소스 실행 | 위와 같음 | 자동 시험 참고용(Rocky Linux 9): 대부분 통과, 기본 Tesseract 4.1 에서 이미지 글자 인식이 약해 Tesseract 5 권장 |
+
+리눅스에서 다른 점: 데스크톱 창(pywebview GTK·Qt)은 확인하지 않았습니다(브라우저 화면을 쓰세요). 드라이브 목록은 `/`와 홈 폴더만, [파일 위치]는 폴더만 엽니다. `/proc`·`/sys`·`/dev`·`/run` 은 검사하지 않습니다. 기관 PC 환경(RHEL)에 맞춘 이식은 수행사가 맡으며, 고칠 곳과 방법은 [docs/PORTING_LINUX.md](docs/PORTING_LINUX.md)에 있습니다.
+
+리눅스에서 실행하기 (Python 3.11 이상, Tesseract 5 와 한국어 학습 데이터 필요):
+
+```bash
+sudo apt-get install -y tesseract-ocr tesseract-ocr-kor   # Ubuntu 예. RHEL 은 dnf 로 tesseract·tesseract-langpack-kor
+python3 -m venv .venv && . .venv/bin/activate
+grep -v -i -E "^(pyinstaller|pywebview)" requirements.txt > /tmp/req.txt && pip install -r /tmp/req.txt
+python app.py --browser          # 화면 (출력되는 주소를 브라우저로 엶)
+python cli.py ~/문서 -o 결과.xlsx  # 명령줄 검사
+```
 
 ## 2. 사용법
 
@@ -103,7 +123,7 @@ python cli.py D:\업무자료 -o 결과.xlsx [--min-grade likely] [--workers 4] 
 - OCR 정확도는 이미지 품질에 따라 달라집니다.
 - 의심 등급은 오탐이 포함될 수 있으므로 사람이 확인해야 합니다.
 - 사진 속 얼굴은 검사하지 않습니다(2차 확장 후보). 압축은 zip 만 열며 7z·rar·alz·egg 는 열지 않습니다.
-- 리눅스(RHEL)판은 수행사가 이 저장소를 받아 맞춰 고치기로 했습니다. 이식 안내: `docs/PORTING_LINUX.md`
+- 리눅스는 설치 파일 없이 소스로 실행하며 데스크톱 창은 확인하지 않았습니다(위 '지원 운영체제'). RHEL 이식은 수행사가 맡습니다: `docs/PORTING_LINUX.md`
 - 안내문은 법률 자문이 아닌 일반 안내입니다.
 
 ## 8. 빌드 (Windows)
