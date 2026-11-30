@@ -4,6 +4,10 @@ import shutil
 import sys
 from importlib import metadata
 
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 PKGS = ["pywebview", "openpyxl", "xlrd", "pypdfium2", "olefile", "pytesseract", "Pillow", "charset-normalizer",
         "pythonnet", "bottle", "proxy_tools", "et_xmlfile", "clr_loader", "cffi", "pycparser", "typing_extensions"]
 out = os.path.join(sys.argv[1] if len(sys.argv) > 1 else "dist/PI-SCAN", "licenses", "packages")

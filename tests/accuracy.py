@@ -11,6 +11,10 @@ from pii.detectors import TYPE_MAP  # noqa: E402
 from pii.scanner import Scanner  # noqa: E402
 from pii.settings import defaults  # noqa: E402
 
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
 
 

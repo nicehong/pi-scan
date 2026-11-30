@@ -23,6 +23,10 @@ from pii.extractors.base import detect_encoding  # noqa: E402
 from pii.extractors.binary import hwp_flags, hwp_para_text, hwp_segments_from_sections  # noqa: E402
 from pii.settings import ALL_TYPES, defaults  # noqa: E402
 
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 ALL = Detector(ALL_TYPES)
 SENS = load_sensitive()
 

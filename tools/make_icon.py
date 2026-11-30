@@ -1,6 +1,11 @@
 """앱 아이콘(installer/pi-scan.ico) 생성 — 방패 + 돋보기."""
+import sys
 import os
 from PIL import Image, ImageDraw
+
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
 
 S = 256
 img = Image.new("RGBA", (S, S), (0, 0, 0, 0))

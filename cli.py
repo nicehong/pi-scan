@@ -9,6 +9,10 @@ import multiprocessing
 import sys
 import time
 
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 
 def main(argv=None) -> int:
     from pii import APP_NAME, VERSION

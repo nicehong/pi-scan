@@ -29,6 +29,10 @@ from pii.legal_basis import (CATEGORIES, DISCLAIMER, GUIDANCE, LAW_BASE_DATE, LA
                              LAW_VERSIONS, TYPE_BASIS)
 from pii.scanner import Scanner  # noqa: E402
 
+for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
+    if _s is not None and hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8", errors="replace")
+
 UI_DIR = os.path.join(cfg.resource_dir(), "ui")
 
 
