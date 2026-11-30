@@ -755,9 +755,12 @@ async function confirmAction(action, indices) {
       const r = await call("act_files", targets.map((f) => f.index), action, reason);
       if (r.error) return toast(r.error, 5000);
       const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
-      S.summary = r.summary; S.picked.clear();
+      // 휴지통에서 건너뛴 네트워크 위치 파일은 선택을 남겨 두어 바로 [완전 삭제]·[암호화 보관]을 고를 수 있게 한다
+      const skipped = action === "recycle" ? files.filter((f) => netIdx.has(f.index)) : [];
+      S.summary = r.summary; S.picked = new Set(skipped.map((f) => f.index));
       await refreshFiles(true); renderSummaryBar();
-      toast(bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`, 6000);
+      const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제나 암호화 보관을 고르세요)` : "";
+      toast((bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`) + skipMsg, skipped.length ? 9000 : 6000);
     });
 }
 $("btnSelAct").onclick = (e) => {
