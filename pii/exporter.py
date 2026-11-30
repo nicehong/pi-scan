@@ -13,7 +13,8 @@ from .detectors import TYPE_MAP, TYPE_NAMES
 from .legal_basis import CATEGORIES, LAW_BASE_DATE, LAW_TABLE, LAW_VERSIONS, type_basis
 from .settings import GRADE_LABEL, GRADE_SYMBOL
 
-DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "근거", "민감정보 표지", "결합 판단", "근거 조문"]
+DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "근거", "민감정보 표지", "결합 판단", "근거 조문",
+               "처리 상태"]
 
 
 def _safe(v):
@@ -36,7 +37,7 @@ def detail_rows(scanner):
             yield [n, f["path"], x["type_name"], f"{cat} {CATEGORIES[cat]['name']}", x["risk"],
                    f"{GRADE_SYMBOL[x['grade']]} {GRADE_LABEL[x['grade']]}", x["location"], x["masked"],
                    ", ".join(x["evidence"]), ", ".join(x["sensitive_tags"]),
-                   "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"])]
+                   "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"]), x.get("fp", "")]
 
 
 def file_rows(scanner, type_ids):
@@ -65,7 +66,10 @@ def summary_rows(scanner):
             ["민감정보 동반 파일", s["sensitive_files"]],
             ["상세 기록 상한에 걸린 파일", s["truncated_files"]],
             ["DRM·암호화로 읽지 못한 파일", s.get("files_protected", 0)],
-            ["열지 못한 폴더 (권한 없음 등)", s.get("unreadable_dirs_total", 0)], [], ["분류별 건수", ""]]
+            ["열지 못한 폴더 (권한 없음 등)", s.get("unreadable_dirs_total", 0)],
+            ["조치 완료 파일 (삭제·휴지통)", s.get("files_removed", 0)],
+            ["예외 파일 (보관 근거·파일 전체 오탐)", s.get("files_excepted", 0)],
+            ["오탐 처리 건수 (검출 건수에서 뺌)", s.get("fp_total", 0)], [], ["분류별 건수", ""]]
     for c in ("A", "B", "C", "D", "E", "X"):
         if s["by_category"].get(c):
             rows.append([f"  {c} {CATEGORIES[c]['name']} (위험도 {CATEGORIES[c]['risk']})", s["by_category"][c]])
@@ -110,7 +114,15 @@ def export_xlsx(scanner, path: str):
           ["확실", "가능성 높음", "의심", "가려진 값", "결합 식별 레코드", "개인정보파일 가능성", "민감정보 동반",
            "최고 위험도", "검사 못한 사유", "비고", "크기(바이트)", "처리 시간(초)"],
           file_rows(scanner, type_ids), [60, 28, 10, 10, 10] + [12] * len(type_ids) + [8, 10, 8, 10, 14, 30, 16, 10, 30, 30, 14, 12])
-    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 60, 16, 14, 50])
+    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 60, 16, 14, 50, 30])
+    try:
+        from .actions import history
+        hist = list(reversed(history()))
+    except Exception:
+        hist = []
+    sheet("조치 이력", ["일시", "사용자", "조치", "파일", "결과", "내용"],
+          ([h["at"], h["user"], h["label"], h["path"], h["result"], h["detail"]] for h in hist) if hist else [["(없음)"]],
+          [20, 14, 22, 70, 10, 50])
     sheet("검사 못한 폴더", ["폴더", "사유"],
           ([d["path"], d["reason"]] for d in scanner.unreadable_dirs) if scanner.unreadable_dirs
           else [["(없음)", ""]], [90, 30])
@@ -120,7 +132,7 @@ def export_xlsx(scanner, path: str):
     sheet("법적 근거", ["근거", "요지", "설계 반영"], law, [36, 90, 50])
     opt = scanner.options
     conf = [["앱", f"{APP_NAME} {VERSION}"], ["법령 기준일", LAW_BASE_DATE]]
-    for k, v in opt.items():
+    for k, v in ((k, v) for k, v in opt.items() if not k.startswith("_")):
         if k == "enabled_types":
             v = ", ".join(TYPE_NAMES.get(t, t) for t in v)
         elif isinstance(v, (dict, list)):
@@ -138,9 +150,16 @@ def export_csv(scanner, path: str):
             w.writerow([_safe(v) for v in r])
 
 
+def _strip(f: dict) -> dict:
+    """내부 값(값 지문 등)은 결과 파일에 넣지 않는다."""
+    g = {k: v for k, v in f.items() if k not in ("sha",)}
+    g["findings"] = [{k: v for k, v in x.items() if k != "vh"} for x in f.get("findings", [])]
+    return g
+
+
 def export_json(scanner, path: str):
     data = {"app": f"{APP_NAME} {VERSION}", "law_base_date": LAW_BASE_DATE, "summary": scanner.summary(),
-            "files": [dict(f) for f in scanner.files], "unreadable_dirs": list(scanner.unreadable_dirs)}
+            "files": [_strip(f) for f in scanner.files], "unreadable_dirs": list(scanner.unreadable_dirs)}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
 

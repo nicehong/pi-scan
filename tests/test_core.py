@@ -425,8 +425,12 @@ class Integration(unittest.TestCase):
             for fmt in ("xlsx", "csv", "json"):
                 p = export(self.sc, os.path.join(tmp, "r." + fmt))
                 if fmt == "xlsx":
-                    with zipfile.ZipFile(p) as z:
-                        blobs.append("".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist()))
+                    # 셀 값을 직접 읽는다 (openpyxl 은 한글을 &#...; 문자 참조로 저장해 XML 글자 검색으로는 못 찾음)
+                    import openpyxl
+                    wb = openpyxl.load_workbook(p, read_only=True)
+                    blobs.append("\n".join(str(v) for ws in wb.worksheets for row in ws.iter_rows(values_only=True)
+                                           for v in row if v is not None))
+                    wb.close()
                 else:
                     with open(p, encoding="utf-8-sig") as fh:
                         blobs.append(fh.read())

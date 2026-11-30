@@ -167,7 +167,7 @@ async function startScan() {
   const r = await call("start_scan", S.targets.map((t) => t.path), opts);
   if (r && r.error) return toast(r.error, 4500);
   S.scanning = true; S.paused = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
-  S.lastDone = -1; $("fileSearch").value = "";
+  S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
   setPausedUi(false);
   $("pTitle").textContent = "검사할 파일을 찾는 중…"; $("pTime").textContent = ""; $("pNote").textContent = "";
@@ -237,7 +237,9 @@ function renderSummaryBar() {
     ["cannot", "검사 못함", s.files_skipped, "info"]];
   $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi ${c}" data-kpi="${tab}" title="${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
     `<div class="kpi danger"><span>고유식별정보</span><b>${fmt(s.a_total)}</b></div>` +
-    `<div class="kpi muted"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>`;
+    `<div class="kpi muted"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
+    `<button class="kpi" data-kpi="done" title="조치·예외 파일만 보기"><span>조치·예외</span><b>${fmt((s.files_removed || 0) + (s.files_excepted || 0))}</b></button>` +
+    (s.fp_total ? `<div class="kpi muted"><span>오탐 처리</span><b>${fmt(s.fp_total)}</b></div>` : "");
   document.querySelectorAll("[data-kpi]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.kpi; renderFileList(); }));
 }
 
@@ -248,13 +250,16 @@ async function refreshFiles(force) {
   renderFileList();
   if (force || S.sel === "summary") renderPane();
 }
-const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"]];
+const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"], ["done", "조치·예외"]];
+const inTab = (f, tab) => tab === "all" || f.status === tab || (tab === "done" && (f.status === "excepted" || f.status === "removed"));
+S.picked = new Set();
 function renderFileList() {
   const cnt = { all: S.files.length };
-  for (const f of S.files) cnt[f.status] = (cnt[f.status] || 0) + 1;
+  for (const f of S.files) { cnt[f.status] = (cnt[f.status] || 0) + 1; if (f.status === "excepted" || f.status === "removed") cnt.done = (cnt.done || 0) + 1; }
   $("fileTabs").innerHTML = STATUS_TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${l} ${fmt(cnt[k] || 0)}</button>`).join("");
   const q = S.search.toLowerCase();
-  const list = S.files.filter((f) => (S.tab === "all" || f.status === S.tab) && (!q || f.path.toLowerCase().includes(q)));
+  const list = S.files.filter((f) => inTab(f, S.tab) && (!q || f.path.toLowerCase().includes(q)));
+  S.visibleIdx = list.map((f) => f.index);
   const shown = list.slice(0, S.listLimit);
   const summaryItem = `<button class="fitem" data-sel="summary" aria-current="${S.sel === "summary"}">
       <span class="t"><span class="n">${S.scanning ? "검사 진행 요약" : "전체 결과 요약"}</span>
@@ -265,17 +270,44 @@ function renderFileList() {
     const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
     const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? f.message
       : `${dirName(f.path)}${typeName ? ` · ${typeName} ${fmt(top[1])}` : ""}${f.sensitive.length ? " · 민감정보 동반" : ""}`;
-    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.protected ? "DRM·암호" : "검사 못함") : "없음";
-    return `<button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
-      <span class="t"><span class="n">${esc(f.name)}</span><span class="s">${esc(sub)}</span></span>
-      <span class="badge b-${f.status}">${esc(badge)}</span></button>`;
+    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.protected ? "DRM·암호" : "검사 못함")
+      : f.status === "excepted" ? "예외" : f.status === "removed" ? "조치 완료" : "없음";
+    const sub2 = (f.status === "excepted" || f.status === "removed") ? f.message : sub;
+    const canPick = !S.scanning && f.status !== "removed";
+    return `<div class="frow${S.picked.has(f.index) ? " picked" : ""}">
+      ${canPick ? `<label class="pick"><input type="checkbox" data-pick="${f.index}" ${S.picked.has(f.index) ? "checked" : ""} aria-label="${esc(f.name)} 선택"></label>` : ""}
+      <button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
+      <span class="t"><span class="n">${esc(f.name)}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
+      <span class="badge b-${f.status}">${esc(badge)}</span></button></div>`;
   }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
   $("fileFoot").innerHTML = list.length > shown.length ? `${fmt(shown.length)} / ${fmt(list.length)}개 표시 <button class="link" id="moreFiles">더 보기</button>` : "";
   const mf = $("moreFiles"); if (mf) mf.onclick = () => { S.listLimit += 300; renderFileList(); };
+  renderSelBar();
 }
+function renderSelBar() {
+  for (const i of [...S.picked]) { const f = S.files.find((x) => x.index === i); if (!f || f.status === "removed") S.picked.delete(i); }
+  $("selBar").hidden = S.scanning || !S.picked.size;
+  $("selCount").textContent = `${fmt(S.picked.size)}개 선택`;
+  const vis = (S.visibleIdx || []).filter((i) => { const f = S.files.find((x) => x.index === i); return f && f.status !== "removed"; });
+  $("selAll").checked = vis.length > 0 && vis.every((i) => S.picked.has(i));
+  $("selAll").indeterminate = !$("selAll").checked && vis.some((i) => S.picked.has(i));
+}
+$("selAll").onchange = () => {
+  const vis = (S.visibleIdx || []).filter((i) => { const f = S.files.find((x) => x.index === i); return f && f.status !== "removed"; });
+  vis.forEach((i) => ($("selAll").checked ? S.picked.add(i) : S.picked.delete(i)));
+  renderFileList();
+};
+$("btnSelClear").onclick = () => { S.picked.clear(); renderFileList(); };
 $("fileTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) { S.tab = b.dataset.tab; S.listLimit = 300; renderFileList(); } };
 let stmr; $("fileSearch").oninput = () => { clearTimeout(stmr); stmr = setTimeout(() => { S.search = $("fileSearch").value.trim(); S.listLimit = 300; renderFileList(); }, 200); };
+$("fileList").onchange = (e) => {
+  const c = e.target.closest("[data-pick]"); if (!c) return;
+  const i = +c.dataset.pick; c.checked ? S.picked.add(i) : S.picked.delete(i);
+  c.closest(".frow").classList.toggle("picked", c.checked);
+  renderSelBar();
+};
 $("fileList").onclick = (e) => {
+  if (e.target.closest(".pick")) return;
   const b = e.target.closest("[data-sel]"); if (!b) return;
   S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
   S.pane = { type: "", grade: "", text: "", offset: 0, total: 0 };
@@ -317,6 +349,7 @@ function nextSteps(s) {
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
   const other = s.files_skipped - (s.files_protected || 0);
   if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
+  if (s.files_removed || s.files_excepted) out.push(`<li><span class="lab info">조치 현황</span><span>조치 완료 ${fmt(s.files_removed || 0)}개 · 예외 ${fmt(s.files_excepted || 0)}개${s.fp_total ? ` · 오탐 처리 ${fmt(s.fp_total)}건` : ""} — 내용은 엑셀 '조치 이력' 시트에 남습니다.</span></li>`);
   if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
   return out.join("");
 }
@@ -342,8 +375,12 @@ function tableHead(all) {
 }
 function rowHtml(x, all) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
-  return `<div class="tr" data-row="${i}" aria-expanded="false">
-      <span>${gradeCell(x.grade)}</span>
+  const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
+        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}">이 위치 오탐</button>
+        <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}">이 값은 항상 제외</button>
+        <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
+  return `<div class="tr${x.fp ? " fp" : ""}" data-row="${i}" aria-expanded="false">
+      <span>${x.fp ? `<span class="fpmark" title="${esc(x.fp)}">오탐 처리</span>` : gradeCell(x.grade)}</span>
       <span><button class="link" data-expand="${i}" aria-expanded="false" style="text-decoration:none;color:inherit;font-weight:600">${esc(x.type_name)}</button></span>
       <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span><span class="l">${esc(x.location)}</span>` : `<span class="f" title="${esc(x.location)}">${esc(x.location)}</span>`}</span>
       <span class="v" title="${esc(x.masked)}">${esc(x.masked)}</span>
@@ -357,6 +394,8 @@ function rowHtml(x, all) {
       <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
       ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
       ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
+      ${x.fp ? `<br><b>처리 상태</b> ${esc(x.fp)}` : ""}
+      ${fpBtns}
     </div>`;
 }
 function bindPane() {
@@ -369,6 +408,13 @@ function bindPane() {
       if (r && r.error) toast(r.error, 4500);
       return;
     }
+    const fpb = e.target.closest("[data-fp]");
+    if (fpb) { e.stopPropagation(); return confirmFp(fpb.dataset.fp, +fpb.dataset.fi, +fpb.dataset.seq, fpb.closest(".more")); }
+    const am = e.target.closest("[data-act]");
+    if (am) { e.stopPropagation(); document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return confirmAction(am.dataset.act, [S.sel]); }
+    const amb = e.target.closest("#btnFileAct");
+    if (amb) { e.stopPropagation(); return toggleMenu("btnFileAct", "fileActMenu"); }
+    if (e.target.closest(".acts")) return;
     const ty = e.target.closest("[data-type]");
     if (ty) {
       const cur = S.pane.type === ty.dataset.type ? "" : ty.dataset.type;
@@ -432,7 +478,16 @@ async function renderFilePane(index) {
       <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
       <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div></div>
       <button class="btn" data-open="${esc(f.path)}">파일 열기</button>
-      <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button></div>`;
+      <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button>
+      ${f.status !== "removed" ? `<div class="menu-wrap"><button class="btn primary" id="btnFileAct" aria-haspopup="true" aria-expanded="false">조치 ▾</button>
+        <div class="menu right" id="fileActMenu" role="menu" hidden>${actionMenu(f.status === "excepted")}</div></div>` : ""}</div>`;
+  if (f.status === "excepted" || f.status === "removed") {
+    const extra = f.status === "removed" ? "파일을 조치했습니다. 조치 내용은 엑셀 '조치 이력' 시트에 남습니다."
+      : "예외로 표시한 파일이라 검사하지 않았습니다. 파일 내용이 바뀌면 다음 검사에서 다시 검사합니다. [조치 ▾] › 예외 해제로 되돌릴 수 있습니다.";
+    $("pane").innerHTML = head + `<div class="notice"><strong>${esc(f.message)}</strong><br><span class="muted">${extra}</span></div>`;
+    bindPane();
+    return;
+  }
   if (f.status === "cannot" || f.status === "clean") {
     const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-SCAN 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
     const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
@@ -455,6 +510,95 @@ async function renderFilePane(index) {
   await reload();
 }
 
+// ------------------------------------------------------------------ 조치·오탐 (D-31)
+const ACT = {
+  wipe: ["완전 삭제", "파일 내용을 무작위 값으로 덮어쓴 뒤 삭제합니다. <b>되돌릴 수 없습니다.</b>"],
+  recycle: ["휴지통으로 보내기", "휴지통으로 옮깁니다. 휴지통을 비우기 전까지는 되살릴 수 있어 <b>파기로 보기 어렵습니다</b>(임시 조치)."],
+  keep: ["예외: 보관 근거 있음", "법령·업무상 보관 근거가 있는 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
+  false_positive: ["예외: 파일 전체 오탐", "개인정보가 아닌 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
+  unexcept: ["예외 해제", "예외 표시를 지우고 다시 검사합니다."],
+  rescan: ["다시 검사", "조치한 뒤 남은 개인정보가 있는지 다시 검사합니다."],
+};
+function actionMenu(excepted) {
+  const items = excepted ? ["unexcept", "rescan"] : ["wipe", "recycle", "keep", "false_positive", "rescan"];
+  return items.map((a) => `<button role="menuitem" data-act="${a}">${ACT[a][0]}</button>`).join("");
+}
+let actPending = null;
+function openAct(title, bodyHtml, needReason, okLabel, danger, run) {
+  $("actTitle").textContent = title; $("actBody").innerHTML = bodyHtml;
+  $("actReasonLbl").hidden = $("actReason").hidden = !needReason; $("actReason").value = "";
+  $("actOk").textContent = okLabel; $("actOk").className = "btn " + (danger ? "dangerfill" : "primary");
+  actPending = run; openScrim("actScrim", needReason ? "actReason" : "actCancel");
+}
+$("actCancel").onclick = () => { actPending = null; closeScrim("actScrim"); };
+$("actScrim").onclick = (e) => { if (e.target === $("actScrim")) { actPending = null; closeScrim("actScrim"); } };
+$("actOk").onclick = async () => {
+  const run = actPending, reason = $("actReason").value.trim();
+  actPending = null; closeScrim("actScrim");
+  if (run) { $("actOk").disabled = true; try { await run(reason); } finally { $("actOk").disabled = false; } }
+};
+async function confirmAction(action, indices) {
+  const files = indices.map((i) => S.files.find((f) => f.index === i)).filter(Boolean);
+  if (!files.length) return;
+  const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
+  let warn = "";
+  if (action === "wipe") {
+    let kind = "";
+    try { kind = await call("disk_kind", files[0].path); } catch (_) { /* 모름 */ }
+    warn = `<div class="warnbox">${kind === "ssd" ? "<b>이 파일은 SSD 에 있습니다.</b> SSD 는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD 에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
+  }
+  const t = ACT[action];
+  openAct(`${t[0]} — ${fmt(files.length)}개 파일`, `<p>${t[1]}</p>${listHtml}${warn}`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
+    action === "wipe" ? "완전 삭제" : t[0], action === "wipe", async (reason) => {
+      const r = await call("act_files", files.map((f) => f.index), action, reason);
+      if (r.error) return toast(r.error, 5000);
+      const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
+      S.summary = r.summary; S.picked.clear();
+      await refreshFiles(true); renderSummaryBar();
+      toast(bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`, 6000);
+    });
+}
+$("btnSelAct").onclick = (e) => {
+  e.stopPropagation();
+  const anyExc = [...S.picked].some((i) => (S.files.find((f) => f.index === i) || {}).status === "excepted");
+  $("selActMenu").innerHTML = actionMenu(false) + (anyExc ? `<button role="menuitem" data-act="unexcept">${ACT.unexcept[0]}</button>` : "");
+  toggleMenu("btnSelAct", "selActMenu");
+};
+$("selActMenu").onclick = (e) => { const b = e.target.closest("[data-act]"); if (b) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); confirmAction(b.dataset.act, [...S.picked]); } };
+function confirmFp(scope, fi, seq) {
+  const title = scope === "value" ? "오탐: 이 값은 항상 제외" : "오탐: 이 위치만";
+  const body = scope === "value"
+    ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
+    : "<p>이 파일의 이 위치에 있는 검출만 오탐으로 처리합니다. 파일 내용이 바뀌면 다시 검사합니다.</p>";
+  openAct(title, body, true, "오탐 처리", false, async (reason) => {
+    const r = await call("mark_finding", fi, seq, scope, reason);
+    if (r.error) return toast(r.error, 5000);
+    S.summary = r.summary;
+    await refreshFiles(true); renderSummaryBar();
+    toast(`오탐으로 처리했습니다${scope === "value" ? ` (파일 ${fmt(r.rescanned)}개 다시 검사)` : ""}`, 4000);
+  });
+}
+async function loadExceptions() {
+  const ex = await call("list_exceptions");
+  const typeName = (id) => (S.info.catalog.find((t) => t.id === id) || {}).name || id;
+  const row = (title, sub, kind, ident) => `<div class="exrow"><div class="t"><b>${esc(title)}</b><span>${esc(sub)}</span></div>
+      <button class="btn sm" data-unex="${kind}" data-ident="${esc(ident)}">해제</button></div>`;
+  $("exValCount").textContent = `${fmt(ex.values.length)}개`;
+  $("exValues").innerHTML = ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`;
+  $("exLocCount").textContent = `${fmt(ex.locations.length)}개`;
+  $("exLocs").innerHTML = ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`)).join("") || `<p class="muted small">없음</p>`;
+  $("exFileCount").textContent = `${fmt(ex.files.length)}개`;
+  $("exFiles").innerHTML = ex.files.map((v) => row(`${baseName(v.path)} — ${v.status === "keep" ? "보관 근거 있음" : "파일 전체 오탐"}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "files", v.sha)).join("") || `<p class="muted small">없음</p>`;
+}
+$("setBody").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-unex]"); if (!b) return;
+  const r = await call("remove_exception", b.dataset.unex, b.dataset.ident);
+  if (r.error) return toast(r.error);
+  if (r.summary) { S.summary = r.summary; await refreshFiles(true); renderSummaryBar(); }
+  toast("예외를 해제했습니다. 해당 파일을 다시 검사했습니다", 3500);
+  loadExceptions();
+});
+
 // ------------------------------------------------------------------ 저장
 async function doExport(fmtName) {
   document.querySelectorAll(".menu").forEach((m) => (m.hidden = true));
@@ -470,6 +614,7 @@ let lastFocus = null;
 function openScrim(id, focusId) { lastFocus = document.activeElement; $(id).hidden = false; if (focusId) $(focusId).focus(); }
 function closeScrim(id) { $(id).hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
 function showSetTab(tab) {
+  if (tab === "except") loadExceptions();
   document.querySelectorAll("#setTabs button").forEach((b) => { const on = b.dataset.tab === tab; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
   document.querySelectorAll("#setBody [data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== tab));
   $("setBody").scrollTop = 0;
@@ -494,6 +639,7 @@ function fillSettings(s) {
   $("setSens").checked = !!s.sensitive_tags;
   $("setGrade").value = s.min_grade; $("setMaxMb").value = s.max_file_mb; $("setPiiRows").value = s.pii_file_min_rows; $("setCap").value = s.max_findings_per_file;
   $("setExclude").value = (s.exclude_dirs || []).join("\n");
+  $("setNeg").value = (s.neg_keywords || []).join("\n");
   $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
   $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
   document.querySelectorAll('input[name="setTheme"]').forEach((r) => (r.checked = r.value === (s.theme || "auto")));
@@ -515,6 +661,7 @@ $("setSave").onclick = async () => {
     pii_file_min_rows: Math.max(2, parseInt($("setPiiRows").value, 10) || 10),
     max_findings_per_file: Math.max(100, parseInt($("setCap").value, 10) || 2000),
     exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
+    neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
   });
@@ -546,6 +693,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
   if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }
+  if (!$("actScrim").hidden) { actPending = null; return closeScrim("actScrim"); }
   for (const id of ["privacyScrim", "helpScrim", "setScrim"]) if (!$(id).hidden) return closeScrim(id);
 });
 

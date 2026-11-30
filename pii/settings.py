@@ -74,6 +74,7 @@ DEFAULTS = {
     "pii_file_min_rows": 10,
     "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
+    "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
 }
 
 

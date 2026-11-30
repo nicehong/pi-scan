@@ -21,19 +21,36 @@ from .settings import GRADE_ORDER, normalize, resolve_workers
 
 log = logging.getLogger("pi-scan")
 
-STATUS_LABEL = {"detected": "검출", "need_check": "확인 필요", "clean": "미검출", "cannot": "검사 못함"}
+STATUS_LABEL = {"detected": "검출", "need_check": "확인 필요", "clean": "미검출", "cannot": "검사 못함",
+                "excepted": "예외", "removed": "조치 완료"}
 
 # ------------------------------------------------------------------ 작업자(프로세스)에서 실행
 _cache: dict = {}
 
 
 def _detector(settings: dict):
-    key = (tuple(sorted(settings["enabled_types"])), repr(sorted(settings.get("custom_keywords", {}).items())))
+    exc = settings.get("_exceptions") or {}
+    key = (tuple(sorted(settings["enabled_types"])), repr(sorted(settings.get("custom_keywords", {}).items())),
+           tuple(settings.get("neg_keywords") or []), exc.get("key", ""))
     if _cache.get("key") != key:
         _cache["key"] = key
-        _cache["det"] = Detector(settings["enabled_types"], settings.get("custom_keywords"))
+        _cache["det"] = Detector(settings["enabled_types"], settings.get("custom_keywords"),
+                                 settings.get("neg_keywords"), bytes.fromhex(exc["key"]) if exc.get("key") else b"")
         _cache["sens"] = load_sensitive()
     return _cache["det"], _cache["sens"]
+
+
+class _Sha:
+    """예외 대조에 필요할 때만 파일 지문(SHA-256)을 한 번 계산한다."""
+
+    def __init__(self, path):
+        self.path, self.value = path, None
+
+    def get(self):
+        if self.value is None:
+            from .actions import file_sha256
+            self.value = file_sha256(self.path)
+        return self.value
 
 
 def scan_file(path: str, settings: dict, control=None) -> dict:
@@ -45,7 +62,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     res = {"path": path, "name": name, "ext": ext, "format": FORMAT_NAME.get(ext, ext), "size": 0,
            "status": "clean", "message": "", "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
            "findings": [], "truncated": False, "record_combos": 0, "is_pii_file": False, "elapsed": 0.0,
-           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False}
+           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0}
+    exc = settings.get("_exceptions") or {}
+    sha = _Sha(long_path(path))
     try:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
@@ -56,11 +75,22 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if st.st_size == 0:
             res["message"] = "빈 파일 (0바이트)"
             return _finish(res, t0)
+        # 파일 단위 예외(보관 근거 있음·파일 전체 오탐): 내용이 그대로면 검사하지 않고 '예외'로 둔다
+        for x in exc.get("files", []):
+            if x["size"] == st.st_size and x["sha"] == sha.get():
+                from .actions import FILE_STATUS_LABEL
+                res["status"] = "excepted"
+                res["exception"] = x["status"]
+                res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
+                res["sha"] = x["sha"]
+                return _finish(res, t0)
         reason = check_protected(long_path(path), ext)
         if reason:
             res["protected"] = True
             raise CannotScan(reason)
         det, sens = _detector(settings)
+        fp_values = exc.get("values", {})
+        fp_locs = [x for x in exc.get("locations", []) if x["size"] == st.st_size]
         min_order = GRADE_ORDER[settings["min_grade"]]
         cap = int(settings.get("max_findings_per_file", 2000))
         table = ext in TABLE_EXT
@@ -92,6 +122,19 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                         f.evidence.append(note)
                 f.location, f.column = seg.locate(f.start, f.end)
                 f.record_id = seg.record_id
+                # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
+                if f.vh and f.vh in fp_values:
+                    f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
+                elif fp_locs:
+                    hit = next((x for x in fp_locs if x["type_id"] == f.type_id and x["location"] == f.location
+                                and x["sha"] == sha.get()), None)
+                    if hit:
+                        f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                if f.fp:
+                    res["fp_count"] += 1
+                    if len(res["findings"]) < cap:
+                        res["findings"].append(f.to_dict())
+                    continue
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
                 if f.category == "A":
@@ -132,7 +175,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
 
 
 def _finish(res: dict, t0: float) -> dict:
-    if res["status"] != "cannot":
+    if res["status"] not in ("cannot", "excepted", "removed"):
         g = res["grade_counts"]
         if g["sure"] or g["likely"]:
             res["status"] = "detected"
@@ -151,6 +194,15 @@ def _worker_init():
         os.nice(5)  # 작업자 우선순위를 조금 낮춰 PC 사용에 지장을 줄인다
     except (AttributeError, OSError):
         pass
+
+
+def _load_exceptions() -> dict:
+    try:
+        from .actions import exceptions_for_scan
+        return exceptions_for_scan()
+    except Exception:
+        log.exception("예외 목록을 읽지 못함")
+        return {}
 
 
 # ------------------------------------------------------------------ 검사 관리자(주 프로세스)
@@ -186,6 +238,7 @@ class Scanner:
             raise RuntimeError("이미 검사가 진행 중입니다")
         self._reset()
         self.options = normalize(settings)
+        self.options["_exceptions"] = _load_exceptions()
         self.targets = list(paths)
         self.cancel_event.clear()
         self.pause_event.clear()
@@ -402,7 +455,8 @@ class Scanner:
         types = [{"id": t, "name": TYPE_NAMES[t], "count": n, "category": TYPE_MAP[t].category}
                  for t, n in sorted(by_type.items(), key=lambda kv: (-kv[1], TYPE_MAP[kv[0]].rank))]
         return {
-            "state": self.state, "targets": self.targets, "options": self.options,
+            "state": self.state, "targets": self.targets,
+            "options": {k: v for k, v in self.options.items() if not k.startswith("_")},
             "files_total": len(files),
             "files_detected": sum(1 for f in files if f["status"] == "detected"),
             "files_need_check": sum(1 for f in files if f["status"] == "need_check"),
@@ -419,16 +473,43 @@ class Scanner:
             "pii_files": sum(1 for f in files if f["is_pii_file"]),
             "truncated_files": sum(1 for f in files if f["truncated"]),
             "files_protected": sum(1 for f in files if f.get("protected")),
+            "files_excepted": sum(1 for f in files if f["status"] == "excepted"),
+            "files_removed": sum(1 for f in files if f["status"] == "removed"),
+            "fp_total": sum(f.get("fp_count", 0) for f in files),
             "unreadable_dirs": list(self.unreadable_dirs[:200]),
             "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,
             "elapsed": round(self._elapsed(), 2),
         }
 
+    def rescan(self, indices) -> list[dict]:
+        """조치·예외 뒤 해당 파일만 다시 검사해 결과를 바꾼다 (D-31 조치 후 재검사)."""
+        if self.running:
+            raise RuntimeError("검사 중에는 다시 검사할 수 없습니다")
+        opts = dict(self.options)
+        opts["_exceptions"] = _load_exceptions()
+        out = []
+        for i in indices:
+            old = self.files[i]
+            res = scan_file(old["path"], opts)
+            res["index"] = i
+            res["rescanned"] = time.strftime("%H:%M:%S")
+            with self.lock:
+                self.files[i] = res
+            out.append(res)
+        return out
+
+    def mark_removed(self, index: int, how: str):
+        with self.lock:
+            f = self.files[index]
+            f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
+                      "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
+                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0})
+
     def file_rows(self) -> list[dict]:
         with self.lock:
             files = list(self.files)
-        order = {"detected": 0, "need_check": 1, "cannot": 2, "clean": 3}
+        order = {"detected": 0, "need_check": 1, "cannot": 2, "excepted": 3, "removed": 4, "clean": 5}
         rows = [{k: v for k, v in f.items() if k != "findings"} for f in files]
         rows.sort(key=lambda f: (order[f["status"]], -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]))
         return rows
@@ -448,9 +529,14 @@ class Scanner:
                     continue
                 if text and text.lower() not in (f["path"] + " " + x["location"] + " " + x["type_name"]).lower():
                     continue
-                items.append(dict(x, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i))
+                if order == "risk" and x.get("fp"):
+                    continue                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
+                y = {k: v for k, v in x.items() if k != "vh"}  # 값 지문은 화면에 보내지 않는다
+                items.append(dict(y, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i))
         if order == "risk":
             items.sort(key=lambda x: (-RISK_ORDER.get(x["risk"], 0), -GRADE_ORDER[x["grade"]]))
+        else:
+            items.sort(key=lambda x: bool(x.get("fp")))           # 오탐 처리 건은 뒤로
         total = len(items)
         page = items[offset: offset + limit]
         # 같은 레코드의 다른 검출 (결합 판단 표시용)

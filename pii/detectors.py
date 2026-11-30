@@ -72,6 +72,8 @@ class Finding:
     combo: bool = False
     risk: str = ""
     priority: int = 99
+    vh: str = ""                   # 값 지문(HMAC) — 원문 대신 오탐 허용 목록 대조에 쓴다 (D-31)
+    fp: str = ""                   # 오탐 처리 사유 (있으면 검출 건수에서 뺀다)
 
     def to_dict(self) -> dict:
         return {
@@ -79,6 +81,7 @@ class Finding:
             "grade": self.grade, "masked": self.masked, "evidence": list(self.evidence),
             "location": self.location, "column": self.column, "record_id": self.record_id,
             "sensitive_tags": list(self.sensitive_tags), "combo": self.combo, "risk": self.risk,
+            "vh": self.vh, "fp": self.fp,
         }
 
 
@@ -659,13 +662,24 @@ _D5 = re.compile(r"\d{5}")
 
 
 class Detector:
-    def __init__(self, enabled=None, custom_keywords=None):
+    def __init__(self, enabled=None, custom_keywords=None, neg_keywords=None, value_key: bytes = b""):
         from .settings import ALL_TYPES, DEFAULT_OFF
         keys = set(enabled) if enabled is not None else {t for t in ALL_TYPES if t not in DEFAULT_OFF}
         self.types = [t for t in TYPES if t.id in keys]
         self.enabled = keys
         self.custom = custom_keywords or {}
         self._kwre: dict = {}
+        # 사용자가 정한 '오탐 문맥 단어' — 값 바로 앞(20자)이나 열 제목에 있으면 그 값은 검출하지 않는다 (D-31)
+        words = [w.strip().lower() for w in (neg_keywords or []) if w and w.strip()]
+        self.neg_re = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))) if words else None
+        self.value_key = value_key
+
+    def _user_neg(self, text: str, s: int, header_at) -> bool:
+        if self.neg_re is None:
+            return False
+        win = text[max(0, s - 20): s].lower()
+        hdr = (header_at(s) or "").lower()
+        return bool(self.neg_re.search(win) or (hdr and self.neg_re.search(hdr)))
 
     def _kw(self, tid, base, low, hdr) -> bool:
         rx = self._kwre.get(tid)
@@ -740,7 +754,13 @@ class Detector:
             if tid == "masked":
                 out.append(Finding("masked", TYPE_NAMES["masked"], "", None, masked, ev, s, e))
             else:
+                if self._user_neg(text, s, header_at):
+                    continue
                 t = TYPE_MAP[tid]
-                out.append(Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank))
+                f = Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank)
+                if self.value_key:
+                    from .actions import value_hash
+                    f.vh = value_hash(self.value_key, tid, text[s:e])
+                out.append(f)
         out.sort(key=lambda f: f.start)
         return out

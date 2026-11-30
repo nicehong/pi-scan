@@ -270,6 +270,95 @@ class Api:
             return {"error": f"저장하지 못했습니다 ({e.strerror or e})"}
         return {"ok": True, "path": out}
 
+    # ---------------------------------------------------------------- 조치·예외 (D-31)
+    def act_files(self, indices, action, reason=""):
+        """여러 파일에 조치: wipe(완전 삭제) / recycle(휴지통) / keep·false_positive(예외) / unexcept / rescan"""
+        from pii import actions as A
+        if self._scanner.running:
+            return {"error": "검사 중에는 조치할 수 없습니다. 검사가 끝나거나 중지한 뒤 해 주세요."}
+        if action not in ("wipe", "recycle", "keep", "false_positive", "unexcept", "rescan"):
+            return {"error": "알 수 없는 조치입니다."}
+        results, rescan = [], []
+        for i in [int(x) for x in indices or []]:
+            if not 0 <= i < len(self._scanner.files):
+                continue
+            path = self._scanner.files[i]["path"]
+            try:
+                if action == "wipe":
+                    A.wipe_file(path)
+                    self._scanner.mark_removed(i, f"완전 삭제함 ({time.strftime('%H:%M')})")
+                elif action == "recycle":
+                    A.recycle_file(path)
+                    self._scanner.mark_removed(i, f"휴지통으로 보냄 ({time.strftime('%H:%M')}) — 휴지통을 비워야 파기됩니다")
+                elif action in ("keep", "false_positive"):
+                    A.mark_file(path, action, reason)
+                    rescan.append(i)
+                elif action == "unexcept":
+                    A.remove_exception("files", A.file_sha256(path))
+                    rescan.append(i)
+                else:
+                    A.log_action("rescan", path, "완료")
+                    rescan.append(i)
+                results.append({"index": i, "ok": True})
+            except A.ActionError as e:
+                A.log_action(action, path, "실패", str(e))
+                results.append({"index": i, "ok": False, "error": str(e), "name": os.path.basename(path)})
+            except OSError as e:
+                A.log_action(action, path, "실패", type(e).__name__)
+                results.append({"index": i, "ok": False, "error": f"처리하지 못했습니다 ({e.strerror or e})",
+                                "name": os.path.basename(path)})
+        if rescan:
+            self._scanner.rescan(rescan)
+        return {"ok": True, "results": results, "summary": self._scanner.summary()}
+
+    def mark_finding(self, file_index, seq, scope, reason=""):
+        """검출 하나를 오탐 처리: scope = location(이 파일·이 위치) / value(이 값은 어디서나 제외)"""
+        from pii import actions as A
+        if self._scanner.running:
+            return {"error": "검사 중에는 처리할 수 없습니다."}
+        fi, sq = int(file_index), int(seq)
+        f = self._scanner.files[fi]
+        x = f["findings"][sq]
+        try:
+            if scope == "value":
+                A.mark_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
+                targets = [g["index"] for g in self._scanner.files
+                           if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
+            else:
+                A.mark_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
+                targets = [fi]
+        except (OSError, ValueError) as e:
+            return {"error": f"처리하지 못했습니다 ({e})"}
+        self._scanner.rescan(targets)
+        return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
+
+    def list_exceptions(self):
+        from pii import actions as A
+        d = A.list_exceptions()
+        for v in d["values"]:
+            v.pop("hash_full", None)
+        return d
+
+    def remove_exception(self, kind, ident):
+        from pii import actions as A
+        if kind not in ("files", "locations", "values"):
+            return {"error": "알 수 없는 예외 종류"}
+        r = A.remove_exception(kind, ident)
+        if not self._scanner.running and self._scanner.files:
+            targets = [f["index"] for f in self._scanner.files if f["status"] == "excepted" or f.get("fp_count")]
+            if targets:
+                self._scanner.rescan(targets)
+        r["summary"] = self._scanner.summary() if self._scanner.files else None
+        return r
+
+    def get_history(self, limit=300):
+        from pii import actions as A
+        return list(reversed(A.history()))[: int(limit)]
+
+    def disk_kind(self, path):
+        from pii import actions as A
+        return A.disk_kind(path)
+
     def _known(self, path):
         return any(f["path"] == path for f in self._scanner.files)
 
