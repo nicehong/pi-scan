@@ -320,8 +320,9 @@ def make_png():
     for i, ln in enumerate(lines):
         dr.text((40, 30 + i * 95), ln, fill="black", font=f)
     img.save(path)
-    # OCR 결과는 환경에 따라 다를 수 있어 정답 외 추가 검출은 허용(exact=False)
-    add(path, exact=False, expect=[{"type": "mobile", "loc": "이미지 글자 2번째 줄", "grade": "sure"},
+    # OCR 결과는 엔진 판·학습 데이터에 따라 줄 나눔이 달라질 수 있다 (DECISIONS D-25)
+    #  → 항목 검출과 위치 형식은 필수, 줄 번호 차이는 참고로만 보고(ocr=True), 정답 외 추가 검출 허용(exact=False)
+    add(path, exact=False, ocr=True, expect=[{"type": "mobile", "loc": "이미지 글자 2번째 줄", "grade": "sure"},
                                    {"type": "email", "loc": "이미지 글자 3번째 줄", "grade": "sure"}])
 
 

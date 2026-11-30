@@ -288,9 +288,11 @@ class Integration(unittest.TestCase):
         r = self.rep
         self.assertGreaterEqual(r["a_recall"], 0.99)
         self.assertGreaterEqual(r["ab_precision"], 0.95)
-        self.assertEqual(r["loc_accuracy"], 1.0, r["missing"][:5])
         for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors"):
             self.assertEqual(r[k], [], k)
+        self.assertEqual(r["loc_accuracy"], 1.0, r["missing"][:5])
+        if r["ocr_line_diff"]:   # OCR 줄 번호 차이는 실패가 아니라 참고 정보 (D-25)
+            print("\n[참고] OCR 줄 번호 차이:", r["ocr_line_diff"])
 
     def test_process_pool_same_result(self):
         from accuracy import evaluate, run

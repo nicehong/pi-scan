@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -27,13 +28,22 @@ def run(samples: str = SAMPLES, workers=1):
     return sc
 
 
+def _ocr_lines(path: str):
+    """진단용: OCR 이 실제로 읽은 줄 (합성 샘플이라 가짜 값만 있음)."""
+    try:
+        from pii.extractors import iter_segments
+        return [seg.text for seg in iter_segments(path, defaults())]
+    except Exception as e:
+        return f"OCR 실패: {type(e).__name__}: {e}"
+
+
 def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
     with open(os.path.join(samples, "answers.json"), encoding="utf-8") as fh:
         ans = json.load(fh)["files"]
     by_rel = {os.path.relpath(f["path"], samples).replace(os.sep, "/"): f for f in sc.files}
     rep = {"a_expected": 0, "a_found": 0, "ab_reported": 0, "ab_correct": 0, "loc_expected": 0, "loc_ok": 0,
            "grade_mismatch": [], "missing": [], "extra": [], "status_errors": [], "fp_violations": [],
-           "other_errors": []}
+           "other_errors": [], "ocr_line_diff": []}
     for rel, exp in ans.items():
         f = by_rel.get(rel)
         if f is None:
@@ -61,6 +71,11 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
             if cat == "A":
                 rep["a_expected"] += 1
             hit = next((x for x in remaining if x[0] == e["type"] and x[1] == e["loc"]), None)
+            if hit is None and exp.get("ocr"):
+                # OCR: 같은 항목이 '이미지 글자 N번째 줄' 형식 위치에 있으면 인정, 줄 번호 차이는 참고로 기록
+                hit = next((x for x in remaining if x[0] == e["type"] and re.fullmatch(r"이미지 글자 \d+번째 줄", x[1])), None)
+                if hit:
+                    rep["ocr_line_diff"].append(f"{rel}: {e['type']} 기대 '{e['loc']}' → 실제 '{hit[1]}'")
             if hit:
                 remaining.remove(hit)
                 rep["loc_ok"] += 1
@@ -69,7 +84,10 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
                 if hit[2] != e["grade"]:
                     rep["grade_mismatch"].append(f"{rel}: {e['type']} @ {e['loc']} 등급 {hit[2]} (기대 {e['grade']})")
             else:
-                rep["missing"].append(f"{rel}: {e['type']} @ {e['loc']} ({e['grade']})")
+                msg = f"{rel}: {e['type']} @ {e['loc']} ({e['grade']})"
+                if exp.get("ocr"):
+                    msg += f" | 파일 상태={f['status']} {f['message']} | 검출={found} | OCR 결과={_ocr_lines(f['path'])}"
+                rep["missing"].append(msg)
         if exp.get("exact", True):
             rep["extra"] += [f"{rel}: {x}" for x in remaining]
         # 정밀도: 분류 A·B 의 확실·가능성 높음 검출 중 정답과 맞는 비율
@@ -89,7 +107,7 @@ if __name__ == "__main__":
     r = evaluate(run())
     for k in ("a_recall", "ab_precision", "loc_accuracy"):
         print(f"{k}: {r[k]:.4f}")
-    for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors"):
+    for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors", "ocr_line_diff"):
         print(f"[{k}] {len(r[k])}")
         for x in r[k][:15]:
             print("   ", x)
