@@ -75,7 +75,8 @@ DEFAULTS = {
     "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
-    "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "allow_reveal": True,
+    "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
 }
 
 
@@ -96,6 +97,10 @@ def normalize(s: dict | None) -> dict:
             out[k] = v
     if out["theme"] not in ("auto", "light", "dark"):
         out["theme"] = "auto"
+    try:
+        out["list_width"] = max(240, min(1200, int(out["list_width"])))
+    except (TypeError, ValueError):
+        out["list_width"] = 360
     if out["min_grade"] not in GRADES:
         out["min_grade"] = "suspect"
     out["enabled_types"] = [t for t in out["enabled_types"] if t in ALL_TYPES]

@@ -51,10 +51,55 @@ function layout(view) {
 }
 
 // ------------------------------------------------------------------ 초기화
+// ------------------------------------------------------------------ 파일 목록 너비 조절 (끌기·화살표·두 번 눌러 기본값)
+const LIST_W_DEFAULT = 360, LIST_W_MIN = 260, PANE_MIN = 560;
+function clampListW(w) { return Math.round(Math.max(LIST_W_MIN, Math.min(w, window.innerWidth - PANE_MIN, 1200))); }
+function setListWidth(w) {
+  const v = clampListW(w);
+  document.documentElement.style.setProperty("--list-w", v + "px");
+  const sp = $("splitter"); if (sp) { sp.setAttribute("aria-valuenow", String(v)); sp.setAttribute("aria-valuemin", String(LIST_W_MIN)); }
+  return v;
+}
+let saveListWT;
+function saveListWidth(v) {
+  clearTimeout(saveListWT);
+  saveListWT = setTimeout(async () => {
+    try { S.settings = await call("save_settings", Object.assign({}, S.settings, { list_width: v })); } catch (_) { /* 저장 못 해도 지금 화면은 유지 */ }
+  }, 300);
+}
+(function bindSplitter() {
+  const sp = $("splitter"); if (!sp) return;
+  const list = document.querySelector(".filelist");
+  sp.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); sp.setPointerCapture(e.pointerId);
+    const left = list.getBoundingClientRect().left;
+    sp.classList.add("drag"); document.body.classList.add("resizing");
+    let last = null;
+    const move = (ev) => { last = setListWidth(ev.clientX - left); };
+    const up = () => {
+      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", up);
+      sp.classList.remove("drag"); document.body.classList.remove("resizing");
+      if (last) saveListWidth(last);
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  });
+  sp.addEventListener("dblclick", () => saveListWidth(setListWidth(LIST_W_DEFAULT)));
+  sp.addEventListener("keydown", (e) => {
+    const cur = list.getBoundingClientRect().width, step = e.shiftKey ? 60 : 20;
+    let v = null;
+    if (e.key === "ArrowLeft") v = cur - step; else if (e.key === "ArrowRight") v = cur + step; else if (e.key === "Home") v = LIST_W_DEFAULT;
+    if (v === null) return;
+    e.preventDefault(); saveListWidth(setListWidth(v));
+  });
+  window.addEventListener("resize", () => { if (S.settings) setListWidth(S.settings.list_width || LIST_W_DEFAULT); });
+})();
+
 async function init() {
   const info = S.info = await call("init");
   S.settings = info.settings;
   applyTheme(S.settings.theme);
+  setListWidth(S.settings.list_width || LIST_W_DEFAULT);
   S.settings.include_subfolders = true;          // 프로그램을 켤 때마다 하위 폴더 검사 체크
   document.querySelectorAll(".optSub").forEach((c) => (c.checked = true));
   $("verText").textContent = `${info.app} ${info.version} · 법령 기준일 ${info.law_base_date}` + (info.mode === "browser" ? " · 개발용 브라우저 모드" : "");
@@ -367,7 +412,7 @@ async function renderSummaryPane() {
   const top = await call("get_top_findings", 20);
   $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
-    <div class="tbl all"><div class="row" style="padding:10px 14px;border-bottom:1px solid var(--line)"><strong class="grow">위험도 높은 발견 위치</strong>
+    <div class="tbl all"><div class="row wrap" style="padding:10px 14px;border-bottom:1px solid var(--line);row-gap:6px"><strong class="grow" style="white-space:nowrap">위험도 높은 발견 위치</strong>
       <span class="muted small">${s.files_total === 1 ? "앞 20줄" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)</span>
       <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
       ${tableHead(true)}<div id="rows">${top.map((x) => rowHtml(x, true)).join("") || `<div class="empty">표시할 검출이 없습니다</div>`}</div></div>`;

@@ -146,7 +146,7 @@ button.kpi:hover { border-color: var(--accent); }
 
 /* 목록 + 상세 */
 .split { flex: 1; min-height: 0; display: flex; }
-.filelist { width: 360px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); }
+.filelist { width: var(--list-w, 360px); flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); }
 .tabs { display: flex; gap: 4px; padding: 10px 12px 6px; flex-wrap: wrap; }
 .tabs button { height: 30px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--surface); font-size: 12px; }
 .tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
@@ -259,6 +259,7 @@ table.plain th { color: var(--muted); }
 .toast.show { opacity: 1; }
 
 @media (max-width: 960px) {
+  .splitter { display: none; }
   .split { flex-direction: column; } .filelist { width: 100%; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
   .kgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tbl .th { display: none; } .tbl .tr, .tbl.all .tr { grid-template-columns: 1fr 1fr; }
@@ -294,3 +295,10 @@ table.plain th { color: var(--muted); }
 .reveal .rv-ctx { color: var(--muted); }
 .reveal .rv-ctx mark { background: var(--warn-line); color: var(--text); border-radius: 3px; padding: 0 2px; }
 .reveal .rv-err { color: var(--danger); }
+
+/* 파일 목록 너비 조절 손잡이 */
+.splitter { flex: none; width: 7px; margin: 0 -3px; position: relative; z-index: 5; cursor: col-resize; touch-action: none; }
+.splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; transition: background .15s, width .15s, left .15s; }
+.splitter:hover::after, .splitter.drag::after, .splitter:focus-visible::after { background: var(--accent); width: 3px; left: 2px; }
+.splitter:focus-visible { outline: none; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
