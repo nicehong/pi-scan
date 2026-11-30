@@ -9,6 +9,7 @@ from .excel import extract_xls, extract_xlsx
 from .office import extract_docx, extract_hwpx, extract_pptx
 from .htmltext import extract_html
 from .legacy import extract_doc, extract_ppt
+from .video import extract_video
 from .subtitle import SUB_EXT, extract_subtitle
 from .text import extract_csv, extract_text
 
@@ -29,7 +30,8 @@ EXTRACTORS = {
 ARCHIVE_EXT = {".zip"}
 # 동영상: 내용은 검사하지 않지만 점검 공백이 보이도록 결과에 '검사하지 않음'으로 남긴다 (PLAN 2-A)
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".wmv", ".mkv", ".m4v", ".mpg", ".mpeg", ".webm", ".flv", ".3gp", ".mts", ".m2ts"}
-SUPPORTED_EXT = set(EXTRACTORS) | ARCHIVE_EXT | VIDEO_EXT
+EXTRACTORS.update({e: extract_video for e in VIDEO_EXT})      # 동영상: 부가 정보·내장 자막·화면 속 글자 (D-51)
+SUPPORTED_EXT = set(EXTRACTORS) | ARCHIVE_EXT
 TABLE_EXT = {".csv", ".tsv", ".xlsx", ".xlsm", ".xls"}
 
 # 설정 › 파일 형식에서 켜고 끄는 묶음 (D-48). (id, 이름, 확장자, 안내)
@@ -44,7 +46,7 @@ FILE_GROUPS = [
     ("html", "웹 문서", sorted(HTML_EXT - {".mht"}), ""),
     ("image", "이미지", sorted(IMAGE_EXT), "글자 인식으로 읽어 파일마다 몇 초씩 걸립니다 — 가장 느림"),
     ("subtitle", "자막", sorted(SUB_EXT), ""),
-    ("video", "동영상", sorted(VIDEO_EXT), "내용은 읽지 않고 결과에 '검사하지 않음'으로만 남깁니다"),
+    ("video", "동영상", sorted(VIDEO_EXT), "부가 정보·내장 자막·화면 속 글자를 검사합니다(아래 세부 설정). 화면 속 글자 인식은 느립니다"),
     ("zip", "압축", sorted(ARCHIVE_EXT), "안의 파일을 꺼내 검사합니다(안의 파일 형식은 이 설정을 따름, 압축 안의 압축은 2단계까지)"),
 ]
 GROUP_OF_EXT = {e: g for g, _, exts, _ in FILE_GROUPS for e in exts}

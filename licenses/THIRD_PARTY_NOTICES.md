@@ -25,3 +25,9 @@ PI-Scan 오픈소스 고지
 - Microsoft Edge WebView2 Runtime — Microsoft 소프트웨어 사용 조건 (Windows 구성요소, 별도 배포)
 
 빌드 시 build.bat 이 각 패키지의 라이선스 파일을 licenses/packages 폴더로 복사합니다.
+
+## PyAV 18.0.0 · FFmpeg (동영상 검사, D-51)
+- PyAV: BSD 3-Clause License — https://github.com/PyAV-Org/PyAV
+- PyAV 배포 묶음(wheel)에 들어 있는 FFmpeg 라이브러리: LGPL 2.1 이상 — https://ffmpeg.org/legal.html
+  PI-Scan 은 FFmpeg 를 고치지 않고 동적 라이브러리로 그대로 사용합니다. 각 라이선스 원문은 설치 폴더의
+  licenses/packages 아래(빌드 때 자동 수집)에 있습니다.

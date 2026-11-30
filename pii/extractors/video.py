@@ -1,0 +1,184 @@
+"""동영상 검사 (D-51): ① 부가 정보 ② 내장 자막 ③ 화면 속 글자. PyAV(FFmpeg) 사용.
+
+① 부가 정보: 제목·만든 사람·설명·촬영 위치(GPS) 등 파일과 트랙의 메타데이터를 '이름: 값' 한 줄씩 검사.
+② 내장 자막: 글자 자막 트랙(mov_text·SubRip·ASS 등)을 시간 순서로 꺼내 검사. 그림 자막(PGS·DVD)은 건너뜀.
+③ 화면 속 글자: 정해진 간격(기본 2초)마다 화면 1장을 뽑아, 앞서 글자 인식한 화면과 거의 같으면 건너뛰고
+   바뀐 화면만 글자 인식(OCR). 영상 1개당 글자 인식 상한(기본 600장)을 넘으면 그 뒤는 검사하지 않고 알린다.
+   영상은 처음부터 끝까지 차례로 풀어 읽는다(찾아가며 읽는 것보다 빠름: 1080p 10분 약 22초, 4코어).
+같은 설정으로 다시 읽으면 같은 순서·같은 레코드 번호가 나오므로 [검출 값 보기]도 동작한다.
+"""
+from __future__ import annotations
+
+import re
+
+from .base import CannotScan, Segment
+
+FRAME_NOTE = "동영상 화면 글자 인식(OCR) 결과"
+SKIP_META = {"major_brand", "minor_version", "compatible_brands", "encoder", "handler_name", "vendor_id",
+             "duration", "creation_time", "language", "_statistics_tags", "number_of_frames", "number_of_bytes",
+             "bps", "_statistics_writing_app", "_statistics_writing_date_utc"}
+META_NAME = {"title": "제목", "artist": "만든 사람", "author": "만든 사람", "album_artist": "만든 사람", "composer": "만든 사람",
+             "comment": "설명", "description": "설명", "synopsis": "설명", "copyright": "저작권", "location": "촬영 위치",
+             "com.apple.quicktime.location.iso6709": "촬영 위치", "com.apple.quicktime.author": "만든 사람",
+             "com.apple.quicktime.title": "제목", "com.apple.quicktime.description": "설명", "keywords": "키워드",
+             "location-eng": "촬영 위치", "xyz": "촬영 위치", "©xyz": "촬영 위치"}
+ISO6709 = re.compile(r"([+-]\d{1,2}(?:\.\d+)?)([+-]\d{1,3}(?:\.\d+)?)")
+
+
+def _ts(sec: float) -> str:
+    sec = max(0, int(sec))
+    return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+
+THUMB = (64, 36)
+PIX_DIFF, MIN_CHANGED = 40, 6     # 작은 회색 화면에서 밝기가 40 넘게 바뀐 점이 6개 이상이면 '바뀐 화면'
+
+
+def _thumb(frame) -> bytes:
+    """화면이 바뀌었는지 보려고 만든 64×36 회색 축소본 (numpy 없이 Pillow 로)."""
+    return frame.reformat(width=THUMB[0], height=THUMB[1], format="gray").to_image().tobytes()
+
+
+def _changed(a: bytes, b: bytes) -> bool:
+    n = 0
+    for x, y in zip(a, b):
+        if abs(x - y) > PIX_DIFF:
+            n += 1
+            if n >= MIN_CHANGED:
+                return True
+    return False
+
+
+def _meta_lines(container):
+    seen = set()
+    sources = [("", container.metadata)] + [(f"{s.type} 트랙 {s.index + 1} ", s.metadata) for s in container.streams]
+    for prefix, md in sources:
+        for k, v in (md or {}).items():
+            key = k.lower()
+            if key in SKIP_META or key.startswith("_statistics") or not str(v).strip():
+                continue
+            name = META_NAME.get(key, k)
+            val = str(v).strip()
+            if name == "촬영 위치":
+                m = ISO6709.search(val)
+                if m:
+                    val = f"(GPS 위도·경도) {float(m.group(1)):.4f}, {float(m.group(2)):.4f}"
+            if (name, val) in seen:
+                continue
+            seen.add((name, val))
+            # '만든 사람' 칸은 사람 이름이 들어가는 자리이므로 성명 표지를 붙여 이름 규칙이 적용되게 한다(이 칸에만)
+            label = f"{name} 성명" if name == "만든 사람" else name
+            yield f"{prefix}{name}", f"{label}: {val}"
+
+
+def _sub_text(sub) -> list[str]:
+    """자막 한 개 → 줄 목록. PyAV 18 은 AssSubtitle(dialogue), 예전 판은 rects(text·ass)."""
+    raw = []
+    if hasattr(sub, "dialogue"):
+        raw.append(sub.dialogue or b"")
+    elif getattr(sub, "type", None) in (b"bitmap", "bitmap"):
+        return []
+    for r in getattr(sub, "rects", None) or []:
+        t = getattr(r, "text", b"") or b""
+        if not t and getattr(r, "ass", None):
+            t = r.ass
+            t = t.split(b",", 8)[-1] if isinstance(t, bytes) else t.split(",", 8)[-1]
+        raw.append(t)
+    out = []
+    for t in raw:
+        if isinstance(t, bytes):
+            t = t.decode("utf-8", errors="replace")
+        t = re.sub(r"\{[^}]*\}", "", t).replace("\\N", "\n").replace("\\n", "\n")
+        t = re.sub(r"<[^>]+>", "", t)
+        out += [ln.strip() for ln in t.splitlines() if ln.strip()]
+    return out
+
+
+def extract_video(path: str, settings: dict):
+    """설정: video_meta·video_subs·video_frames(켬/끔), video_frame_interval(초), video_max_frames(장)."""
+    try:
+        import av
+    except ImportError:
+        raise CannotScan("동영상 구성요소(PyAV)가 없음")
+    report = settings.get("_video_report")
+    do_meta = settings.get("video_meta", True)
+    do_subs = settings.get("video_subs", True)
+    do_frames = settings.get("video_frames", True) and settings.get("ocr_enabled", True)
+    interval = max(0.5, float(settings.get("video_frame_interval", 2)))
+    max_ocr = max(1, int(settings.get("video_max_frames", 600)))
+    try:
+        container = av.open(path)
+    except Exception as e:
+        raise CannotScan(f"동영상을 열 수 없음 — 손상·암호화되었거나 지원하지 않는 형식 ({type(e).__name__})")
+    rid = 0
+    try:
+        if do_meta:
+            for base, text in _meta_lines(container):
+                rid += 1
+                yield Segment(f"부가 정보 '{base}'", text, rid, "항목")
+        # 글자 자막 트랙 (그림 자막은 건너뜀)
+        subs, tags = [], {}
+        all_subs = list(container.streams.subtitles)
+        for st in all_subs if do_subs else []:
+            lang = (st.metadata or {}).get("language", "")
+            tag = f"내장 자막({lang})" if lang and lang != "und" and len(all_subs) > 1 else "내장 자막"
+            if st.codec_context.name in ("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"):
+                if report is not None:
+                    report.append(f"{tag}: 그림 자막이라 글자로 읽지 않음")
+                continue
+            subs.append(st)
+            tags[st.index] = tag
+        vs = container.streams.video[0] if (do_frames and container.streams.video) else None
+        if not subs and vs is None:
+            if not do_frames and report is not None and container.streams.video:
+                report.append("화면 속 글자는 검사하지 않음 (설정에서 꺼짐)")
+            return
+        if vs is not None:
+            from .binary import ocr_lines
+            vs.thread_type = "AUTO"
+        nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
+        # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
+        for pkt in container.demux(*(subs + ([vs] if vs is not None else []))):
+            st = pkt.stream
+            if st.type == "subtitle":
+                if pkt.pts is None:
+                    continue
+                t0 = float(pkt.pts * st.time_base)
+                for sub in pkt.decode():
+                    for i, ln in enumerate(_sub_text(sub), 1):
+                        rid += 1
+                        yield Segment(f"{tags[st.index]} {_ts(t0)} ({i}번째 줄)", ln, rid, "줄")
+                continue
+            if stopped_at is not None:
+                continue                                        # 상한에 닿은 뒤에는 자막만 계속 읽는다
+            for frame in pkt.decode():
+                t = frame.time
+                if t is None or t < nxt:
+                    continue
+                nxt = t + interval
+                sampled += 1
+                h = _thumb(frame)
+                if last is not None and not _changed(h, last):
+                    continue                                    # 앞서 읽은 화면과 거의 같음
+                if done >= max_ocr:
+                    stopped_at = t
+                    break
+                last = h
+                done += 1
+                n = 0
+                for line in ocr_lines(frame.to_image(), settings):
+                    if not line.strip():
+                        continue
+                    n += 1
+                    rid += 1
+                    yield Segment(f"화면 {_ts(t)} ({n}번째 줄)", line, rid, "줄", notes=[(0, len(line), FRAME_NOTE)])
+        if report is not None and vs is not None:
+            report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
+            if stopped_at is not None:
+                report.append(f"글자 인식 상한({max_ocr}장)에 닿아 {_ts(stopped_at)} 이후 화면은 검사하지 않음")
+        elif report is not None and container.streams.video:
+            report.append("화면 속 글자는 검사하지 않음 (설정에서 꺼짐)")
+    except av.error.FFmpegError as e:
+        raise CannotScan(f"동영상을 끝까지 읽지 못함 ({type(e).__name__})")
+    finally:
+        container.close()

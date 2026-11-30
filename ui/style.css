@@ -312,3 +312,10 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .warn-t { color: var(--warn); }
 .zipskip summary { cursor: pointer; font-weight: 600; }
 .zipskip ul { margin: 8px 0 0; padding-left: 20px; line-height: 1.7; word-break: break-all; }
+
+/* 동영상 세부 설정 */
+.vidopts { margin: 0 0 6px 30px; padding: 8px 12px; border-left: 3px solid var(--line2); background: var(--surface2); border-radius: 0 6px 6px 0; }
+.vidopts .check { display: flex; gap: 6px; align-items: baseline; margin: 4px 0; flex-wrap: wrap; }
+.vidopts .vidframe { gap: 8px; margin: 6px 0 4px 22px; align-items: center; }
+.vidopts .vidframe input { width: 80px; }
+.vidopts .muted.small { margin: 6px 0 0; }

@@ -121,7 +121,28 @@ function renderFileTypes(on) {
   const defs = (S.info && S.info.file_groups) || [];
   const set = on ? new Set(on) : new Set(defs.map((g) => g.id));
   $("ftList").innerHTML = defs.map((g) => `<label class="check ft"><input type="checkbox" data-ft="${g.id}" ${set.has(g.id) ? "checked" : ""}>
-      <span><b>${esc(g.name)}</b> <span class="muted small">${esc(g.exts.join(" "))}</span>${g.note ? `<br><span class="small ${g.id === "image" ? "warn-t" : "muted"}">${esc(g.note)}</span>` : ""}</span></label>`).join("");
+      <span><b>${esc(g.name)}</b> <span class="muted small">${esc(g.exts.join(" "))}</span>${g.note ? `<br><span class="small ${g.id === "image" ? "warn-t" : "muted"}">${esc(g.note)}</span>` : ""}</span></label>
+      ${g.id === "video" ? videoOptsHtml() : ""}`).join("");
+  const vb = document.querySelector('#ftList [data-ft="video"]');
+  const sync = () => { document.querySelectorAll("#vidOpts input, #vidOpts select").forEach((x) => (x.disabled = !vb.checked)); syncFrames(); };
+  const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMax").disabled = !on; };
+  if (vb) { vb.onchange = sync; $("vidFrames").onchange = syncFrames; sync(); }
+}
+// 동영상 세부 설정 (D-51)
+function videoOptsHtml() {
+  const s = S.settings || {}, iv = s.video_frame_interval || 2;
+  return `<div class="vidopts" id="vidOpts">
+    <label class="check"><input type="checkbox" id="vidMeta" ${s.video_meta !== false ? "checked" : ""}> 부가 정보 <span class="muted small">제목·만든 사람·설명·촬영 위치(GPS) — 빠름</span></label>
+    <label class="check"><input type="checkbox" id="vidSubs" ${s.video_subs !== false ? "checked" : ""}> 내장 자막 <span class="muted small">영상 파일 안에 든 글자 자막 — 빠름</span></label>
+    <label class="check"><input type="checkbox" id="vidFrames" ${s.video_frames !== false ? "checked" : ""}> 화면 속 글자 <span class="small warn-t">글자 인식 — 느림 (1시간 영상 약 3~10분)</span></label>
+    <div class="row wrap vidframe">
+      <label for="vidInterval" class="small">화면 뽑는 간격</label>
+      <select id="vidInterval">${[1, 2, 3, 5, 10, 30].map((n) => `<option value="${n}" ${+iv === n ? "selected" : ""}>${n}초마다${n === 2 ? " (기본)" : n === 1 ? " (가장 꼼꼼, 가장 느림)" : n >= 10 ? " (빠름, 짧게 나온 화면은 놓칠 수 있음)" : ""}</option>`).join("")}</select>
+      <label for="vidMax" class="small">영상 1개당 글자 인식 상한</label>
+      <span class="inl"><input id="vidMax" type="number" min="10" max="100000" value="${s.video_max_frames || 600}"> 장</span>
+    </div>
+    <p class="muted small">앞 화면과 거의 같은 화면은 건너뛰고 바뀐 화면만 읽습니다. '이미지·스캔 PDF 속 글자 읽기'(CSV·글자 인식 탭)를 끄면 화면 속 글자도 읽지 않습니다.</p>
+  </div>`;
 }
 function readFileTypes() {
   const boxes = [...document.querySelectorAll("#ftList [data-ft]")];
@@ -414,7 +435,7 @@ function nextSteps(s) {
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
   if (s.skipped_by_type_total) out.push(`<li><span class="lab info">형식 제외</span><span>설정 › 파일 형식에서 끈 형식의 파일 ${fmt(s.skipped_by_type_total)}개는 검사하지 않았습니다 (${esc(s.skipped_by_type.map((x) => `${x.name} ${fmt(x.count)}`).join(", "))}).</span></li>`);
-  if (s.files_video) out.push(`<li><span class="lab info">동영상</span><span>동영상 ${fmt(s.files_video)}개는 장면 속 글자를 검사하지 않았습니다(같은 이름의 자막 파일은 검사함). 화면 녹화·교육 영상에 명단 등이 나올 수 있으면 직접 확인하세요.</span></li>`);
+  if (s.files_video) out.push(`<li><span class="lab info">동영상</span><span>동영상 ${fmt(s.files_video)}개는 검사하지 않았습니다(설정 › 파일 형식에서 동영상 검사를 모두 끔). 같은 이름의 자막 파일은 따로 검사합니다.</span></li>`);
   const other = s.files_skipped - (s.files_protected || 0) - (s.files_video || 0);
   if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
   if (s.files_removed || s.files_excepted) out.push(`<li><span class="lab info">조치 현황</span><span>조치 완료 ${fmt(s.files_removed || 0)}개 · 예외 ${fmt(s.files_excepted || 0)}개${s.fp_total ? ` · 오탐 처리 ${fmt(s.fp_total)}건` : ""} — 내용은 엑셀 '조치 이력' 시트에 남습니다.</span></li>`);
@@ -641,7 +662,8 @@ async function renderFilePane(index) {
   // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50)
   const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
       <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${esc(z.reason)}</li>`).join("")}</ul></details>` : "";
-  $("pane").innerHTML = head + zipNote + typeChips(list, S.pane.type, f.counts) +
+  const vidNote = f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "";
+  $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts) +
     filtersHtml(list.map((t) => ({ id: t.id, name: t.name, n: f.counts[t.id] }))) +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
       <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>
@@ -905,6 +927,11 @@ $("setSave").onclick = async () => {
     neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     allow_reveal: $("setReveal").checked,
     file_groups: readFileTypes(),
+    video_meta: $("vidMeta") ? $("vidMeta").checked : true,
+    video_subs: $("vidSubs") ? $("vidSubs").checked : true,
+    video_frames: $("vidFrames") ? $("vidFrames").checked : true,
+    video_frame_interval: $("vidInterval") ? +$("vidInterval").value : 2,
+    video_max_frames: $("vidMax") ? Math.max(10, parseInt($("vidMax").value, 10) || 600) : 600,
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
   });

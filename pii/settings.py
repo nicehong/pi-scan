@@ -77,8 +77,16 @@ DEFAULTS = {
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
     "allow_reveal": True,
     "list_width": 360,
-    "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "file_groups": None,
+    "video_meta": True,                   # 동영상 부가 정보(제목·만든 사람·촬영 위치 등) (D-51)
+    "video_subs": True,                   # 동영상 내장 자막
+    "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)
+    "video_frame_interval": 2,            # 화면 뽑는 간격(초)
+    "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
 }
+
+
+VIDEO_INTERVALS = (1, 2, 3, 5, 10, 30)   # 설정에서 고를 수 있는 화면 간격(초)
 
 
 def defaults() -> dict:
@@ -102,6 +110,17 @@ def normalize(s: dict | None) -> dict:
         from .extractors import FILE_GROUPS
         valid = [g for g, _, _, _ in FILE_GROUPS]
         out["file_groups"] = [g for g in valid if g in set(out["file_groups"] or [])]
+    try:
+        out["video_frame_interval"] = float(out["video_frame_interval"])
+    except (TypeError, ValueError):
+        out["video_frame_interval"] = 2
+    if out["video_frame_interval"] not in VIDEO_INTERVALS:
+        out["video_frame_interval"] = 2
+    out["video_frame_interval"] = int(out["video_frame_interval"]) if float(out["video_frame_interval"]).is_integer() else out["video_frame_interval"]
+    try:
+        out["video_max_frames"] = max(10, min(100000, int(out["video_max_frames"])))
+    except (TypeError, ValueError):
+        out["video_max_frames"] = 600
     try:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):

@@ -106,7 +106,7 @@ class ZipContents(unittest.TestCase):
         self.assertIn(("mobile", "안쪽.zip › 속/메모.txt › 1번째 줄"), locs)   # 압축 안의 압축
         skipped = {x["name"]: x["reason"] for x in r["zip_skipped"]}
         self.assertIn("끈 형식", skipped["사진.png"])
-        self.assertIn("동영상", skipped["영상.mp4"])
+        self.assertIn("끈 형식", skipped["영상.mp4"])              # 이 시험은 동영상 형식을 꺼 둠
         # 임시로 꺼낸 파일이 남지 않음
         left = [n for n in set(os.listdir(tempfile.gettempdir())) - self.before if n.startswith("piscan_")]
         self.assertEqual(left, [])

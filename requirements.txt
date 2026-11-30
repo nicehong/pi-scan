@@ -10,3 +10,4 @@ charset-normalizer==3.5.1
 pyzipper==0.4.0          # 암호화 보관(AES-256 zip), MIT
 pycryptodomex==3.24.2    # pyzipper 의 AES 구현, BSD·Public Domain
 pyinstaller==6.22.3
+av==18.0.0                # 동영상 부가 정보·내장 자막·화면 읽기 (FFmpeg 포함, D-51)

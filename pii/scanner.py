@@ -70,14 +70,16 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
         res["mtime"] = st.st_mtime
-        if ext in VIDEO_EXT:
-            res["video"] = True
+        video = ext in VIDEO_EXT
+        if video:
             base = os.path.splitext(long_path(path))[0]
             subs = [os.path.basename(base + e) for e in sorted(SUB_EXT) if os.path.exists(base + e)]
-            raise CannotScan("검사하지 않음 — 동영상 (장면 속 글자는 검사하지 않음)"
-                             + (f" · 같은 이름의 자막 {', '.join(subs)} 은 함께 검사됨" if subs else ""))
+            sub_note = f" · 같은 이름의 자막 {', '.join(subs)} 은 따로 검사됨" if subs else ""
+            if not (settings.get("video_meta", True) or settings.get("video_subs", True) or settings.get("video_frames", True)):
+                res["video"] = True
+                raise CannotScan("검사하지 않음 — 동영상 (설정에서 동영상 검사를 모두 끔)" + sub_note)
         limit = int(settings["max_file_mb"]) * 1024 * 1024
-        if st.st_size > limit:
+        if st.st_size > limit and not video:     # 동영상은 차례로 풀어 읽어 메모리를 적게 쓰므로 크기 상한을 두지 않는다
             raise CannotScan(f"파일 크기 상한({settings['max_file_mb']}MB) 초과")
         if st.st_size == 0:
             res["message"] = "빈 파일 (0바이트)"
@@ -106,7 +108,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         segs = 0
         recent: list[str] = []
         zip_report: list = []
+        video_report: list = []
         src_settings = dict(settings, _zip_report=zip_report) if ext in ARCHIVE_EXT else settings
+        if video:
+            src_settings = dict(settings, _video_report=video_report)
         member = None
         for seg in iter_segments(long_path(path), src_settings):
             segs += 1
@@ -175,6 +180,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows_by_type[t]}행" for t in hit)
         if segs == 0:
             res["message"] = "읽을 수 있는 글자가 없음"
+        if video:
+            res["video_scanned"] = True
+            res["video_report"] = video_report
+            if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
+                res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
         if ext in ARCHIVE_EXT:
             res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
             if zip_report:
