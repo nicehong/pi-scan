@@ -275,6 +275,89 @@ class Extractors(unittest.TestCase):
         self.assertIn("엑셀 숫자형에서 앞 0 복원", f["evidence"])
 
 
+# ====================================================================== DRM·일시 중지·열지 못한 폴더 (D-27·D-29)
+class DrmPauseDirs(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _w(self, name, data: bytes):
+        p = os.path.join(self.tmp, name)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return p
+
+    def test_drm_and_encrypted_files_are_not_clean(self):
+        from pii.scanner import scan_file
+        cases = {"a.txt": os.urandom(8000), "b.csv": os.urandom(8000), "c.docx": os.urandom(5000),
+                 "d.hwp": b"FASOO" + os.urandom(5000), "e.pdf": os.urandom(5000), "f.png": os.urandom(3000)}
+        for name, data in cases.items():
+            r = scan_file(self._w(name, data), defaults())
+            self.assertEqual(r["status"], "cannot", name)
+            self.assertTrue(r["protected"], name)
+            self.assertIn("암호화", r["message"], name)
+        r = scan_file(self._w("g.hwp", b"FASOO" + os.urandom(5000)), defaults())
+        self.assertIn("Fasoo", r["message"])
+
+    def test_normal_text_not_flagged(self):
+        from pii.scanner import scan_file
+        txt = ("개인정보 보호 업무 안내 연락처 010-1234-5678 " * 500).encode("cp949")
+        r = scan_file(self._w("n.txt", txt), defaults())
+        self.assertEqual(r["status"], "detected")
+        self.assertFalse(r["protected"])
+
+    def _pause_resume(self, workers, nfiles):
+        import time as _t
+        from pii.scanner import Scanner
+        for i in range(nfiles):
+            self._w(f"f{i:03d}.txt", ("연락처 010-1234-5678\n" * 3000).encode("utf-8"))
+        s = defaults()
+        s["workers"] = workers
+        sc = Scanner()
+        sc.start([self.tmp], s)
+        while sc.progress()["done"] < 1 and sc.running:
+            _t.sleep(0.01)
+        sc.pause()
+        _t.sleep(0.6)
+        done_at_pause = len(sc.files)
+        _t.sleep(1.0)
+        self.assertEqual(sc.progress()["state"], "paused" if sc.running else sc.state)
+        if sc.running:
+            self.assertLessEqual(len(sc.files) - done_at_pause, workers * 2)   # 진행 중이던 것만 끝남
+        el1 = sc.progress()["elapsed"]
+        _t.sleep(0.5)
+        self.assertAlmostEqual(sc.progress()["elapsed"], el1, delta=0.2)           # 일시 중지 시간은 빼고 셈
+        sc.resume()
+        sc.wait(120)
+        self.assertEqual(sc.state, "done")
+        self.assertEqual(len(sc.files), nfiles)                                     # 하나도 빠지지 않음
+
+    def test_pause_resume_single_process(self):
+        self._pause_resume(1, 30)
+
+    def test_pause_resume_process_pool(self):
+        self._pause_resume(2, 40)
+
+    def test_unreadable_dirs_recorded_and_exported(self):
+        from pii.exporter import export
+        from pii.scanner import Scanner
+        self._w("a.txt", "연락처 010-1234-5678".encode())
+        sc = Scanner()
+        sc.start([self.tmp], defaults())
+        sc.wait()
+        sc._dir_error(PermissionError(13, "Permission denied", os.path.join(self.tmp, "잠긴폴더")))
+        s = sc.summary()
+        self.assertEqual(s["unreadable_dirs_total"], 1)
+        self.assertEqual(s["unreadable_dirs"][0]["reason"], "접근 권한 없음")
+        import openpyxl
+        out = export(sc, os.path.join(self.tmp, "r.xlsx"))
+        wb = openpyxl.load_workbook(out)
+        self.assertIn("검사 못한 폴더", wb.sheetnames)
+        self.assertEqual(wb["검사 못한 폴더"]["B2"].value, "접근 권한 없음")
+
+
 # ====================================================================== OCR 묶음 경로 (D-26)
 class BundledOcr(unittest.TestCase):
     def test_tessdata_passed_by_env_not_quoted_config(self):

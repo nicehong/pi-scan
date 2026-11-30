@@ -397,6 +397,12 @@ def make_edge():
         fh.write("가" * 450_000 + f" 연락처 {mob} " + "나" * 10)
     s = 450_000 + len(" 연락처 ")
     add(p, expect=[{"type": "mobile", "loc": f"1번째 줄, {s + 1}~{s + len(mob)}번째 글자", "grade": "sure"}])
+    # DRM 이 걸린 파일 흉내 (머리 표시 + 무작위 바이트) — 실제 Fasoo 형식이 아니라 동작 확인용
+    for name in ("96_DRM문서.docx", "97_DRM메모.txt", "98_DRM명단.csv"):
+        p = os.path.join(OUT, name)
+        with open(p, "wb") as fh:
+            fh.write(b"<!-- FasooSecureContainer (simulated) -->" + R.randbytes(30000))
+        add(p, status="cannot", expect=[], message="암호화")
     # 260자 초과 긴 경로
     d = os.path.join(OUT, "long", *(["아주긴폴더이름_" + "가" * 20] * 8))
     os.makedirs(lp(d), exist_ok=True)

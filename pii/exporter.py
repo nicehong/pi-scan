@@ -63,7 +63,9 @@ def summary_rows(scanner):
             ["가려진 값(조치 완료로 보임, 검출 건수 제외)", s["masked_total"]],
             ["개인정보파일 가능성 파일", s["pii_files"]],
             ["민감정보 동반 파일", s["sensitive_files"]],
-            ["상세 기록 상한에 걸린 파일", s["truncated_files"]], [], ["분류별 건수", ""]]
+            ["상세 기록 상한에 걸린 파일", s["truncated_files"]],
+            ["DRM·암호화로 읽지 못한 파일", s.get("files_protected", 0)],
+            ["열지 못한 폴더 (권한 없음 등)", s.get("unreadable_dirs_total", 0)], [], ["분류별 건수", ""]]
     for c in ("A", "B", "C", "D", "E", "X"):
         if s["by_category"].get(c):
             rows.append([f"  {c} {CATEGORIES[c]['name']} (위험도 {CATEGORIES[c]['risk']})", s["by_category"][c]])
@@ -109,6 +111,9 @@ def export_xlsx(scanner, path: str):
            "최고 위험도", "검사 못한 사유", "비고", "크기(바이트)", "처리 시간(초)"],
           file_rows(scanner, type_ids), [60, 28, 10, 10, 10] + [12] * len(type_ids) + [8, 10, 8, 10, 14, 30, 16, 10, 30, 30, 14, 12])
     sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 60, 16, 14, 50])
+    sheet("검사 못한 폴더", ["폴더", "사유"],
+          ([d["path"], d["reason"]] for d in scanner.unreadable_dirs) if scanner.unreadable_dirs
+          else [["(없음)", ""]], [90, 30])
     law = [[a, b, c] for a, b, c in LAW_TABLE] + [[], ["항목", "근거 조문 요지", "분류"]]
     law += [[TYPE_NAMES[t.id], type_basis(t.id), f"{t.category} {CATEGORIES[t.category]['name']}"] for t in TYPE_MAP.values()]
     law += [[], ["법령 기준일", LAW_BASE_DATE, LAW_VERSIONS]]
@@ -135,7 +140,7 @@ def export_csv(scanner, path: str):
 
 def export_json(scanner, path: str):
     data = {"app": f"{APP_NAME} {VERSION}", "law_base_date": LAW_BASE_DATE, "summary": scanner.summary(),
-            "files": [dict(f) for f in scanner.files]}
+            "files": [dict(f) for f in scanner.files], "unreadable_dirs": list(scanner.unreadable_dirs)}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
 

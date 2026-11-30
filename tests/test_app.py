@@ -60,5 +60,35 @@ class ApiTest(unittest.TestCase):
         self.assertIn("error", self.api.open_file("/etc/passwd"))
 
 
+class ApiV3Test(unittest.TestCase):
+    def setUp(self):
+        self.api = app.Api("browser")
+
+    def test_drives_and_describe(self):
+        drives = self.api.list_drives()
+        self.assertTrue(drives and all({"path", "name", "kind", "ready"} <= set(d) for d in drives))
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "a.txt")
+        open(f, "w").close()
+        kinds = {x["path"]: x["kind"] for x in self.api.describe_paths([d, f, os.path.join(d, "없음")])}
+        self.assertEqual(kinds[d], "폴더")
+        self.assertEqual(kinds[f], "파일")
+        self.assertEqual(kinds[os.path.join(d, "없음")], "없음")
+
+    def test_pause_resume_api_and_theme_setting(self):
+        self.assertEqual(self.api.pause_scan()["paused"], False)     # 검사 중이 아니면 일시 중지 안 됨
+        s = self.api.get_settings()
+        s["theme"] = "dark"
+        self.assertEqual(self.api.save_settings(s)["theme"], "dark")
+        s["theme"] = "이상한값"
+        self.assertEqual(self.api.save_settings(s)["theme"], "auto")
+
+    def test_inline_ui_has_no_external_refs(self):
+        html = app.build_inline_ui()
+        self.assertNotIn('src="app.js"', html)
+        self.assertNotIn('href="style.css"', html)
+        self.assertIn('id="boot"', html)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import os
 import stat
 import threading
 import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
@@ -14,6 +15,7 @@ from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
 from .extractors import FORMAT_NAME, SUPPORTED_EXT, TABLE_EXT, CannotScan, iter_segments
 from .extractors.base import from_extended, long_path, to_extended
+from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
@@ -34,15 +36,16 @@ def _detector(settings: dict):
     return _cache["det"], _cache["sens"]
 
 
-def scan_file(path: str, settings: dict) -> dict:
-    """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다."""
+def scan_file(path: str, settings: dict, control=None) -> dict:
+    """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다.
+    control: 같은 프로세스에서 검사할 때 일시 중지·중지를 파일 도중에도 반영하기 위한 Scanner (작업자 프로세스는 None)"""
     t0 = time.time()
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1].lower()
     res = {"path": path, "name": name, "ext": ext, "format": FORMAT_NAME.get(ext, ext), "size": 0,
            "status": "clean", "message": "", "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
            "findings": [], "truncated": False, "record_combos": 0, "is_pii_file": False, "elapsed": 0.0,
-           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0}
+           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False}
     try:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
@@ -53,6 +56,10 @@ def scan_file(path: str, settings: dict) -> dict:
         if st.st_size == 0:
             res["message"] = "빈 파일 (0바이트)"
             return _finish(res, t0)
+        reason = check_protected(long_path(path), ext)
+        if reason:
+            res["protected"] = True
+            raise CannotScan(reason)
         det, sens = _detector(settings)
         min_order = GRADE_ORDER[settings["min_grade"]]
         cap = int(settings.get("max_findings_per_file", 2000))
@@ -62,6 +69,10 @@ def scan_file(path: str, settings: dict) -> dict:
         segs = 0
         for seg in iter_segments(long_path(path), settings):
             segs += 1
+            if control is not None:
+                control._wait_if_paused()
+                if control.cancel_event.is_set():
+                    break
             found = det.scan(seg.text, seg.header_at, seg.cells_for_header())
             if not found:
                 continue
@@ -148,6 +159,7 @@ class Scanner:
         self.lock = threading.Lock()
         self.thread: Optional[threading.Thread] = None
         self.cancel_event = threading.Event()
+        self.pause_event = threading.Event()     # 설정되어 있으면 일시 중지 상태
         self._reset()
 
     def _reset(self):
@@ -159,6 +171,9 @@ class Scanner:
         self.total = 0
         self.started_at = self.finished_at = 0.0
         self.listed = 0
+        self.paused_total = 0.0
+        self.pause_started = 0.0
+        self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
 
     @property
     def running(self) -> bool:
@@ -173,11 +188,48 @@ class Scanner:
         self.options = normalize(settings)
         self.targets = list(paths)
         self.cancel_event.clear()
+        self.pause_event.clear()
         self.thread = threading.Thread(target=self._run, args=(on_progress, on_done, on_error), daemon=True)
         self.thread.start()
 
     def cancel(self):
         self.cancel_event.set()
+        self.resume()            # 일시 중지 중이어도 바로 멈출 수 있게
+
+    def pause(self):
+        """일시 중지: 새 파일을 시작하지 않는다. 한 프로세스로 검사 중인 파일은 그 자리에서 멈추고,
+        여러 작업자로 검사 중인 파일은 그 파일까지 마친 뒤 멈춘다."""
+        if self.running and not self.pause_event.is_set():
+            self.pause_started = time.time()
+            self.pause_event.set()
+
+    def resume(self):
+        if self.pause_event.is_set():
+            self.paused_total += time.time() - self.pause_started
+            self.pause_started = 0.0
+            self.pause_event.clear()
+
+    @property
+    def paused(self) -> bool:
+        return self.pause_event.is_set()
+
+    def _wait_if_paused(self):
+        while self.pause_event.is_set() and not self.cancel_event.is_set():
+            time.sleep(0.1)
+
+    def _elapsed(self) -> float:
+        if not self.started_at:
+            return 0.0
+        end = self.finished_at or time.time()
+        paused_now = (time.time() - self.pause_started) if self.pause_event.is_set() else 0.0
+        return max(0.0, end - self.started_at - self.paused_total - paused_now)
+
+    def _dir_error(self, e: OSError):
+        reason = "접근 권한 없음" if isinstance(e, PermissionError) else (e.strerror or type(e).__name__)
+        with self.lock:
+            if len(self.unreadable_dirs) < 5000:
+                self.unreadable_dirs.append({"path": from_extended(str(e.filename or "")), "reason": reason})
+        log.info("dir_error path=%s err=%s", from_extended(str(e.filename or "")), type(e).__name__)
 
     def wait(self, timeout=None):
         if self.thread:
@@ -219,8 +271,9 @@ class Scanner:
                     seen.add(t)
                     out.append(t)  # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
             elif os.path.isdir(t):
-                for root, dirs, files in os.walk(to_extended(t), onerror=lambda e: None):
+                for root, dirs, files in os.walk(to_extended(t), onerror=self._dir_error):
                     root = from_extended(root)   # 화면·결과에는 일반 경로 (읽을 때 다시 long_path 적용)
+                    self._wait_if_paused()
                     if self.cancel_event.is_set():
                         break
                     self.current = root
@@ -253,24 +306,40 @@ class Scanner:
 
             if workers <= 1 or len(paths) <= 2:
                 for p in paths:
+                    while self.paused and not self.cancel_event.is_set():
+                        tick()
+                        time.sleep(0.1)
                     if self.cancel_event.is_set():
                         break
                     self.current = p
                     tick()
-                    self._add(scan_file(p, opts))
+                    self._add(scan_file(p, opts, control=self))
                     tick()
             else:
                 # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
                 ctx = multiprocessing.get_context("spawn")
                 with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
-                    pending = {}
-                    it = iter(paths)
-                    # 한꺼번에 다 넣지 않고 작업자 수의 4배만큼 유지 → 취소가 빠르고 메모리 절약
-                    for p in it:
-                        pending[ex.submit(scan_file, p, opts)] = p
-                        if len(pending) >= workers * 4:
-                            break
-                    while pending:
+                    remaining = deque(paths)       # 아직 맡기지 않은 파일
+                    pending: dict = {}             # 작업자에게 맡긴 파일
+                    # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
+                    queue_limit = workers * 2
+                    while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
+                        if self.cancel_event.is_set() or self.paused:
+                            # 아직 시작 전인 작업은 되돌려 둔다 (일시 중지면 재개 때 다시 맡김)
+                            for fut in list(pending):
+                                if fut.cancel():
+                                    back = pending.pop(fut)
+                                    if not self.cancel_event.is_set():
+                                        remaining.appendleft(back)
+                        else:
+                            while remaining and len(pending) < queue_limit:
+                                p = remaining.popleft()
+                                pending[ex.submit(scan_file, p, opts)] = p
+                        if not pending:
+                            # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
+                            tick()
+                            time.sleep(0.1)
+                            continue
                         done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
                         for fut in done:
                             p = pending.pop(fut)
@@ -282,16 +351,8 @@ class Scanner:
                                                    "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
                                                    "findings": [], "truncated": False, "record_combos": 0,
                                                    "is_pii_file": False, "masked_count": 0, "sensitive": [],
-                                                   "max_risk": "", "a_count": 0}, time.time()))
+                                                   "max_risk": "", "a_count": 0, "protected": False}, time.time()))
                             self.current = p
-                            if not self.cancel_event.is_set():
-                                nxt = next(it, None)
-                                if nxt:
-                                    pending[ex.submit(scan_file, nxt, opts)] = nxt
-                        if self.cancel_event.is_set():
-                            for fut in list(pending):
-                                if fut.cancel():
-                                    pending.pop(fut)
                         tick()
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
@@ -318,9 +379,10 @@ class Scanner:
         with self.lock:
             done = len(self.files)
             found = sum(f["total"] for f in self.files)
-        return {"state": self.state, "current": self.current, "done": done, "total": self.total,
-                "listed": self.listed, "findings": found,
-                "elapsed": round((self.finished_at or time.time()) - self.started_at, 1) if self.started_at else 0}
+        state = "paused" if (self.pause_event.is_set() and self.running) else self.state
+        return {"state": state, "current": self.current, "done": done, "total": self.total,
+                "listed": self.listed, "findings": found, "unreadable_dirs": len(self.unreadable_dirs),
+                "elapsed": round(self._elapsed(), 1)}
 
     def summary(self) -> dict:
         with self.lock:
@@ -356,8 +418,11 @@ class Scanner:
             "sensitive_tags": sorted({t for f in files for t in f["sensitive"]}),
             "pii_files": sum(1 for f in files if f["is_pii_file"]),
             "truncated_files": sum(1 for f in files if f["truncated"]),
+            "files_protected": sum(1 for f in files if f.get("protected")),
+            "unreadable_dirs": list(self.unreadable_dirs[:200]),
+            "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,
-            "elapsed": round((self.finished_at or time.time()) - self.started_at, 2) if self.started_at else 0,
+            "elapsed": round(self._elapsed(), 2),
         }
 
     def file_rows(self) -> list[dict]:

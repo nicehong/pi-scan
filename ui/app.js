@@ -1,11 +1,14 @@
-/* PI-SCAN 화면 동작. Python 과는 pywebview js_api(데스크톱) 또는 로컬 API(개발용 브라우저 모드)로 통신한다. */
+/* PI-SCAN 화면 동작 (화면 개편판).
+   Python 과는 pywebview js_api(데스크톱) 또는 로컬 API(개발용 브라우저 모드)로 통신한다. */
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString("ko-KR");
+const baseName = (p) => String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+const dirName = (p) => { const s = String(p); const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/")); return i > 0 ? s.slice(0, i) : s; };
 const GRADE = { sure: ["●", "확실"], likely: ["◐", "가능성 높음"], suspect: ["○", "의심"] };
-const gradeSym = (g) => `<span class="g-${g}" title="${GRADE[g][1]}">${GRADE[g][0]}<span class="sr"> ${GRADE[g][1]}</span></span>`;
-const baseName = (p) => String(p).split(/[\\/]/).pop();
+const gradeCell = (g) => `<span class="g-${g}">${GRADE[g][0]} ${GRADE[g][1]}</span>`;
+const secText = (t) => (t < 60 ? `${Math.round(t)}초` : `${Math.floor(t / 60)}분 ${Math.round(t % 60)}초`);
 
 // ------------------------------------------------------------------ 통신
 const TOKEN = new URLSearchParams(location.search).get("t");
@@ -15,305 +18,512 @@ async function call(method, ...args) {
   if (!r.ok) throw new Error("응답 오류 " + r.status);
   return await r.json();
 }
-function toast(msg, ms = 2800) {
+function toast(msg, ms = 3000) {
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms);
 }
 
-const S = { info: null, settings: null, summary: null, files: [], fileShown: 100, detail: null, poll: null, view: "vStart", lastView: "vStart" };
+const S = {
+  info: null, settings: null, view: "start", targets: [], drives: [], scanning: false, paused: false,
+  summary: null, files: [], tab: "all", search: "", listLimit: 300, sel: "summary",
+  pane: { type: "", grade: "", text: "", offset: 0, total: 0 }, poll: null, lastFilesAt: 0, lastDone: -1,
+};
 
-// ------------------------------------------------------------------ 화면 전환
-function show(view) {
-  for (const v of ["vStart", "vProgress", "vResult", "vDetail", "vHelp"]) $(v).hidden = v !== view;
-  if (view !== "vHelp") S.lastView = view;
-  S.view = view;
-  $("main").scrollTop = 0;
-  const help = view === "vHelp";
-  $("tabScan").classList.toggle("on", !help); $("tabScan").setAttribute("aria-selected", String(!help));
-  $("tabHelp").classList.toggle("on", help); $("tabHelp").setAttribute("aria-selected", String(help));
+// ------------------------------------------------------------------ 테마
+function applyTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  else document.documentElement.removeAttribute("data-theme");
+  $("themeSel").value = t || "auto";
 }
-$("tabScan").onclick = () => show(S.lastView);
-$("tabHelp").onclick = () => show("vHelp");
-document.addEventListener("click", (e) => { if (e.target.closest("[data-goto-help]")) show("vHelp"); });
+$("themeSel").onchange = async () => {
+  S.settings = await call("save_settings", Object.assign({}, S.settings, { theme: $("themeSel").value }));
+  applyTheme(S.settings.theme);
+};
+
+// ------------------------------------------------------------------ 화면 배치
+function layout(view) {
+  S.view = view;
+  $("startView").hidden = view !== "start";
+  $("splitView").hidden = view === "start";
+  $("targetBar").hidden = view !== "result";
+  $("progressBar").hidden = view !== "scan";
+  $("summaryBar").hidden = view !== "result";
+}
 
 // ------------------------------------------------------------------ 초기화
 async function init() {
   const info = S.info = await call("init");
   S.settings = info.settings;
+  applyTheme(S.settings.theme);
+  S.settings.include_subfolders = true;          // 프로그램을 켤 때마다 하위 폴더 검사 체크
+  document.querySelectorAll(".optSub").forEach((c) => (c.checked = true));
   $("verText").textContent = `${info.app} ${info.version} · 법령 기준일 ${info.law_base_date}` + (info.mode === "browser" ? " · 개발용 브라우저 모드" : "");
-  $("optSub").checked = !!S.settings.include_subfolders;
-  $("csvDelim").value = S.settings.csv.delimiter; $("csvHeader").value = S.settings.csv.header; $("csvEnc").value = S.settings.csv.encoding;
-  const ws = $("setWorkers"); const auto = Math.max(1, Math.min(8, info.cpu - 1));
-  ws.innerHTML = `<option value="auto">자동 (작업자 ${auto}개)</option>` + [1, 2, 4, 8].filter((n) => n <= Math.max(8, info.cpu)).map((n) => `<option value="${n}">작업자 ${n}개${n === 1 ? " (PC 부담 최소)" : ""}</option>`).join("");
-  $("startItems").textContent = info.catalog.filter((t) => t.default_on).map((t) => t.name).join(", ") + ` 등 ${info.catalog.filter((t) => t.default_on).length}종 (사업자등록번호는 설정에서 켤 수 있음)`;
-  $("ocrNote").textContent = info.ocr_ready ? "이미지 글자 인식 준비됨" : "글자 인식 프로그램을 찾지 못했습니다. 이미지 파일은 '검사 못함'으로 표시됩니다. 다시 설치해 주세요.";
+  const auto = Math.max(1, Math.min(8, info.cpu - 1));
+  $("setWorkers").innerHTML = `<option value="auto">자동 (작업자 ${auto}개)</option>` +
+    [1, 2, 4, 8].map((n) => `<option value="${n}">작업자 ${n}개${n === 1 ? " (PC 부담 최소)" : ""}</option>`).join("");
+  $("ocrNote").textContent = info.ocr_ready ? "글자 인식 프로그램 준비됨" : "글자 인식 프로그램을 찾지 못했습니다. 이미지 파일은 '검사 못함'으로 표시됩니다. 다시 설치해 주세요.";
   renderHelp();
   renderSetSummary();
-  show("vStart");
+  try { S.drives = await call("list_drives"); } catch (_) { S.drives = []; }
+  renderTargets();
+  layout("start");
+  const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
 }
 
 function renderSetSummary() {
-  const s = S.settings, n = s.enabled_types.length, all = S.info.catalog.length;
-  const grade = { suspect: "의심까지 모두", likely: "가능성 높음까지", sure: "확실만" }[s.min_grade];
-  const speed = s.workers === "auto" ? "자동" : `작업자 ${s.workers}개`;
-  $("setSummary").innerHTML = [["결과에 남길 등급", grade], ["이미지 속 글자 읽기", s.ocr_enabled ? "켬" : "끔"],
-    ["검사할 항목", `${n}종${n === all ? " 모두" : ` / ${all}종`}`], ["검사 속도", speed]]
-    .map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
+  const s = S.settings, n = s.enabled_types.length;
+  const grade = { suspect: "의심까지", likely: "가능성 높음까지", sure: "확실만" }[s.min_grade];
+  $("setSummary").textContent = `검사 항목 ${n}종 · 결과 등급 ${grade} · 이미지 글자 읽기 ${s.ocr_enabled ? "켬" : "끔"}`;
 }
 
-// ------------------------------------------------------------------ 설정 (펼쳐서 변경)
-const GROUPS = [["A", ["A"]], ["B", ["B"]], ["C", ["C"]], ["D·E", ["D", "E"]], ["X", ["X"]]];
-function fillSettings(s) {
-  $("setGrade").value = s.min_grade; $("setWorkers").value = String(s.workers); $("setMaxMb").value = s.max_file_mb;
-  $("setOcr").checked = !!s.ocr_enabled; $("setSens").checked = !!s.sensitive_tags;
-  $("setExclude").value = (s.exclude_dirs || []).join("\n");
-  const cats = S.info.categories;
-  $("typeGroups").innerHTML = GROUPS.map(([label, cs]) => {
-    const items = S.info.catalog.filter((t) => cs.includes(t.category));
-    const title = cs.map((c) => cats[c].name).join("·");
-    const risk = cs.map((c) => cats[c].risk).join("·");
-    return `<div class="group" data-group="${label}">
-      <div class="group-h"><label class="check" style="margin:2px 0"><input type="checkbox" class="gall" aria-label="${label} ${title} 전체 선택"> ${label} ${esc(title)}</label><span class="risk">위험도 ${esc(risk)}</span></div>
-      ${items.map((t) => `<label class="check"><input type="checkbox" class="ti" value="${t.id}" ${s.enabled_types.includes(t.id) ? "checked" : ""}> ${esc(t.name)}${t.category === "X" ? ' <span class="badge-ref">참고</span>' : ""}</label>` +
-        (t.category === "X" ? `<p class="hint">사업자등록번호는 원칙적으로 개인정보가 아닙니다. 개인사업자의 번호는 대표자 성명 등과 함께 있으면 개인을 알아볼 수 있어, 켜면 성명과 같은 줄에 있을 때 '가능성 높음'으로 올립니다.</p>` : "")).join("")}
-    </div>`;
-  }).join("");
-  document.querySelectorAll("#typeGroups .group").forEach((g) => {
-    const all = g.querySelector(".gall"), boxes = [...g.querySelectorAll(".ti")];
-    const sync = () => { const on = boxes.filter((b) => b.checked).length; all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length; };
-    all.onchange = () => { boxes.forEach((b) => (b.checked = all.checked)); };
-    boxes.forEach((b) => (b.onchange = sync)); sync();
-  });
+// ------------------------------------------------------------------ 검사 대상 모으기
+const normPath = (p) => (S.info && S.info.os === "Windows" ? p.toLowerCase() : p);
+async function addTargets(paths) {
+  if (S.scanning) return toast("검사 중에는 대상을 바꿀 수 없습니다. 끝나거나 중지한 뒤 추가하세요");
+  const list = (paths || []).filter(Boolean);
+  if (!list.length) return;
+  const desc = await call("describe_paths", list);
+  let added = 0, missing = 0;
+  for (const d of desc) {
+    if (d.kind === "없음") { missing++; continue; }
+    if (S.targets.some((t) => normPath(t.path) === normPath(d.path))) continue;
+    S.targets.push(d); added++;
+  }
+  renderTargets();
+  if (missing) toast(`찾을 수 없는 경로 ${missing}곳은 넣지 않았습니다`);
+  else if (added) toast(`검사 대상 ${added}곳을 추가했습니다`, 1800);
 }
-function openSettings(open) {
-  $("setPanel").hidden = !open; $("btnSettings").setAttribute("aria-expanded", String(open));
-  $("btnSettings").textContent = open ? "설정 접기" : "설정 바꾸기";
-  if (open) fillSettings(S.settings);
+function removeTarget(path) { S.targets = S.targets.filter((t) => t.path !== path); renderTargets(); }
+function toggleDrive(path) {
+  if (S.targets.some((t) => normPath(t.path) === normPath(path))) removeTarget(path);
+  else addTargets([path]);
 }
-$("btnSettings").onclick = () => openSettings($("setPanel").hidden);
-$("setCancel").onclick = () => openSettings(false);
-$("typesDefault").onclick = () => fillSettings(Object.assign({}, S.settings, { enabled_types: S.info.defaults.enabled_types }));
-$("setSave").onclick = async () => {
-  const types = [...document.querySelectorAll("#typeGroups .ti:checked")].map((b) => b.value);
-  if (!types.length) return toast("검사할 항목을 하나 이상 고르세요");
-  const w = $("setWorkers").value;
-  const s = Object.assign({}, S.settings, {
-    min_grade: $("setGrade").value, workers: w === "auto" ? "auto" : parseInt(w, 10),
-    max_file_mb: Math.max(1, parseInt($("setMaxMb").value, 10) || 500),
-    ocr_enabled: $("setOcr").checked, sensitive_tags: $("setSens").checked, enabled_types: types,
-    exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
-  });
-  S.settings = await call("save_settings", s);
-  renderSetSummary(); openSettings(false); toast("설정을 저장했습니다. 다음 검사부터 적용됩니다.");
-};
-async function persistQuick() {
-  S.settings = Object.assign({}, S.settings, { include_subfolders: $("optSub").checked, csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value } });
-  S.settings = await call("save_settings", S.settings);
+function renderTargets() {
+  const has = (p) => S.targets.some((t) => normPath(t.path) === normPath(p));
+  $("drives").innerHTML = S.drives.length ? S.drives.map((d) => `<button class="drive" data-drive="${esc(d.path)}" aria-pressed="${has(d.path)}" ${d.ready ? "" : "disabled"}>
+      <strong>${esc(d.name)} ${esc(d.label || "")}</strong>
+      <span>${esc(d.kind)}${d.system ? " · 시스템 폴더 자동 제외" : ""}${d.ready ? "" : " · 준비 안 됨"}</span>
+      ${d.size ? `<span>${esc(d.size)}</span>` : ""}</button>`).join("") : `<p class="muted">드라이브 목록을 불러오지 못했습니다.</p>`;
+  $("tgtCount").textContent = `${S.targets.length}곳`;
+  $("targetList").innerHTML = S.targets.length ? S.targets.map((t) => `<li>
+      <span class="badge b-summary kind">${esc(t.kind)}</span><span class="p" title="${esc(t.path)}">${esc(t.path)}</span>
+      <button class="icon-btn" data-remove="${esc(t.path)}" aria-label="${esc(t.path)} 대상에서 빼기">✕</button></li>`).join("")
+    : `<li class="empty">아직 고른 대상이 없습니다. 위에 끌어다 놓거나 파일·폴더·드라이브를 고르세요.</li>`;
+  $("btnStart").disabled = !S.targets.length;
+  $("targetChips").innerHTML = S.targets.map((t) => `<span class="tchip" title="${esc(t.path)}"><span>${esc(t.path)}</span>
+      <button data-remove="${esc(t.path)}" aria-label="${esc(t.path)} 대상에서 빼기">✕</button></span>`).join("");
+  $("btnRescan").disabled = !S.targets.length;
+  $("driveMenu").innerHTML = S.drives.map((d) => `<button role="menuitemcheckbox" aria-checked="${has(d.path)}" data-drive="${esc(d.path)}" ${d.ready ? "" : "disabled"}>
+      <span>${has(d.path) ? "☑" : "☐"}</span> ${esc(d.name)} ${esc(d.label || d.kind)}</button>`).join("");
 }
-["optSub", "csvDelim", "csvHeader", "csvEnc"].forEach((id) => ($(id).onchange = persistQuick));
+document.addEventListener("click", (e) => {
+  const rm = e.target.closest("[data-remove]"); if (rm) { e.stopPropagation(); removeTarget(rm.dataset.remove); return; }
+  const dv = e.target.closest("[data-drive]"); if (dv) { toggleDrive(dv.dataset.drive); return; }
+  const ad = e.target.closest("[data-add]");
+  if (ad) {
+    (async () => {
+      const r = await call(ad.dataset.add === "files" ? "pick_files" : "pick_folder");
+      if (r && r.error) return toast(r.error, 4500);
+      addTargets(r);
+    })();
+  }
+});
+$("btnClearTargets").onclick = () => { S.targets = []; renderTargets(); };
+$("btnSetQuick").onclick = () => openSettings("types");
+document.querySelectorAll(".optSub").forEach((c) => (c.onchange = () => {
+  document.querySelectorAll(".optSub").forEach((o) => (o.checked = c.checked));
+  S.settings.include_subfolders = c.checked;
+}));
+function toggleMenu(btn, menu, open) {
+  const m = $(menu), willOpen = open ?? m.hidden;
+  document.querySelectorAll(".menu").forEach((x) => (x.hidden = true));
+  document.querySelectorAll("[aria-haspopup]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  m.hidden = !willOpen; $(btn).setAttribute("aria-expanded", String(willOpen));
+  if (willOpen) { const f = m.querySelector("button:not([disabled])"); if (f) f.focus(); }
+}
+$("btnDriveMenu").onclick = (e) => { e.stopPropagation(); toggleMenu("btnDriveMenu", "driveMenu"); };
+$("btnOther").onclick = (e) => { e.stopPropagation(); toggleMenu("btnOther", "menuOther"); };
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); });
 
-// ------------------------------------------------------------------ 검사 시작
-function busy(b) { ["btnFiles", "btnFolder"].forEach((id) => ($(id).disabled = b)); }
-async function startScan(paths) {
-  if (!paths || !paths.length) return;
-  if (paths.error) return toast(paths.error, 4000);
-  await persistQuick();
-  const r = await call("start_scan", paths, S.settings);
-  if (r && r.error) return toast(r.error, 4500);
-  busy(true);
-  show("vProgress");
-  $("pTitle").textContent = "파일 목록을 만드는 중…"; $("pState").textContent = "검사 준비 중"; $("pCur").textContent = "";
-  $("pBar").classList.add("ind");
-  if (!window.pywebview) { clearInterval(S.poll); S.poll = setInterval(pollEvents, 200); }
-}
-async function pollEvents() {
-  const evs = await call("poll_events");
-  for (const [name, payload] of evs) App[name](payload);
-}
-$("btnFiles").onclick = async () => startScan(await call("pick_files"));
-$("btnFolder").onclick = async () => startScan(await call("pick_folder"));
-$("drop").onclick = () => $("btnFiles").click();
-$("drop").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("btnFiles").click(); } };
-$("btnCancel").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중… 진행 중인 파일이 끝나면 멈춥니다"; };
-$("btnAgain").onclick = () => show("vStart");
-
-// 끌어놓기: 데스크톱은 pywebview 가 실제 경로(pywebviewFullPath)를 App.onDropPaths 로 넘겨준다
-const drop = $("drop");
-["dragenter", "dragover"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
-["dragleave", "drop"].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === "drop" || !e.relatedTarget) drop.classList.remove("over"); }));
-let lastNativeDrop = 0;
-document.addEventListener("drop", () => {
-  setTimeout(() => { if (Date.now() - lastNativeDrop > 1500 && S.info && S.info.mode !== "desktop") toast("개발용 브라우저 모드에서는 끌어놓기 대신 [파일 고르기]를 써 주세요", 4000); }, 600);
+// ------------------------------------------------------------------ 끌어놓기 (창 어디에나)
+let dragDepth = 0, lastNativeDrop = 0;
+document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; if (!S.scanning) $("dropOverlay").hidden = false; });
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("dragleave", (e) => { e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("dropOverlay").hidden = true; });
+document.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; $("dropOverlay").hidden = true;
+  if (S.scanning) return toast("검사 중에는 대상을 추가할 수 없습니다");
+  setTimeout(() => {
+    if (Date.now() - lastNativeDrop < 3000) return;
+    toast(S.info && S.info.mode === "desktop" ? "끌어다 놓은 항목의 위치를 받지 못했습니다. [＋ 파일]·[＋ 폴더]를 이용해 주세요"
+      : "개발용 브라우저 모드에서는 끌어놓기 대신 [＋ 파일]·[＋ 폴더]를 써 주세요", 4500);
+  }, 1500);
 });
 
-// ------------------------------------------------------------------ 콜백 (Python → 화면)
+// ------------------------------------------------------------------ 검사 시작·진행
+async function startScan() {
+  if (!S.targets.length) return toast("검사할 대상을 먼저 골라 주세요");
+  const opts = Object.assign({}, S.settings, { include_subfolders: document.querySelector(".optSub").checked });
+  const r = await call("start_scan", S.targets.map((t) => t.path), opts);
+  if (r && r.error) return toast(r.error, 4500);
+  S.scanning = true; S.paused = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
+  S.lastDone = -1; $("fileSearch").value = "";
+  layout("scan");
+  setPausedUi(false);
+  $("pTitle").textContent = "검사할 파일을 찾는 중…"; $("pTime").textContent = ""; $("pNote").textContent = "";
+  $("pBar").classList.add("ind");
+  renderFileList(); renderPane();
+  if (!window.pywebview) { clearInterval(S.poll); S.poll = setInterval(pollEvents, 250); }
+}
+async function pollEvents() {
+  try { for (const [name, payload] of await call("poll_events")) App[name](payload); } catch (_) { /* 다음 주기에 다시 */ }
+}
+$("btnStart").onclick = startScan;
+$("btnRescan").onclick = startScan;
+function setPausedUi(p) {
+  S.paused = p;
+  $("progressBar").classList.toggle("paused", p);
+  $("btnPause").textContent = p ? "계속" : "일시 중지";
+  $("pState").textContent = p ? "일시 중지됨" : "검사 중";
+}
+$("btnPause").onclick = async () => {
+  const r = await call(S.paused ? "resume_scan" : "pause_scan");
+  setPausedUi(!!r.paused);
+  if (r.paused) $("pNote").textContent = "진행 중이던 파일까지 마치고 멈춥니다. 지금까지의 결과는 왼쪽에서 바로 볼 수 있습니다.";
+};
+$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "진행 중인 파일이 끝나면 멈춥니다."; };
+
 const App = (window.App = {
-  onDropPaths(paths) { lastNativeDrop = Date.now(); startScan(paths); },
+  onDropPaths(paths) { lastNativeDrop = Date.now(); addTargets(paths); },
+  onDropFailed() { lastNativeDrop = Date.now(); toast("끌어다 놓은 항목의 위치를 받지 못했습니다. [＋ 파일]·[＋ 폴더]를 이용해 주세요", 5000); },
   onProgress(p) {
-    if (S.view !== "vProgress" && p.state !== "done" && p.state !== "cancelled") show("vProgress");
+    if (!S.scanning) return;
     const bar = $("pBar");
     if (p.state === "listing") {
-      bar.classList.add("ind"); $("pState").textContent = "검사 준비 중";
+      bar.classList.add("ind");
       $("pTitle").textContent = `검사할 파일을 찾는 중… (${fmt(p.listed)}개)`;
     } else {
       bar.classList.remove("ind");
-      const pct = p.total ? Math.round((p.done / p.total) * 100) : 100;
+      const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
       bar.querySelector("i").style.width = pct + "%"; bar.setAttribute("aria-valuenow", String(pct));
-      if (!$("pState").textContent.startsWith("멈추는")) $("pState").textContent = `검사 중 · ${pct}%`;
-      $("pTitle").textContent = `${fmt(p.total)}개 파일 중 ${fmt(p.done)}개 검사 · 개인정보 ${fmt(p.findings)}건 발견`;
+      $("pTitle").textContent = `${fmt(p.total)}개 중 ${fmt(p.done)}개 검사 · 개인정보 ${fmt(p.findings)}건 발견`;
+      const left = p.done && p.total > p.done ? (p.elapsed / p.done) * (p.total - p.done) : 0;
+      $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
-    $("pCur").textContent = p.current ? "현재: " + baseName(p.current) : "";
-    $("pDone").textContent = fmt(p.done); $("pTotal").textContent = fmt(p.total); $("pFound").textContent = fmt(p.findings);
-    $("pTime").textContent = p.elapsed < 60 ? `${p.elapsed}초` : `${Math.floor(p.elapsed / 60)}분 ${Math.round(p.elapsed % 60)}초`;
+    if (p.state === "paused" && !S.paused) setPausedUi(true);
+    if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) $("pNote").textContent = "현재: " + p.current;
+    if (p.unreadable_dirs) $("pNote").textContent += ` · 열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
+    if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },
-  async onDone(summary) { clearInterval(S.poll); busy(false); await renderResult(summary); },
-  onError(e) { clearInterval(S.poll); busy(false); toast(e.message || "오류가 발생했습니다", 5000); },
+  async onDone(summary) {
+    clearInterval(S.poll); S.scanning = false; S.paused = false;
+    S.summary = summary;
+    await refreshFiles(true);
+    layout("result");
+    renderSummaryBar();
+    renderTargets();
+    renderPane();
+  },
+  onError(e) { toast((e && e.message) || "오류가 발생했습니다", 6000); },
 });
 
-// ------------------------------------------------------------------ 결과 요약 (6.3-3)
-async function renderResult(s) {
-  S.summary = s; S.files = await call("get_files"); S.fileShown = 100;
-  const cancelled = s.state === "cancelled";
-  $("rEyebrow").textContent = cancelled ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료";
-  const found = s.files_detected + s.files_need_check;
-  $("rTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
-    : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보가 검출됐습니다`
-    : `${fmt(s.files_total)}개 파일에서 개인정보가 검출되지 않았습니다`;
-  $("rSub1").textContent = s.by_type.length ? "많이 나온 항목: " + s.by_type.slice(0, 4).map((t) => `${t.name} ${fmt(t.count)}건`).join(", ") : "검출된 항목이 없습니다.";
-  const sec = s.elapsed < 60 ? `${s.elapsed}초` : `${Math.floor(s.elapsed / 60)}분 ${Math.round(s.elapsed % 60)}초`;
-  $("rSub2").textContent = `검사 시간 ${sec} · 대상 ${s.targets.slice(0, 2).map(baseName).join(", ")}${s.targets.length > 2 ? ` 외 ${s.targets.length - 2}곳` : ""}`;
-  $("sTotal").innerHTML = `${fmt(s.files_total)}<small>개</small>`;
-  $("sDet").innerHTML = `${fmt(s.files_detected)}<small>개</small>`;
-  $("sNeed").innerHTML = `${fmt(s.files_need_check)}<small>개</small>`;
-  $("sSkip").innerHTML = `${fmt(s.files_skipped)}<small>개</small>`;
-  $("sFind").textContent = s.findings_total ? `개인정보 검출 ${fmt(s.findings_total)}건` : "개인정보 검출 없음";
-  $("sFind").classList.toggle("zero", !s.findings_total);
-  $("sA").textContent = s.a_total ? `고유식별정보(주민·외국인등록·여권·운전면허번호) ${fmt(s.a_total)}건` : "";
-  $("sA").hidden = !s.a_total;
-  $("typeChips").innerHTML = s.by_type.map((t) => `<button class="chip cat-${t.category}" data-type="${t.id}" title="이 항목만 상세 보기">${esc(t.name)}<b>${fmt(t.count)}</b></button>`).join("");
-  document.querySelectorAll("#typeChips .chip").forEach((c) => (c.onclick = () => openDetail(null, c.dataset.type)));
-  const extra = [];
-  if (s.masked_total) extra.push(`가려진 값 ${fmt(s.masked_total)}건 (조치 완료로 보임, 검출 건수 제외)`);
-  if (s.pii_files) extra.push(`개인정보파일 가능성 ${fmt(s.pii_files)}개`);
-  if (s.sensitive_files) extra.push(`민감정보 동반 파일 ${fmt(s.sensitive_files)}개 (${s.sensitive_tags.join(", ")})`);
-  if (s.truncated_files) extra.push(`상세 기록 상한에 걸린 파일 ${fmt(s.truncated_files)}개 (건수는 전체 집계)`);
-  $("sExtra").textContent = extra.join(" · ");
-  // 발견 위치 20건
-  const top = await call("get_top_findings", 20);
-  $("topNote").textContent = s.files_total === 1 ? "· 앞 20건" : "· 위험도 높은 순 20건";
-  $("topBody").innerHTML = top.length ? top.map((f, i) => `<tr>
-      <td class="item">${gradeSym(f.grade)} ${esc(f.type_name)}</td>
-      <td class="loc"><span class="f" title="${esc(f.path)}">${esc(f.file_name)}</span>${esc(f.location)}</td>
-      <td class="val"><code>${esc(f.masked)}</code></td>
-      <td class="act"><button class="abtn sm" data-copy="${i}">위치 복사</button></td></tr>`).join("")
-    : `<tr><td colspan="4" class="note" style="text-align:center;padding:20px">표시할 검출이 없습니다</td></tr>`;
-  S.top = top;
-  renderNext(s);
-  renderFiles();
-  show("vResult");
-}
-$("topBody").onclick = (e) => { const b = e.target.closest("[data-copy]"); if (b) copyLoc(S.top[+b.dataset.copy]); };
-async function copyLoc(f) {
-  const text = `${f.path} | ${f.location}`;
-  try { await navigator.clipboard.writeText(text); } catch (_) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
-  toast("위치를 복사했습니다");
+// ------------------------------------------------------------------ 요약 막대
+function renderSummaryBar() {
+  const s = S.summary, found = s.files_detected + s.files_need_check;
+  $("sEyebrow").textContent = (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`;
+  $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
+    : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
+  const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
+    ["cannot", "검사 못함", s.files_skipped, "info"]];
+  $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi ${c}" data-kpi="${tab}" title="${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
+    `<div class="kpi danger"><span>고유식별정보</span><b>${fmt(s.a_total)}</b></div>` +
+    `<div class="kpi muted"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>`;
+  document.querySelectorAll("[data-kpi]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.kpi; renderFileList(); }));
 }
 
-function renderNext(s) {
-  const G = S.info.guidance, items = [];
-  const add = (key, lab, info) => items.push(`<li><span class="lab${info ? " l-info" : ""}">${lab}</span><span>${esc(G[key][0])}${G[key][1] ? ` <span class="law">(${esc(G[key][1])})</span>` : ""}</span></li>`);
+// ------------------------------------------------------------------ 파일 목록
+async function refreshFiles(force) {
+  S.lastFilesAt = Date.now();
+  try { S.files = await call("get_files"); } catch (_) { return; }
+  renderFileList();
+  if (force || S.sel === "summary") renderPane();
+}
+const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"]];
+function renderFileList() {
+  const cnt = { all: S.files.length };
+  for (const f of S.files) cnt[f.status] = (cnt[f.status] || 0) + 1;
+  $("fileTabs").innerHTML = STATUS_TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${l} ${fmt(cnt[k] || 0)}</button>`).join("");
+  const q = S.search.toLowerCase();
+  const list = S.files.filter((f) => (S.tab === "all" || f.status === S.tab) && (!q || f.path.toLowerCase().includes(q)));
+  const shown = list.slice(0, S.listLimit);
+  const summaryItem = `<button class="fitem" data-sel="summary" aria-current="${S.sel === "summary"}">
+      <span class="t"><span class="n">${S.scanning ? "검사 진행 요약" : "전체 결과 요약"}</span>
+      <span class="s">${fmt(S.files.length)}개 파일${S.summary ? ` · 검출 ${fmt(S.summary.findings_total)}건` : ""}</span></span>
+      <span class="badge b-summary">요약</span></button>`;
+  $("fileList").innerHTML = summaryItem + shown.map((f) => {
+    const top = Object.entries(f.counts).sort((a, b) => b[1] - a[1])[0];
+    const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
+    const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? f.message
+      : `${dirName(f.path)}${typeName ? ` · ${typeName} ${fmt(top[1])}` : ""}${f.sensitive.length ? " · 민감정보 동반" : ""}`;
+    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.protected ? "DRM·암호" : "검사 못함") : "없음";
+    return `<button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
+      <span class="t"><span class="n">${esc(f.name)}</span><span class="s">${esc(sub)}</span></span>
+      <span class="badge b-${f.status}">${esc(badge)}</span></button>`;
+  }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
+  $("fileFoot").innerHTML = list.length > shown.length ? `${fmt(shown.length)} / ${fmt(list.length)}개 표시 <button class="link" id="moreFiles">더 보기</button>` : "";
+  const mf = $("moreFiles"); if (mf) mf.onclick = () => { S.listLimit += 300; renderFileList(); };
+}
+$("fileTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) { S.tab = b.dataset.tab; S.listLimit = 300; renderFileList(); } };
+let stmr; $("fileSearch").oninput = () => { clearTimeout(stmr); stmr = setTimeout(() => { S.search = $("fileSearch").value.trim(); S.listLimit = 300; renderFileList(); }, 200); };
+$("fileList").onclick = (e) => {
+  const b = e.target.closest("[data-sel]"); if (!b) return;
+  S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0 };
+  document.querySelectorAll("#fileList .fitem").forEach((x) => x.setAttribute("aria-current", String(x === b)));
+  renderPane();
+};
+
+// ------------------------------------------------------------------ 오른쪽 상세
+function renderPane() {
+  const pane = $("pane");
+  pane.scrollTop = 0;
+  if (S.sel === "summary") return S.scanning || !S.summary ? renderScanPane() : renderSummaryPane();
+  if (S.sel === "all") return renderAllPane();
+  return renderFilePane(S.sel);
+}
+function renderScanPane() {
+  const c = { detected: 0, need_check: 0, cannot: 0 };
+  for (const f of S.files) c[f.status] = (c[f.status] || 0) + 1;
+  $("pane").innerHTML = `<div class="kgrid">
+      <div class="kpi danger"><span>검출 파일</span><b>${fmt(c.detected)}</b></div>
+      <div class="kpi warn"><span>확인 필요</span><b>${fmt(c.need_check)}</b></div>
+      <div class="kpi info"><span>검사 못함</span><b>${fmt(c.cannot)}</b></div>
+      <div class="kpi"><span>검사한 파일</span><b>${fmt(S.files.length)}</b></div></div>
+    <div class="notice"><strong>검사 중에도 결과를 볼 수 있습니다</strong><br>
+      <span class="muted">왼쪽 목록에서 이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC 를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
+}
+
+function nextSteps(s) {
+  const G = S.info.guidance, out = [];
+  const add = (key, lab, info) => out.push(`<li><span class="lab${info ? " info" : ""}">${lab}</span><span>${esc(G[key][0])}${G[key][1] ? ` <span class="law">(${esc(G[key][1])})</span>` : ""}</span></li>`);
   if (s.rrn_total) add("rrn", "주민등록번호");
   if (s.ab_total) add("ab", "암호화 대상");
   if (s.sensitive_files) add("sensitive", "민감정보");
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.findings_total) items.push(`<li><span class="lab l-info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 개인정보를 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 같은 폴더를 다시 검사해 확인하세요.</span></li>`);
-  if (s.pii_files) items.push(`<li><span class="lab l-info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 체계적으로 정리된 개인정보 모음(개인정보파일)일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
-  if (s.files_skipped && s.findings_total) items.push(`<li><span class="lab l-info">검사 못함</span><span>암호·손상·압축 등으로 검사하지 못한 파일 ${fmt(s.files_skipped)}개는 직접 확인하세요.</span></li>`);
-  $("nextBody").innerHTML = items.join("");
+  if (s.files_protected) out.push(`<li><span class="lab">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개 — 정보보안 담당자에게 PI-SCAN 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.</span></li>`);
+  if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
+  if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
+  if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
+  const other = s.files_skipped - (s.files_protected || 0);
+  if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
+  if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
+  return out.join("");
+}
+function typeChips(byType, active, counts) {
+  return `<div class="tchips">` + byType.filter((t) => !counts || counts[t.id]).map((t) =>
+    `<button class="cat-${t.category}" data-type="${t.id}" aria-pressed="${active === t.id}">${esc(t.name)}<b>${fmt(counts ? counts[t.id] : t.count)}</b></button>`).join("") + `</div>`;
+}
+async function renderSummaryPane() {
+  const s = S.summary;
+  const top = await call("get_top_findings", 20);
+  $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
+    ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
+    <div class="tbl all"><div class="row" style="padding:10px 14px;border-bottom:1px solid var(--line)"><strong class="grow">위험도 높은 발견 위치</strong>
+      <span class="muted small">${s.files_total === 1 ? "앞 20건" : "위험도 높은 순 20건"}</span>
+      <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
+      ${tableHead(true)}<div id="rows">${top.map((x) => rowHtml(x, true)).join("") || `<div class="empty">표시할 검출이 없습니다</div>`}</div></div>`;
+  S.rows = top;
+  bindPane();
+  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0 }; renderPane(); };
+}
+function tableHead(all) {
+  return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span>가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
+}
+function rowHtml(x, all) {
+  const i = S.rowSeq = (S.rowSeq || 0) + 1;
+  return `<div class="tr" data-row="${i}" aria-expanded="false">
+      <span>${gradeCell(x.grade)}</span>
+      <span><button class="link" data-expand="${i}" aria-expanded="false" style="text-decoration:none;color:inherit;font-weight:600">${esc(x.type_name)}</button></span>
+      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span><span class="l">${esc(x.location)}</span>` : `<span class="f" title="${esc(x.location)}">${esc(x.location)}</span>`}</span>
+      <span class="v" title="${esc(x.masked)}">${esc(x.masked)}</span>
+      <span class="ev" title="${esc(x.evidence.join(", "))}">${esc(x.evidence.join(", "))}</span>
+      ${all ? `<span><button class="btn sm loc" data-folder="${esc(x.path)}">파일 위치</button></span>` : ""}
+    </div>
+    <div class="more" data-more="${i}" hidden>
+      <b>등급</b> ${GRADE[x.grade][1]} · <b>분류</b> ${esc(x.category)} ${esc(S.info.categories[x.category].name)} · <b>위험도</b> ${esc(x.risk)}<br>
+      <b>근거</b> ${esc(x.evidence.join(", "))}<br>
+      <b>근거 조문</b> ${esc(S.info.type_basis[x.type_id] || "")}<br>
+      <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
+      ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
+      ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
+    </div>`;
+}
+function bindPane() {
+  const pane = $("pane");
+  pane.onclick = async (e) => {
+    const fo = e.target.closest("[data-folder]"), op = e.target.closest("[data-open]");
+    if (fo || op) {
+      e.stopPropagation();
+      const r = await call(fo ? "open_folder" : "open_file", (fo || op).dataset[fo ? "folder" : "open"]);
+      if (r && r.error) toast(r.error, 4500);
+      return;
+    }
+    const ty = e.target.closest("[data-type]");
+    if (ty) {
+      const cur = S.pane.type === ty.dataset.type ? "" : ty.dataset.type;
+      if (S.sel === "summary") { S.sel = "all"; }
+      S.pane = Object.assign({}, S.pane, { type: cur, offset: 0 });
+      return renderPane();
+    }
+    const row = e.target.closest("[data-row]");
+    if (row) {
+      const id = row.dataset.row, more = pane.querySelector(`[data-more="${id}"]`), open = more.hidden;
+      more.hidden = !open; row.setAttribute("aria-expanded", String(open));
+      const b = row.querySelector("[data-expand]"); if (b) b.setAttribute("aria-expanded", String(open));
+    }
+  };
 }
 
-function renderFiles() {
-  const types = S.summary.by_type.map((t) => t);
-  $("fileHead").innerHTML = `<tr><th scope="col">파일 이름</th><th scope="col">상태</th>${types.map((t) => `<th scope="col" class="num">${esc(t.name)}</th>`).join("")}<th scope="col">등급</th></tr>`;
-  const rows = S.files.slice(0, S.fileShown);
-  $("fileBody").innerHTML = rows.map((f) => {
-    const g = f.grade_counts;
-    const tags = (f.is_pii_file ? `<span class="tag pii" title="${esc(f.pii_file_reason || "")}">개인정보파일 가능성</span>` : "") + (f.sensitive.length ? `<span class="tag sens">민감정보 동반: ${esc(f.sensitive.join(", "))}</span>` : "");
-    const clickable = f.total > 0;
-    return `<tr class="${clickable ? "clickable" : ""}" ${clickable ? `tabindex="0" data-file="${f.index}" aria-label="${esc(f.name)} 상세 보기"` : ""}>
-      <td><div class="fname">${esc(f.name)}${tags}</div><div class="fpath" title="${esc(f.path)}">${esc(f.path)}</div>${f.message ? `<div class="note">${esc(f.message)}</div>` : ""}</td>
-      <td><span class="st st-${f.status}">${esc(f.status_label)}</span></td>
-      ${types.map((t) => `<td class="num">${f.counts[t.id] ? fmt(f.counts[t.id]) : "—"}</td>`).join("")}
-      <td class="gcount">${f.total ? `<span class="g-sure" title="확실">● ${fmt(g.sure)}</span><span class="g-likely" title="가능성 높음">◐ ${fmt(g.likely)}</span><span class="g-suspect" title="의심">○ ${fmt(g.suspect)}</span>` : "—"}</td></tr>`;
-  }).join("") || `<tr><td colspan="${types.length + 3}" class="note" style="text-align:center;padding:20px">검사한 파일이 없습니다</td></tr>`;
-  $("fileInfo").textContent = `${fmt(Math.min(S.fileShown, S.files.length))} / ${fmt(S.files.length)}개`;
-  $("fileMore").hidden = S.fileShown >= S.files.length;
+function filtersHtml(typesForSelect) {
+  return `<div class="filters">
+    <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
+    <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
+    <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
+    <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
 }
-$("fileMore").onclick = () => { S.fileShown += 100; renderFiles(); };
-$("fileBody").onclick = (e) => { const r = e.target.closest("tr[data-file]"); if (r) openDetail(+r.dataset.file); };
-$("fileBody").onkeydown = (e) => { const r = e.target.closest("tr[data-file]"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDetail(+r.dataset.file); } };
-$("btnAllDetail").onclick = () => openDetail(null);
+function bindFilters(reload) {
+  $("fType").onchange = () => { S.pane.type = $("fType").value; reload(); };
+  $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
+  let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
+}
+async function loadRows(fileIndex, all, reset) {
+  if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; }
+  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text);
+  S.pane.offset += r.items.length; S.pane.total = r.total;
+  $("rows").insertAdjacentHTML("beforeend", r.items.map((x) => rowHtml(x, all)).join("") || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
+  $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}건`;
+  $("rowMore").hidden = S.pane.offset >= r.total;
+}
+
+async function renderAllPane() {
+  const s = S.summary;
+  $("pane").innerHTML = `<div class="pane-head"><div class="ttl"><button class="link" id="backSum">← 전체 결과 요약</button>
+      <div style="margin-top:6px"><strong>전체 발견 위치</strong></div><div class="path">${fmt(s.files_total)}개 파일 · 검출 ${fmt(s.findings_total)}건 · 줄마다 [파일 위치]로 탐색기에서 파일을 찾습니다</div></div></div>
+    ${typeChips(s.by_type, S.pane.type)}
+    ${filtersHtml(s.by_type.map((t) => ({ id: t.id, name: t.name, n: t.count })))}
+    <div class="tbl all">${tableHead(true)}<div id="rows"></div>
+      <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·같은 줄의 다른 검출이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
+  $("backSum").onclick = () => { S.sel = "summary"; renderFileList(); renderPane(); };
+  bindPane();
+  const reload = () => loadRows(null, true, true);
+  bindFilters(reload);
+  $("rowMore").onclick = () => loadRows(null, true, false);
+  await reload();
+}
+
+async function renderFilePane(index) {
+  const f = S.files.find((x) => x.index === index);
+  if (!f) { S.sel = "summary"; return renderPane(); }
+  const st = { detected: "검출", need_check: "확인 필요", cannot: "검사 못함", clean: "미검출" }[f.status];
+  const tags = (f.is_pii_file ? `<span class="tag warn" title="${esc(f.pii_file_reason || "")}">개인정보파일 가능성</span>` : "") +
+    (f.sensitive.length ? `<span class="tag danger">민감정보 동반: ${esc(f.sensitive.join(", "))}</span>` : "");
+  const head = `<div class="pane-head"><div class="ttl">
+      <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
+      <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div></div>
+      <button class="btn" data-open="${esc(f.path)}">파일 열기</button>
+      <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button></div>`;
+  if (f.status === "cannot" || f.status === "clean") {
+    const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-SCAN 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
+    const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
+      : `<strong>검사하지 못했습니다</strong><br>${esc(f.message)}${f.protected ? drm : ""}`;
+    $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>`;
+    bindPane();
+    return;
+  }
+  const byType = (S.summary ? S.summary.by_type : S.info.catalog.map((t) => ({ id: t.id, name: t.name, category: t.category, count: 0 })));
+  const list = byType.filter((t) => f.counts[t.id]).map((t) => ({ id: t.id, name: t.name, category: t.category, count: f.counts[t.id] }));
+  $("pane").innerHTML = head + typeChips(list, S.pane.type, f.counts) +
+    filtersHtml(list.map((t) => ({ id: t.id, name: t.name, n: f.counts[t.id] }))) +
+    `<div class="tbl">${tableHead(false)}<div id="rows"></div>
+      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·같은 줄의 다른 검출이 펼쳐집니다</span>
+      <button class="btn sm" id="rowMore">더 보기</button></div></div>`;
+  bindPane();
+  const reload = () => loadRows(index, false, true);
+  bindFilters(reload);
+  $("rowMore").onclick = () => loadRows(index, false, false);
+  await reload();
+}
 
 // ------------------------------------------------------------------ 저장
-async function doExport(f) {
-  $("menuOther").hidden = true; $("btnOther").setAttribute("aria-expanded", "false");
-  const r = await call("export", f);
+async function doExport(fmtName) {
+  document.querySelectorAll(".menu").forEach((m) => (m.hidden = true));
+  const r = await call("export", fmtName);
   if (r && r.error) toast(r.error, 4500); else if (r && r.ok) toast("저장했습니다: " + r.path, 5000);
 }
 $("btnXlsx").onclick = () => doExport("xlsx");
-$("btnOther").onclick = (e) => { e.stopPropagation(); const m = $("menuOther"); m.hidden = !m.hidden; $("btnOther").setAttribute("aria-expanded", String(!m.hidden)); if (!m.hidden) m.querySelector("button").focus(); };
 $("menuOther").onclick = (e) => { const b = e.target.closest("[data-fmt]"); if (b) doExport(b.dataset.fmt); };
-document.addEventListener("click", () => { $("menuOther").hidden = true; });
-document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  $("menuOther").hidden = true;
-  if (!$("privacyModal").hidden) { $("privacyModal").hidden = true; $("btnPrivacy").focus(); }
-});
 
-// ------------------------------------------------------------------ 상세 보기 (6.3-4)
-async function openDetail(fileIndex, type = "") {
-  S.detail = { file: fileIndex, offset: 0 };
-  const f = fileIndex === null ? null : S.files.find((x) => x.index === fileIndex);
-  $("dTitle").textContent = f ? f.name : "전체 검출 상세";
-  $("dSub").textContent = f ? `${f.path} · ${f.status_label} · 검출 ${fmt(f.total)}건${f.truncated ? " (상세는 앞쪽 일부만 기록)" : ""}` : `${fmt(S.summary.files_total)}개 파일 · 검출 ${fmt(S.summary.findings_total)}건`;
-  $("dActions").hidden = !f;
-  const types = f ? S.summary.by_type.filter((t) => f.counts[t.id]) : S.summary.by_type;
-  $("fType").innerHTML = `<option value="">모든 항목</option>` + types.map((t) => `<option value="${t.id}">${esc(t.name)} (${fmt(f ? f.counts[t.id] : t.count)})</option>`).join("");
-  $("fType").value = type; $("fGrade").value = ""; $("fText").value = "";
-  $("cardGrid").innerHTML = "";
-  show("vDetail");
-  await loadCards(true);
+// ------------------------------------------------------------------ 설정 서랍
+const GROUPS = [["A", ["A"]], ["B", ["B"]], ["C", ["C"]], ["D·E", ["D", "E"]], ["X", ["X"]]];
+let lastFocus = null;
+function openScrim(id, focusId) { lastFocus = document.activeElement; $(id).hidden = false; if (focusId) $(focusId).focus(); }
+function closeScrim(id) { $(id).hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
+function showSetTab(tab) {
+  document.querySelectorAll("#setTabs button").forEach((b) => { const on = b.dataset.tab === tab; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
+  document.querySelectorAll("#setBody [data-panel]").forEach((p) => (p.hidden = p.dataset.panel !== tab));
+  $("setBody").scrollTop = 0;
 }
-async function loadCards(reset) {
-  const d = S.detail;
-  if (reset) { d.offset = 0; $("cardGrid").innerHTML = ""; }
-  const r = await call("get_findings", d.file, $("fType").value, $("fGrade").value, d.offset, 60, $("fText").value.trim());
-  d.offset += r.items.length;
-  const html = r.items.map((x) => {
-    const sens = x.sensitive_tags.length ? `<span class="tag sens">민감정보 동반: ${esc(x.sensitive_tags.join(", "))}</span>` : "";
-    const same = x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") : "없음";
-    return `<button class="fcard" aria-expanded="false">
-      <span class="top"><span class="name">${gradeSym(x.grade)} ${esc(x.type_name)}</span><span class="valchip">${esc(x.masked)}</span></span>
-      <span class="loc" title="${esc(x.location)}">${esc(x.location)}</span>
-      ${d.file === null ? `<span class="file" title="${esc(x.path)}">${esc(x.file_name)}</span>` : ""}
-      <span class="ev">근거: ${esc(x.evidence.join(", "))}</span>
-      <span class="more"><b>등급</b> ${GRADE[x.grade][1]} · <b>분류</b> ${esc(x.category)} ${esc(S.info.categories[x.category].name)} · <b>위험도</b> ${esc(x.risk)}<br>
-        <b>근거 조문</b> ${esc(S.info.type_basis[x.type_id] || "")}<br>
-        <b>같은 줄·행의 다른 검출</b> ${same}${x.combo ? " → 결합 식별 가능" : ""}<br>${sens}</span>
-    </button>`;
+$("setTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) showSetTab(b.dataset.tab); };
+function fillSettings(s) {
+  const cats = S.info.categories;
+  $("typeGroups").innerHTML = GROUPS.map(([label, cs]) => {
+    const items = S.info.catalog.filter((t) => cs.includes(t.category));
+    const title = cs.map((c) => cats[c].name).join("·"), risk = cs.map((c) => cats[c].risk).join("·");
+    return `<div class="group" data-group="${label}"><div class="group-h">
+        <label class="check"><input type="checkbox" class="gall"> <b>${label} ${esc(title)}</b></label><span class="risk">위험도 ${esc(risk)}</span></div>
+      <div class="group-items">${items.map((t) => `<label class="check"><input type="checkbox" class="ti" value="${t.id}" ${s.enabled_types.includes(t.id) ? "checked" : ""}> ${esc(t.name)}${t.category === "X" ? ' <span class="badge-ref">참고</span>' : ""}</label>`).join("")}</div>
+      ${cs.includes("X") ? `<p class="hint">사업자등록번호는 원칙적으로 개인정보가 아닙니다. 켜면 대표자 성명과 같은 줄에 있을 때 '가능성 높음'으로 올립니다.</p>` : ""}</div>`;
   }).join("");
-  $("cardGrid").insertAdjacentHTML("beforeend", html || (reset ? `<p class="note">조건에 맞는 검출이 없습니다.</p>` : ""));
-  $("dCount").textContent = `${fmt(Math.min(d.offset, r.total))} / ${fmt(r.total)}건`;
-  $("btnMore").hidden = d.offset >= r.total;
+  document.querySelectorAll("#typeGroups .group").forEach((g) => {
+    const all = g.querySelector(".gall"), boxes = [...g.querySelectorAll(".ti")];
+    const sync = () => { const on = boxes.filter((b) => b.checked).length; all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length; };
+    all.onchange = () => boxes.forEach((b) => (b.checked = all.checked));
+    boxes.forEach((b) => (b.onchange = sync)); sync();
+  });
+  $("setSens").checked = !!s.sensitive_tags;
+  $("setGrade").value = s.min_grade; $("setMaxMb").value = s.max_file_mb; $("setPiiRows").value = s.pii_file_min_rows; $("setCap").value = s.max_findings_per_file;
+  $("setExclude").value = (s.exclude_dirs || []).join("\n");
+  $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
+  $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
+  document.querySelectorAll('input[name="setTheme"]').forEach((r) => (r.checked = r.value === (s.theme || "auto")));
 }
-$("cardGrid").onclick = (e) => { const c = e.target.closest(".fcard"); if (c) c.setAttribute("aria-expanded", c.getAttribute("aria-expanded") === "true" ? "false" : "true"); };
-$("btnMore").onclick = () => loadCards(false);
-["fType", "fGrade"].forEach((id) => ($(id).onchange = () => loadCards(true)));
-let tmr; $("fText").oninput = () => { clearTimeout(tmr); tmr = setTimeout(() => loadCards(true), 250); };
-$("btnBack").onclick = () => show("vResult");
-$("dOpenFile").onclick = async () => { const f = S.files.find((x) => x.index === S.detail.file); const r = await call("open_file", f.path); if (r.error) toast(r.error); };
-$("dOpenFolder").onclick = async () => { const f = S.files.find((x) => x.index === S.detail.file); const r = await call("open_folder", f.path); if (r.error) toast(r.error); };
+function openSettings(tab) { fillSettings(S.settings); showSetTab(tab || "types"); openScrim("setScrim", "setClose"); }
+$("btnSettings").onclick = () => openSettings("types");
+$("setClose").onclick = () => closeScrim("setScrim");
+$("setCancel").onclick = () => closeScrim("setScrim");
+$("setScrim").onclick = (e) => { if (e.target === $("setScrim")) closeScrim("setScrim"); };
+$("setDefault").onclick = () => fillSettings(Object.assign({}, S.info.defaults, { theme: S.settings.theme }));
+$("setSave").onclick = async () => {
+  const types = [...document.querySelectorAll("#typeGroups .ti:checked")].map((b) => b.value);
+  if (!types.length) { showSetTab("types"); return toast("검사할 항목을 하나 이상 고르세요"); }
+  const w = $("setWorkers").value;
+  const theme = (document.querySelector('input[name="setTheme"]:checked') || {}).value || "auto";
+  const s = Object.assign({}, S.settings, {
+    enabled_types: types, sensitive_tags: $("setSens").checked, min_grade: $("setGrade").value,
+    max_file_mb: Math.max(1, parseInt($("setMaxMb").value, 10) || 500),
+    pii_file_min_rows: Math.max(2, parseInt($("setPiiRows").value, 10) || 10),
+    max_findings_per_file: Math.max(100, parseInt($("setCap").value, 10) || 2000),
+    exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
+    csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
+    workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
+  });
+  const inc = S.settings.include_subfolders;
+  S.settings = await call("save_settings", s);
+  S.settings.include_subfolders = inc;
+  applyTheme(S.settings.theme); renderSetSummary(); closeScrim("setScrim");
+  toast("설정을 저장했습니다. 다음 검사부터 적용됩니다.");
+};
 
 // ------------------------------------------------------------------ 도움말·개인정보 처리 방식
 function renderHelp() {
@@ -324,13 +534,23 @@ function renderHelp() {
     info.catalog.map((t) => `<tr><td>${esc(t.name)}</td><td>${t.category}</td><td>${t.default_on ? "켜짐" : "꺼짐(참고)"}</td><td>${esc(info.type_basis[t.id])}</td></tr>`).join("") + "</table>";
   $("helpDisclaimer").textContent = info.disclaimer;
   $("helpLaw").textContent = `법령 기준일 ${info.law_base_date}: ${info.law_versions}`;
-  $("helpLicenses").textContent = info.licenses || "라이선스 고지 파일(licenses/THIRD_PARTY_NOTICES.md)을 찾지 못했습니다.";
+  $("helpLicenses").textContent = info.licenses || "라이선스 고지 파일을 찾지 못했습니다.";
 }
-$("btnPrivacy").onclick = () => { $("privacyModal").hidden = false; $("privClose").focus(); };
-$("privClose").onclick = () => { $("privacyModal").hidden = true; $("btnPrivacy").focus(); };
-$("privacyModal").onclick = (e) => { if (e.target === $("privacyModal")) $("privacyModal").hidden = true; };
+$("btnHelp").onclick = () => openScrim("helpScrim", "helpClose");
+$("helpClose").onclick = () => closeScrim("helpScrim");
+$("helpScrim").onclick = (e) => { if (e.target === $("helpScrim")) closeScrim("helpScrim"); };
+$("btnPrivacy").onclick = () => openScrim("privacyScrim", "privClose");
+$("privClose").onclick = () => closeScrim("privacyScrim");
+$("privacyScrim").onclick = (e) => { if (e.target === $("privacyScrim")) closeScrim("privacyScrim"); };
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
+  if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }
+  for (const id of ["privacyScrim", "helpScrim", "setScrim"]) if (!$(id).hidden) return closeScrim(id);
+});
 
-// pywebview 는 API 준비 이벤트 뒤에, 브라우저 모드는 바로 초기화
-if (TOKEN) init().catch((e) => toast("초기화 실패: " + e.message, 6000));
-else if (window.pywebview && window.pywebview.api) init();
-else window.addEventListener("pywebviewready", () => init());
+// ------------------------------------------------------------------ 시작
+const bootFail = (e) => { $("bootMsg").textContent = "시작하지 못했습니다: " + (e && e.message ? e.message : e) + " — 프로그램을 다시 실행해 주세요"; };
+if (TOKEN) init().catch(bootFail);
+else if (window.pywebview && window.pywebview.api) init().catch(bootFail);
+else window.addEventListener("pywebviewready", () => init().catch(bootFail));

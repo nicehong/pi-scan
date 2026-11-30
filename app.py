@@ -128,6 +128,58 @@ class Api:
                 return os.path.join(d, name)
             return {"error": "이 환경에서는 선택 창을 열 수 없습니다. 끌어다 놓기를 이용하세요."}
 
+    # ---------------------------------------------------------------- 검사 대상
+    def list_drives(self):
+        """드라이브 목록 (시작 화면의 '드라이브 전체 검사')."""
+        out = []
+        if os.name == "nt":
+            import ctypes
+            import shutil
+            import string
+            k32 = ctypes.windll.kernel32
+            k32.SetErrorMode(0x0001)          # 준비 안 된 드라이브의 오류 창을 띄우지 않음
+            kinds = {2: "이동식 디스크", 3: "로컬 디스크", 4: "네트워크 드라이브", 5: "CD/DVD", 6: "RAM 디스크"}
+            mask = k32.GetLogicalDrives()
+            for i, letter in enumerate(string.ascii_uppercase):
+                if not (mask >> i) & 1:
+                    continue
+                root = f"{letter}:\\"
+                dtype = k32.GetDriveTypeW(root)
+                label = ctypes.create_unicode_buffer(261)
+                ready = bool(k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0))
+                size = ""
+                if ready:
+                    try:
+                        u = shutil.disk_usage(root)
+                        size = f"{u.used / 1024 ** 3:,.0f} / {u.total / 1024 ** 3:,.0f}GB 사용"
+                    except OSError:
+                        pass
+                out.append({"path": root, "name": f"{letter}:", "label": label.value, "kind": kinds.get(dtype, "드라이브"),
+                            "ready": ready, "size": size, "system": letter == os.environ.get("SystemDrive", "C:")[0]})
+        else:
+            home = os.path.expanduser("~")
+            out = [{"path": "/", "name": "/", "label": "루트", "kind": "로컬 디스크", "ready": True, "size": "", "system": True},
+                   {"path": home, "name": "~", "label": "내 폴더", "kind": "폴더", "ready": True, "size": "", "system": False}]
+        return out
+
+    def describe_paths(self, paths):
+        """끌어다 놓거나 고른 경로가 파일·폴더·드라이브 중 무엇인지 알려 준다."""
+        import re as _re
+        out = []
+        for p in paths or []:
+            if not p:
+                continue
+            if _re.fullmatch(r"[A-Za-z]:\\?", p) or p == "/":
+                kind = "드라이브"
+            elif os.path.isdir(p):
+                kind = "폴더"
+            elif os.path.isfile(p):
+                kind = "파일"
+            else:
+                kind = "없음"
+            out.append({"path": p, "kind": kind})
+        return out
+
     # ---------------------------------------------------------------- 검사
     def start_scan(self, paths, options=None):
         paths = [p for p in (paths or []) if p]
@@ -146,6 +198,14 @@ class Api:
     def cancel_scan(self):
         self._scanner.cancel()
         return {"ok": True}
+
+    def pause_scan(self):
+        self._scanner.pause()
+        return {"ok": True, "paused": self._scanner.paused}
+
+    def resume_scan(self):
+        self._scanner.resume()
+        return {"ok": True, "paused": self._scanner.paused}
 
     def get_progress(self):
         return self._scanner.progress()
@@ -240,17 +300,48 @@ class Api:
 
 
 # ==================================================================== 데스크톱 모드
+def build_inline_ui() -> str:
+    """화면 파일(HTML·CSS·JS)을 한 문서로 합친다.
+    pywebview 내장 웹서버를 거치지 않고 바로 띄워, 시작 직후 '인터넷 연결 없음' 페이지가 뜨는 문제를 없앤다 (D-28)."""
+    def read(name):
+        with open(os.path.join(UI_DIR, name), encoding="utf-8") as fh:
+            return fh.read()
+    html = read("index.html")
+    html = html.replace('<link rel="icon" href="icon.svg">', "")
+    html = html.replace('<link rel="stylesheet" href="style.css">', "<style>\n" + read("style.css") + "\n</style>")
+    js = read("app.js").replace("</script", "<\\/script")
+    html = html.replace('<script src="app.js"></script>', "<script>\n" + js + "\n</script>")
+    return html
+
+
+def _window_bg() -> str:
+    """설정 테마 또는 Windows 앱 테마(밝게/어둡게)에 맞는 창 배경색."""
+    theme = cfg.load().get("theme", "auto")
+    dark = theme == "dark"
+    if theme == "auto" and os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                dark = winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
+        except OSError:
+            pass
+    return "#0B1622" if dark else "#F4F6F9"
+
+
 def run_desktop() -> bool:
     try:
         import webview
     except ImportError:
         return False
     api = Api("desktop")
-    win = webview.create_window(APP_TITLE, os.path.join(UI_DIR, "index.html"), js_api=api, width=1360, height=880,
-                                min_size=(1080, 700), background_color="#0B1622", text_select=True)
+    win = webview.create_window(APP_TITLE, html=build_inline_ui(), js_api=api, width=1360, height=880,
+                                min_size=(1080, 700), background_color=_window_bg(), text_select=True)
     api._window = win
 
-    def on_start(w):
+    def on_loaded(window):
+        """화면이 (다시) 열릴 때마다 끌어놓기 감지를 등록한다.
+        전에는 시작 직후 한 번만 등록해, 첫 화면이 오류 페이지였거나 새로고침하면 끌어놓기가 동작하지 않았다 (D-28)."""
         try:
             from webview.dom import DOMEventHandler
 
@@ -258,17 +349,26 @@ def run_desktop() -> bool:
                 files = (e.get("dataTransfer") or {}).get("files") or []
                 paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
                 if paths:
-                    w.evaluate_js(f"App.onDropPaths({json.dumps(paths, ensure_ascii=False)})")
+                    window.evaluate_js(f"App.onDropPaths({json.dumps(paths, ensure_ascii=False)})")
+                else:
+                    window.evaluate_js("App.onDropFailed && App.onDropFailed()")
 
             noop = lambda e: None  # noqa: E731
-            w.dom.document.events.dragenter += DOMEventHandler(noop, True, True)
-            w.dom.document.events.dragover += DOMEventHandler(noop, True, True, debounce=500)
-            w.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+            doc = window.dom.document
+            doc.events.dragenter += DOMEventHandler(noop, True, True)
+            doc.events.dragover += DOMEventHandler(noop, True, True, debounce=500)
+            doc.events.drop += DOMEventHandler(on_drop, True, True)
         except Exception:
-            pass
+            log_exc("끌어놓기 등록 실패")
 
-    webview.start(on_start, win, private_mode=True)
+    win.events.loaded += on_loaded
+    webview.start(private_mode=True)
     return True
+
+
+def log_exc(msg):
+    import logging
+    logging.getLogger("pi-scan").exception(msg)
 
 
 # ==================================================================== 개발용 브라우저 모드 (D-08)

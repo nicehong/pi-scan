@@ -73,6 +73,7 @@ DEFAULTS = {
     "custom_keywords": {},
     "pii_file_min_rows": 10,
     "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
+    "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
 }
 
 
@@ -91,6 +92,8 @@ def normalize(s: dict | None) -> dict:
             out["csv"].update({kk: vv for kk, vv in v.items() if kk in out["csv"]})
         else:
             out[k] = v
+    if out["theme"] not in ("auto", "light", "dark"):
+        out["theme"] = "auto"
     if out["min_grade"] not in GRADES:
         out["min_grade"] = "suspect"
     out["enabled_types"] = [t for t in out["enabled_types"] if t in ALL_TYPES]

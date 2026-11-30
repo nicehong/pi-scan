@@ -39,7 +39,16 @@
 - Windows 콘솔 cp1252 한글 출력 오류 → UTF-8 고정(D-24)
 - OCR 줄 번호 차이 → 참고 정보로 보고(D-25)
 - pytesseract 따옴표 처리로 학습 데이터 경로 오류 → TESSDATA_PREFIX(D-26)
-- Actions 구성요소 Node.js 20 지원 종료 예고 → checkout@v5·setup-python@v6·upload-artifact@v5
+- Actions 구성요소 Node.js 20 지원 종료 예고 → checkout@v5·setup-python@v6·upload-artifact@v6 (upload-artifact@v5 는 여전히 Node.js 20 대상이라 v6 으로)
+
+## 2차 보완 (사용자 요청, 진행 중)
+| 항목 | 상태 |
+|---|---|
+| DRM·암호화 파일 식별, 열지 못한 폴더 기록 | 완료 (D-27·D-29) |
+| 로딩 화면, 시작 직후 오류 페이지 제거, 끌어놓기 수정 | 완료 (D-28) — Windows 확인 필요 |
+| 일시 중지 | 완료 (엔진·API·버튼) |
+| 하위 폴더 검사 기본 체크, 설정 닫을 때 메뉴 스크롤 원위치 | 완료 |
+| 화면 개편 (시안 확정본: 대상 모으기 → 검사 시작, 목록+상세, 파일 위치, 일시 중지, 설정 서랍, 시스템 테마) | 완료 (D-30), 화면 캡처 docs/screenshots/v2 — Windows 확인 필요 |
 
 ## 다음 작업 (Windows PC 필요)
 1. `build_all.bat` 실행(빌드 도구 자동 설치 + 빌드) 또는 GitHub Actions 'Windows 빌드' 실행 → exe·설치 파일 생성, OCR 자동 점검 통과 확인
