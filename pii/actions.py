@@ -23,7 +23,7 @@ from .settings import data_dir
 
 _lock = threading.Lock()
 FILE_STATUS_LABEL = {"keep": "보관 근거 있음", "false_positive": "파일 전체 오탐"}
-ACTION_LABEL = {"wipe": "완전 삭제", "recycle": "휴지통으로 보내기", "keep": "예외: 보관 근거 있음",
+ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle": "휴지통으로 보내기", "keep": "예외: 보관 근거 있음",
                 "false_positive": "예외: 파일 전체 오탐", "fp_location": "오탐: 이 위치", "fp_value": "오탐: 이 값 항상 제외",
                 "unexcept": "예외 해제", "rescan": "다시 검사"}
 
@@ -311,3 +311,96 @@ def disk_kind(path: str) -> str:
         return "ssd" if "ssd" in out else "hdd" if "hdd" in out else ""
     except Exception:
         return ""
+
+
+# ------------------------------------------------------------------ 암호화 보관 (PLAN 2-B)
+def check_password(pw: str) -> str:
+    """비밀번호 규칙: 8자 이상, 영문·숫자·특수문자 중 2종류 이상. 문제가 있으면 안내 문구, 없으면 ''"""
+    if not pw or len(pw) < 8:
+        return "비밀번호는 8자 이상이어야 합니다"
+    kinds = sum(bool(re.search(p, pw)) for p in (r"[A-Za-z]", r"\d", r"[^A-Za-z0-9]"))
+    if kinds < 2:
+        return "비밀번호는 영문·숫자·특수문자 중 2종류 이상을 섞어야 합니다"
+    return ""
+
+
+def _unique(path: str) -> str:
+    if not os.path.exists(path):
+        return path
+    stem, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(f"{stem}({n}){ext}"):
+        n += 1
+    return f"{stem}({n}){ext}"
+
+
+def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "") -> list:
+    """AES-256 암호 zip 으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
+    zip 을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
+    반환: [{"path", "ok", "zip"|"error"}]"""
+    import pyzipper
+    msg = check_password(password)
+    if msg:
+        raise ActionError(msg)
+    pw = password.encode("utf-8")
+    for p in paths:
+        _check_target(p)
+    groups = [list(paths)] if bundle else [[p] for p in paths]
+    results = []
+    for group in groups:
+        first = group[0]
+        folder = os.path.dirname(os.path.abspath(first))
+        if bundle and len(group) > 1:
+            out = _unique(os.path.join(folder, time.strftime("PI-SCAN_암호화보관_%Y%m%d_%H%M.zip")))
+        else:
+            out = _unique(os.path.splitext(os.path.abspath(first))[0] + "_암호화.zip")
+        names, digests = {}, {}
+        try:
+            with pyzipper.AESZipFile(long_path(out), "w", compression=pyzipper.ZIP_DEFLATED,
+                                     encryption=pyzipper.WZ_AES) as z:
+                z.setpassword(pw)
+                z.setencryption(pyzipper.WZ_AES, nbits=256)
+                for p in group:
+                    arc = os.path.basename(p)
+                    k = 2
+                    while arc in names.values():
+                        stem, ext = os.path.splitext(os.path.basename(p))
+                        arc = f"{stem}({k}){ext}"
+                        k += 1
+                    names[p] = arc
+                    digests[p] = file_sha256(p)
+                    z.write(long_path(p), arcname=arc)
+            # 검증: 같은 비밀번호로 열어 내용 지문 비교
+            with pyzipper.AESZipFile(long_path(out)) as z:
+                z.setpassword(pw)
+                for p, arc in names.items():
+                    h = hashlib.sha256()
+                    with z.open(arc) as fh:
+                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    if h.hexdigest() != digests[p]:
+                        raise ActionError("암호 압축 파일 검증에 실패해 원본을 지우지 않았습니다")
+        except ActionError as e:
+            for p in group:
+                results.append({"path": p, "ok": False, "error": str(e)})
+                log_action("encrypt", p, "실패", str(e))
+            continue
+        except Exception as e:
+            try:
+                os.remove(long_path(out))
+            except OSError:
+                pass
+            for p in group:
+                err = f"암호화하지 못했습니다 ({type(e).__name__})"
+                results.append({"path": p, "ok": False, "error": err})
+                log_action("encrypt", p, "실패", err)
+            continue
+        for p in group:
+            try:
+                wipe_file(p)
+                log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else ""))
+                results.append({"path": p, "ok": True, "zip": out})
+            except ActionError as e:
+                log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")
+                results.append({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
+    return results

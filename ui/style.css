@@ -126,6 +126,7 @@ button.kpi:hover { border-color: var(--accent); }
 /* 시작 화면 */
 .start { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; padding: 32px 20px; outline: none; }
 .start-inner { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: 18px; }
+.start-inner > * { flex-shrink: 0; }
 .dropzone { border: 2px dashed var(--accent); border-radius: 14px; background: var(--surface); padding: 28px 20px; display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--accent); }
 .dropzone strong { color: var(--text); font-size: 16px; }
 .drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
@@ -169,13 +170,14 @@ button.kpi:hover { border-color: var(--accent); }
 .exrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
 .exrow .t { flex: 1; min-width: 0; } .exrow .t span { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal .lbl { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
-.modal input[type=text] { width: 100%; height: 34px; background: var(--surface2); border: 1px solid var(--line2); border-radius: 6px; padding: 0 10px; color: var(--text); }
+.modal input[type=text], .modal input[type=password] { width: 100%; height: 34px; background: var(--surface2); border: 1px solid var(--line2); border-radius: 6px; padding: 0 10px; color: var(--text); }
 .modal .flist { max-height: 180px; overflow: auto; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); font-size: 12px; line-height: 1.7; word-break: break-all; }
 .warnbox { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 10px 12px; margin-top: 8px; line-height: 1.65; }
 .btn.dangerfill { background: var(--danger); border-color: var(--danger); color: #FFFFFF; font-weight: 700; }
 .list-foot:empty { display: none; }
 
 .pane { flex: 999 1 560px; min-width: 0; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; outline: none; }
+.pane > * { flex-shrink: 0; }   /* 펼친 내용이 잘리지 않고 상세 영역이 스크롤되도록 (0.3.0 버그) */
 .pane-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
 .pane-head .ttl { flex: 1; min-width: 240px; }
 .pane-head .ttl strong { font-size: 18px; word-break: break-all; }
@@ -199,7 +201,7 @@ button.kpi:hover { border-color: var(--accent); }
 .tbl .tr .ev { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc { min-width: 0; } .tbl .tr .loc .f { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc .l { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tbl .more { padding: 10px 14px 12px 126px; border-bottom: 1px solid var(--line); background: var(--sel); line-height: 1.75; color: var(--text); }
+.tbl .more { padding: 10px 14px 12px 126px; border-bottom: 1px solid var(--line); background: var(--sel); line-height: 1.75; color: var(--text); overflow-wrap: anywhere; }
 .tbl .more b { color: var(--accent); font-weight: 600; }
 .tbl .foot { display: flex; align-items: center; gap: 10px; padding: 10px 14px; color: var(--muted); font-size: 12px; }
 .tbl .empty { padding: 26px; text-align: center; color: var(--muted); }

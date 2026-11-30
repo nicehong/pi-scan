@@ -83,6 +83,29 @@ class ApiV3Test(unittest.TestCase):
         s["theme"] = "이상한값"
         self.assertEqual(self.api.save_settings(s)["theme"], "auto")
 
+    def test_explorer_select_command_quotes_path(self):
+        # 쉼표·괄호·+ 가 든 경로(0.3.0 버그 리포트)도 한 덩어리로 넘어가야 한다
+        p = os.path.join(tempfile.gettempdir(), "261106+(11.6.+16시+보도)+위원회,+제3차+회의.html")
+        cmd = app.explorer_select_command(p)
+        self.assertTrue(cmd.startswith('explorer.exe /select,"'))
+        self.assertTrue(cmd.endswith('회의.html"'))
+        self.assertEqual(cmd.count('"'), 2)
+
+    @unittest.skipUnless(os.name == "nt", "Windows 전용 (GitHub Windows 빌드에서 실행)")
+    def test_shell_api_accepts_comma_path(self):
+        import ctypes
+        from ctypes import wintypes
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "261106+(11.6.+16시+보도)+위원회,+제3차+회의.html")
+        open(p, "w").close()
+        shell32 = ctypes.windll.shell32
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        pidl = shell32.ILCreateFromPathW(os.path.abspath(p))
+        self.assertTrue(pidl)                      # 셸이 쉼표 든 경로를 한 파일로 인식
+        shell32.ILFree(pidl)
+
     def test_inline_ui_has_no_external_refs(self):
         html = app.build_inline_ui()
         self.assertNotIn('src="app.js"', html)

@@ -358,6 +358,50 @@ class DrmPauseDirs(unittest.TestCase):
         self.assertEqual(wb["검사 못한 폴더"]["B2"].value, "접근 권한 없음")
 
 
+# ====================================================================== HTML·근처 줄 문맥 (D-36, 0.3.0 버그 리포트)
+class HtmlAndNearContext(unittest.TestCase):
+    def _html(self, body, head=""):
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.html")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(f"<html><head>{head}</head><body>{body}</body></html>")
+        from pii.scanner import scan_file
+        try:
+            return scan_file(p, defaults())
+        finally:
+            shutil.rmtree(d)
+
+    def test_script_style_comments_ignored(self):
+        r = self._html("<p>본문</p><!-- 담당 x@example.com -->",
+                       "<script>// a@example.com</script><style>/* b@example.com */</style>")
+        self.assertEqual(r["total"], 0)
+
+    def test_tags_inside_numbers_joined(self):
+        r = self._html('<div>연락처 010-1234-<span class="_ _1"></span>5678</div>')
+        self.assertEqual([(x["type_id"], x["masked"]) for x in r["findings"]], [("mobile", "010-****-5678")])
+
+    def test_base64_not_sensitive(self):
+        r = self._html('<img src="data:image/png;base64,AbdNaXyz"><div>연락처 010-1234-5678</div>')
+        self.assertEqual(r["sensitive"], [])
+        self.assertEqual(sensitive_check("xDNAy 010-1234-5678"), [])
+        self.assertEqual(sensitive_check("DNA 검사, 연락처 010-1234-5678"), ["유전정보"])
+
+    def test_page_location_and_near_name(self):
+        r = self._html('<div class="pf w0">' + "".join(f"<div>{t}</div>" for t in
+                       ["담당자", "사무관", "홍길동", "(02-1234-5678)", "배포"]) + "</div>")
+        got = {(x["type_id"], x["location"], x["grade"]) for x in r["findings"]}
+        self.assertEqual(got, {("name", "1쪽 3번째 줄", "likely"), ("tel", "1쪽 4번째 줄", "likely")})
+
+    def test_role_words_not_names(self):
+        for w in ("사무관", "주무관", "국장", "배포"):
+            self.assertFalse(Detector(ALL_TYPES).scan(w, near=["담당자"]), w)
+
+
+def sensitive_check(text):
+    from pii.context import sensitive_categories
+    return [c for c, _ in sensitive_categories(text, SENS)]
+
+
 # ====================================================================== OCR 묶음 경로 (D-26)
 class BundledOcr(unittest.TestCase):
     def test_tessdata_passed_by_env_not_quoted_config(self):

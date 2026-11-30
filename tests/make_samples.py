@@ -397,9 +397,50 @@ def make_edge():
         fh.write("가" * 450_000 + f" 연락처 {mob} " + "나" * 10)
     s = 450_000 + len(" 연락처 ")
     add(p, expect=[{"type": "mobile", "loc": f"1번째 줄, {s + 1}~{s + len(mob)}번째 글자", "grade": "sure"}])
+    # PDF→HTML(pdf2htmlEX) 보도자료 구조 (0.3.0 버그 리포트 재현, D-36) — 모두 가짜 값
+    n1, n2 = name(), name()
+    tel1 = f"02-{R.randint(2000, 9999)}-{R.randint(1000, 9999)}"
+    tel2 = f"044-{R.randint(200, 999)}-{R.randint(1000, 9999)}"
+    b64 = "iVBORw0KGgo" + "AbCdNaXyZ" + "Q" * 300          # 이미지 데이터 속 'dNa' (유전정보 키워드 오탐 재현)
+    sp = '<span class="_ _1"></span>'
+    lines = ["보도자료", f"2026.11.0{sp}6.(금) 16:{sp}00", "담당 부서", "인공지능정책과", "책임자", "과 장", n1, f"({tel1})",
+             "담당자", "사무관", n2, f"({tel2})", f"문의 메일 news.{R.randint(100, 999)}@example.go.kr",
+             f"연락처 010-{R.randint(2000, 9999)}-{sp}{R.randint(1000, 9999)}"]
+    body = "".join(f'<div class="t m0 x1 h2 y{i} ff1 fs0 fc0 sc0 ls0 ws0">{t}</div>' for i, t in enumerate(lines))
+    html_doc = ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>보도자료(시험)</title>'
+                '<style>/* pdf2htmlEX.css Copyright 2012,2013 Lu Wang <developer@example.com> */ .t{position:absolute}</style>'
+                '<script>/* pdf2htmlEX.js Copyright 2013 Lu Wang <developer@example.com> */</script></head><body>'
+                f'<div id="page-container"><div id="pf1" class="pf w0 h0"><img src="data:image/png;base64,{b64}"/>'
+                f'{body}</div></div></body></html>')
+    p = os.path.join(OUT, "13_보도자료_변환.html")
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(html_doc)
+    RAW.update({n1, n2, tel1, tel2})
+    add(p, sensitive=[], expect=[
+        {"type": "name", "loc": "1쪽 7번째 줄", "grade": "likely"},
+        {"type": "tel", "loc": "1쪽 8번째 줄", "grade": "likely"},
+        {"type": "name", "loc": "1쪽 11번째 줄", "grade": "likely"},
+        {"type": "tel", "loc": "1쪽 12번째 줄", "grade": "likely"},
+        {"type": "email", "loc": "1쪽 13번째 줄", "grade": "sure"},
+        {"type": "mobile", "loc": "1쪽 14번째 줄", "grade": "sure"}])
+    # 자막·동영상 (PLAN 2-A)
+    mob, r = mobile(), rrn()
+    p = os.path.join(OUT, "11_강의자막.srt")
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(f"1\n00:00:02,000 --> 00:00:05,000\n오늘 강의를 시작합니다\n\n2\n00:03:25,500 --> 00:03:29,000\n문의 연락처는\n{mob} 입니다\n\n")
+    add(p, expect=[{"type": "mobile", "loc": "자막 00:03:25 (7번째 줄)", "grade": "sure"}])
+    p = os.path.join(OUT, "12_교육영상.smi")
+    with open(p, "w", encoding="cp949") as fh:
+        fh.write("<SAMI><BODY>\n<SYNC Start=1000><P Class=KRCC>안내\n"
+                 f"<SYNC Start=125000><P Class=KRCC>예시 주민번호<br>{r}\n<SYNC Start=130000><P Class=KRCC>&nbsp;\n</BODY></SAMI>\n")
+    add(p, expect=[{"type": "rrn", "loc": "자막 00:02:05 (3번째 줄)", "grade": "sure"}])
+    p = os.path.join(OUT, "12_교육영상.mp4")
+    with open(p, "wb") as fh:
+        fh.write(b"\x00\x00\x00\x18ftypmp42" + R.randbytes(5000))
+    add(p, status="cannot", expect=[], message="동영상")
     # DRM 이 걸린 파일 흉내 (머리 표시 + 무작위 바이트) — 실제 Fasoo 형식이 아니라 동작 확인용
-    for name in ("96_DRM문서.docx", "97_DRM메모.txt", "98_DRM명단.csv"):
-        p = os.path.join(OUT, name)
+    for fname in ("96_DRM문서.docx", "97_DRM메모.txt", "98_DRM명단.csv"):
+        p = os.path.join(OUT, fname)
         with open(p, "wb") as fh:
             fh.write(b"<!-- FasooSecureContainer (simulated) -->" + R.randbytes(30000))
         add(p, status="cannot", expect=[], message="암호화")

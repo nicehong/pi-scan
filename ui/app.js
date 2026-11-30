@@ -270,7 +270,7 @@ function renderFileList() {
     const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
     const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? f.message
       : `${dirName(f.path)}${typeName ? ` · ${typeName} ${fmt(top[1])}` : ""}${f.sensitive.length ? " · 민감정보 동반" : ""}`;
-    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.protected ? "DRM·암호" : "검사 못함")
+    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.video ? "동영상" : f.protected ? "DRM·암호" : "검사 못함")
       : f.status === "excepted" ? "예외" : f.status === "removed" ? "조치 완료" : "없음";
     const sub2 = (f.status === "excepted" || f.status === "removed") ? f.message : sub;
     const canPick = !S.scanning && f.status !== "removed";
@@ -347,7 +347,8 @@ function nextSteps(s) {
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
-  const other = s.files_skipped - (s.files_protected || 0);
+  if (s.files_video) out.push(`<li><span class="lab info">동영상</span><span>동영상 ${fmt(s.files_video)}개는 장면 속 글자를 검사하지 않았습니다(같은 이름의 자막 파일은 검사함). 화면 녹화·교육 영상에 명단 등이 나올 수 있으면 직접 확인하세요.</span></li>`);
+  const other = s.files_skipped - (s.files_protected || 0) - (s.files_video || 0);
   if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
   if (s.files_removed || s.files_excepted) out.push(`<li><span class="lab info">조치 현황</span><span>조치 완료 ${fmt(s.files_removed || 0)}개 · 예외 ${fmt(s.files_excepted || 0)}개${s.fp_total ? ` · 오탐 처리 ${fmt(s.fp_total)}건` : ""} — 내용은 엑셀 '조치 이력' 시트에 남습니다.</span></li>`);
   if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
@@ -391,7 +392,7 @@ function rowHtml(x, all) {
       <b>등급</b> ${GRADE[x.grade][1]} · <b>분류</b> ${esc(x.category)} ${esc(S.info.categories[x.category].name)} · <b>위험도</b> ${esc(x.risk)}<br>
       <b>근거</b> ${esc(x.evidence.join(", "))}<br>
       <b>근거 조문</b> ${esc(S.info.type_basis[x.type_id] || "")}<br>
-      <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
+      <b>같은 줄·행의 다른 검출</b> ${x.same_record && x.same_record.length ? x.same_record.map((y) => `${esc(y.type_name)} <code>${esc(y.masked)}</code>`).join(", ") + (x.same_record_total > x.same_record.length ? ` 외 ${fmt(x.same_record_total - x.same_record.length)}건` : "") + (x.combo ? " → 결합 식별 가능" : "") : "없음"}
       ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
       ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
       ${x.fp ? `<br><b>처리 상태</b> ${esc(x.fp)}` : ""}
@@ -512,6 +513,7 @@ async function renderFilePane(index) {
 
 // ------------------------------------------------------------------ 조치·오탐 (D-31)
 const ACT = {
+  encrypt: ["암호화 보관 (AES-256)", "파일을 AES-256 암호 압축 파일(zip)로 만들고, 같은 비밀번호로 다시 열어 내용이 같은지 확인한 뒤 원본을 완전 삭제합니다. 반디집·7-Zip 등에서 비밀번호를 넣어 열 수 있습니다."],
   wipe: ["완전 삭제", "파일 내용을 무작위 값으로 덮어쓴 뒤 삭제합니다. <b>되돌릴 수 없습니다.</b>"],
   recycle: ["휴지통으로 보내기", "휴지통으로 옮깁니다. 휴지통을 비우기 전까지는 되살릴 수 있어 <b>파기로 보기 어렵습니다</b>(임시 조치)."],
   keep: ["예외: 보관 근거 있음", "법령·업무상 보관 근거가 있는 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
@@ -520,7 +522,7 @@ const ACT = {
   rescan: ["다시 검사", "조치한 뒤 남은 개인정보가 있는지 다시 검사합니다."],
 };
 function actionMenu(excepted) {
-  const items = excepted ? ["unexcept", "rescan"] : ["wipe", "recycle", "keep", "false_positive", "rescan"];
+  const items = excepted ? ["unexcept", "rescan"] : ["encrypt", "wipe", "recycle", "keep", "false_positive", "rescan"];
   return items.map((a) => `<button role="menuitem" data-act="${a}">${ACT[a][0]}</button>`).join("");
 }
 let actPending = null;
@@ -540,6 +542,7 @@ $("actOk").onclick = async () => {
 async function confirmAction(action, indices) {
   const files = indices.map((i) => S.files.find((f) => f.index === i)).filter(Boolean);
   if (!files.length) return;
+  if (action === "encrypt") return confirmEncrypt(files);
   const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
   let warn = "";
   if (action === "wipe") {
@@ -565,6 +568,37 @@ $("btnSelAct").onclick = (e) => {
   toggleMenu("btnSelAct", "selActMenu");
 };
 $("selActMenu").onclick = (e) => { const b = e.target.closest("[data-act]"); if (b) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); confirmAction(b.dataset.act, [...S.picked]); } };
+function confirmEncrypt(files) {
+  const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
+  const body = `<p>${ACT.encrypt[1]}</p>${listHtml}
+    <label class="lbl" for="encPw">비밀번호 (8자 이상, 영문·숫자·특수문자 중 2종류 이상)</label>
+    <input type="password" id="encPw" autocomplete="new-password">
+    <label class="lbl" for="encPw2">비밀번호 확인</label>
+    <input type="password" id="encPw2" autocomplete="new-password">
+    ${files.length > 1 ? `<label class="check" style="margin-top:10px"><input type="checkbox" id="encBundle"> 여러 파일을 압축 파일 하나로 묶기 (끄면 파일마다 따로 만듦)</label>` : ""}
+    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-SCAN 은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
+    <p class="muted small" id="encMsg" role="alert"></p>`;
+  openAct(`암호화 보관 — ${fmt(files.length)}개 파일`, body, true, "암호화 보관", false, async (reason) => {
+    const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
+    $("encPw").value = $("encPw2").value = "";
+    if (pw !== pw2) return toast("비밀번호와 확인이 다릅니다. 다시 시도하세요", 4000);
+    const r = await call("encrypt_files", files.map((f) => f.index), pw, bundle, reason);
+    if (r.error) return toast(r.error, 5000);
+    const ok = r.results.filter((x) => x.ok), bad = r.results.filter((x) => !x.ok);
+    S.summary = r.summary; S.picked.clear();
+    await refreshFiles(true); renderSummaryBar();
+    toast(bad.length ? `암호화 보관: ${fmt(ok.length)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}`
+      : `암호화 보관 완료: ${fmt(ok.length)}개 → ${baseName(ok[0].zip)}${ok.length > 1 && !bundle ? " 등" : ""}`, 7000);
+  });
+  // 확인 단계에서 규칙 미리 알려 주기 (값은 보내지 않고 길이·종류만 화면에서 판단)
+  const msg = () => {
+    const v = $("encPw").value, kinds = [/[A-Za-z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(v)).length;
+    $("encMsg").textContent = !v ? "" : v.length < 8 ? "8자 이상이어야 합니다" : kinds < 2 ? "영문·숫자·특수문자 중 2종류 이상을 섞어야 합니다"
+      : $("encPw2").value && $("encPw2").value !== v ? "비밀번호 확인이 다릅니다" : "사용할 수 있는 비밀번호입니다";
+  };
+  $("encPw").oninput = msg; $("encPw2").oninput = msg;
+  setTimeout(() => $("encPw").focus(), 30);
+}
 function confirmFp(scope, fi, seq) {
   const title = scope === "value" ? "오탐: 이 값은 항상 제외" : "오탐: 이 위치만";
   const body = scope === "value"

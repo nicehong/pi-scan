@@ -88,8 +88,9 @@ class Finding:
 class Ctx:
     """검사 중인 레코드의 문맥 정보 (3.1: 값 앞 30자, 뒤 10자, 표의 열 제목)."""
 
-    def __init__(self, text: str, header_at: Callable[[int], str], custom: dict):
+    def __init__(self, text: str, header_at: Callable[[int], str], custom: dict, near: str = ""):
         self.text = text
+        self.near = near
         self.header_at = header_at
         self.custom = custom or {}
 
@@ -333,6 +334,11 @@ def check_tel(m, ctx):
         return None
     ev = [f"지역번호 {code}({AREA[code]})"]
     personal = ctx.keyword("tel", ("자택", "집", "연락처"), m.start(), m.end())
+    if not personal and ctx.near:
+        compact = ctx.near.replace(" ", "")              # PDF 변환에서 '과 장'처럼 띄어진 글자도 인정
+        hit = next((k for k in NEAR_PERSONAL + ROLE_WORDS if k in compact), None)
+        if hit:
+            personal = f"근처 줄 키워드 '{hit}'"
     general = None if personal else ctx.keyword("tel", ("전화", "TEL", "팩스", "FAX"), m.start(), m.end())
     if personal:
         ev.append(personal)
@@ -447,12 +453,19 @@ def check_address(m, ctx):
     return grade, ev, f"{head} ***"
 
 
+# 표가 줄로 쪼개진 문서에서 바로 뒤 줄의 이름을 성명으로 보게 하는 직위·역할어 (D-36)
+ROLE_WORDS = ("책임자", "담당자", "성명", "이름", "사무관", "주무관", "연구관", "연구사", "서기관", "과장", "팀장", "국장", "실장",
+              "부장", "차장", "대리", "주임", "연구원", "선임", "책임", "수석", "위원장", "단장", "센터장", "원장", "교수",
+              "대표자", "신청인", "보호자", "예금주", "수령인", "작성자", "문의")
+NEAR_PERSONAL = ("담당자", "책임자", "연락처", "문의", "사무관", "주무관", "연구관", "서기관", "자택", "휴대")
 NAME_MARKERS = ("성명", "이름", "고객명", "성함", "신청인", "보호자", "예금주", "수령인", "담당자")
 NAME_STOP = {"없음", "미상", "입력", "확인", "기재", "작성", "본인", "고객", "담당", "성명", "이름", "주소", "연락처",
              "생년월일", "번호", "직급", "부서", "서명", "날짜", "일자", "안내", "변경", "등록", "정보", "미정",
              "요청", "참고", "기타", "날인", "일동", "지정", "배정", "선임", "란", "칸", "표시", "필수", "선택",
              "공란", "별도", "동일", "동의", "전화", "주소지", "가족", "신청", "접수", "명의", "전원", "명단", "목록",
-             "현황", "변경", "수정", "삭제", "추가", "기준", "정정", "공개", "비공개", "제외", "포함", "부분"}
+             "현황", "변경", "수정", "삭제", "추가", "기준", "정정", "공개", "비공개", "제외", "포함", "부분", "배포", "보도",
+             "사무관", "주무관", "연구관", "연구사", "서기관", "국장", "부장", "차장", "주임", "사원", "선임", "수석", "위원",
+             "위원장", "단장", "원장", "정책", "기획", "전략", "총괄", "지원", "운영", "관리", "협력", "조정", "평가", "사업"}
 
 
 def is_korean_name(v: str) -> bool:
@@ -709,7 +722,7 @@ class Detector:
             "geo": d4 and _GEO.search(text) is not None,
         }
 
-    def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None) -> list[Finding]:
+    def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None) -> list[Finding]:
         """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, header)]"""
         if not text or not text.strip():
             return []
@@ -717,7 +730,8 @@ class Detector:
         header_at = header_at or (lambda pos: "")
         has_digit = _DIGIT.search(text) is not None
         has_star = "*" in text
-        ctx = Ctx(text, header_at, self.custom)
+        near = [normalize(x) for x in (near or []) if x] if not cells else []
+        ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]))
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         if has_star:
             for p in MASKED_PATTERNS:
@@ -739,6 +753,20 @@ class Detector:
                     grade, ev, masked = r
                     s, e = m.span(t.group)
                     cands.append((GRADE_ORDER[grade], -t.rank, -(e - s), t.id, s, e, grade, ev, masked))
+        # 줄 전체가 이름이고 바로 앞 줄(두 글자 이름) 또는 앞 두 줄 안(세·네 글자)에 직위어가 있으면 성명 (D-36)
+        if near and "name" in self.enabled:
+            val = text.strip()
+            if is_korean_name(val):
+                for dist, prev in enumerate(reversed(near[-2:]), 1):
+                    if dist == 2 and len(val) == 2:
+                        break
+                    kw = next((w for w in ROLE_WORDS if w in prev.replace(" ", "")), None)
+                    if kw:
+                        s0 = text.index(val)
+                        cands.append((GRADE_ORDER["likely"], -TYPE_MAP["name"].rank, -len(val), "name", s0, s0 + len(val),
+                                      "likely", [f"{'바로 ' if dist == 1 else ''}앞 줄 표지어 '{kw}'", "성씨 목록 일치"],
+                                      mask_name(val)))
+                        break
         if cells:
             for tid, s, e, grade, ev, masked in header_cells(text, cells):
                 if tid in self.enabled:

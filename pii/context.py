@@ -40,6 +40,11 @@ def _keyword_hits(text: str, word: str, spans) -> bool:
         j = i + len(w)
         if any(i < e and s < j for s, e in spans):
             continue
+        # 영문·숫자 키워드(DNA 등)는 앞뒤가 영문·숫자가 아닐 때만 인정 — 'aDNAx' 같은 데이터 조각 제외 (D-36)
+        if w.isascii() and w.isalnum():
+            if (i > 0 and text[i - 1].isascii() and text[i - 1].isalnum()) or \
+               (j < len(text) and text[j].isascii() and text[j].isalnum()):
+                continue
         # 키워드를 포함한 한글 덩어리가 이름 모양(2~4자, 성씨로 시작)이면 이름으로 본다
         a, b = i, j
         while a > 0 and "가" <= text[a - 1] <= "힣":

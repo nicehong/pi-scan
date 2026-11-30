@@ -153,5 +153,61 @@ class ActionsTest(unittest.TestCase):
         self.assertNotIn("_exceptions", json.dumps(data["summary"]["options"]))
 
 
+class EncryptTest(unittest.TestCase):
+    PW = "Secret#2026"
+    setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan
+
+    def test_encrypt_each_and_rescan_reason(self):
+        import pyzipper
+        a = self._w("명단1.txt", "성명: 홍길동 연락처 010-1234-5678\n")
+        b = self._w("명단2.txt", "연락처 010-2222-3333\n")
+        files = self._scan()
+        r = self.api.encrypt_files([files["명단1.txt"]["index"], files["명단2.txt"]["index"]], self.PW, False, "보관(시험)")
+        self.assertTrue(all(x["ok"] for x in r["results"]), r)
+        self.assertFalse(os.path.exists(a) or os.path.exists(b))
+        zips = sorted(n for n in os.listdir(self.tmp) if n.endswith("_암호화.zip"))
+        self.assertEqual(len(zips), 2)
+        with pyzipper.AESZipFile(os.path.join(self.tmp, zips[0])) as z:
+            z.setpassword(self.PW.encode())
+            self.assertIn("홍길동", z.read("명단1.txt").decode("utf-8"))
+        self.assertEqual(r["summary"]["files_removed"], 2)
+        files = self._scan()                                        # 다시 검사: 암호 걸린 압축 파일로 표시
+        self.assertIn("암호가 걸린 압축 파일", files[zips[0]]["message"])
+        with open(os.path.join(self.appdata, "PI-SCAN", "actions.json"), encoding="utf-8") as fh:
+            self.assertNotIn(self.PW, fh.read())                    # 비밀번호는 기록하지 않음
+
+    def test_encrypt_bundle(self):
+        self._w("x.txt", "연락처 010-1234-5678\n")
+        self._w("y.txt", "연락처 010-2222-3333\n")
+        files = self._scan()
+        r = self.api.encrypt_files([files["x.txt"]["index"], files["y.txt"]["index"]], self.PW, True)
+        self.assertTrue(all(x["ok"] for x in r["results"]))
+        self.assertEqual(len([n for n in os.listdir(self.tmp) if n.endswith(".zip")]), 1)
+
+    def test_password_policy(self):
+        self._w("z.txt", "연락처 010-1234-5678\n")
+        files = self._scan()
+        for bad in ("short1!", "abcdefgh", "12345678"):
+            self.assertIn("error", self.api.encrypt_files([files["z.txt"]["index"]], bad))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "z.txt")))
+
+
+class SubtitleVideoTest(unittest.TestCase):
+    def test_subtitle_formats(self):
+        from pii.extractors import iter_segments
+        from pii.settings import defaults
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, "a.vtt"), "w", encoding="utf-8") as fh:
+                fh.write("WEBVTT\n\n01:02:03.000 --> 01:02:05.000\n<v 강사>연락처 010-1234-5678\n")
+            with open(os.path.join(d, "b.ass"), "w", encoding="utf-8") as fh:
+                fh.write("[Events]\nDialogue: 0,0:10:01.00,0:10:04.00,Default,,0,0,0,,메일 a.b@example.com\\N안내\n")
+            segs = {n: [(x.base, x.text) for x in iter_segments(os.path.join(d, n), defaults())] for n in os.listdir(d)}
+            self.assertEqual(segs["a.vtt"], [("자막 01:02:03 (4번째 줄)", "연락처 010-1234-5678")])
+            self.assertEqual(segs["b.ass"], [("자막 00:10:01 (2번째 줄)", "메일 a.b@example.com 안내")])
+        finally:
+            shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     unittest.main()

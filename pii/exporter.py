@@ -67,7 +67,8 @@ def summary_rows(scanner):
             ["상세 기록 상한에 걸린 파일", s["truncated_files"]],
             ["DRM·암호화로 읽지 못한 파일", s.get("files_protected", 0)],
             ["열지 못한 폴더 (권한 없음 등)", s.get("unreadable_dirs_total", 0)],
-            ["조치 완료 파일 (삭제·휴지통)", s.get("files_removed", 0)],
+            ["검사하지 않은 동영상", s.get("files_video", 0)],
+            ["조치 완료 파일 (삭제·휴지통·암호화 보관)", s.get("files_removed", 0)],
             ["예외 파일 (보관 근거·파일 전체 오탐)", s.get("files_excepted", 0)],
             ["오탐 처리 건수 (검출 건수에서 뺌)", s.get("fp_total", 0)], [], ["분류별 건수", ""]]
     for c in ("A", "B", "C", "D", "E", "X"):

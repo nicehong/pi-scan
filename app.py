@@ -311,6 +311,32 @@ class Api:
             self._scanner.rescan(rescan)
         return {"ok": True, "results": results, "summary": self._scanner.summary()}
 
+    def encrypt_files(self, indices, password, bundle=False, reason=""):
+        """암호화 보관 (PLAN 2-B). 비밀번호는 저장·기록하지 않는다."""
+        from pii import actions as A
+        if self._scanner.running:
+            return {"error": "검사 중에는 조치할 수 없습니다."}
+        idx = [int(i) for i in indices or [] if 0 <= int(i) < len(self._scanner.files)]
+        paths = [self._scanner.files[i]["path"] for i in idx]
+        msg = A.check_password(password or "")
+        if msg:
+            return {"error": msg}
+        try:
+            res = A.encrypt_files(paths, password, bool(bundle), reason)
+        except A.ActionError as e:
+            return {"error": str(e)}
+        out = []
+        for i, r in zip(idx, res):
+            if r["ok"]:
+                self._scanner.mark_removed(i, f"암호화 보관함 → {os.path.basename(r['zip'])}")
+            out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""),
+                        "name": os.path.basename(r["path"])})
+        return {"ok": True, "results": out, "summary": self._scanner.summary()}
+
+    def check_password(self, password):
+        from pii import actions as A
+        return {"message": A.check_password(password or "")}
+
     def mark_finding(self, file_index, seq, scope, reason=""):
         """검출 하나를 오탐 처리: scope = location(이 파일·이 위치) / value(이 값은 어디서나 제외)"""
         from pii import actions as A
@@ -376,7 +402,7 @@ class Api:
         try:
             if os.name == "nt":
                 if select:
-                    subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+                    reveal_in_explorer(path)
                 else:
                     os.startfile(path)  # noqa: S606 — 사용자가 고른 검사 대상 파일만 연다
             elif sys.platform == "darwin":
@@ -386,6 +412,49 @@ class Api:
         except OSError as e:
             return {"error": str(e)}
         return {"ok": True}
+
+
+def explorer_select_command(path: str) -> str:
+    """탐색기 /select 명령 문자열. 경로는 반드시 큰따옴표로 감싼다 — 감싸지 않으면 탐색기가
+    경로 속 쉼표(,)를 구분 기호로 읽어 경로가 잘리고 바탕화면 등 기본 위치를 연다 (0.3.0 버그, D-38).
+    Windows 경로에는 큰따옴표가 들어갈 수 없으므로 따옴표로 감싸는 것만으로 안전하다."""
+    return f'explorer.exe /select,"{os.path.normpath(path)}"'
+
+
+def reveal_in_explorer(path: str):
+    """탐색기에서 파일을 선택한 채로 연다.
+    1) 셸 API(SHOpenFolderAndSelectItems) — 쉼표·괄호·한글·긴 경로와 무관
+    2) 실패하면 따옴표로 감싼 explorer /select 명령
+    3) 그래도 안 되면 상위 폴더만 연다"""
+    full = os.path.abspath(path)
+    try:
+        import ctypes
+        from ctypes import wintypes
+        shell32, ole32 = ctypes.windll.shell32, ctypes.windll.ole32
+        shell32.ILCreateFromPathW.restype = ctypes.c_void_p
+        shell32.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+        shell32.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.DWORD]
+        shell32.ILFree.argtypes = [ctypes.c_void_p]
+        hr_init = ole32.CoInitializeEx(None, 0x2)            # 화면 연결 스레드마다 COM 준비
+        try:
+            pidl = shell32.ILCreateFromPathW(full)
+            if pidl:
+                try:
+                    if shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0) == 0:
+                        return
+                finally:
+                    shell32.ILFree(pidl)
+        finally:
+            if hr_init in (0, 1):
+                ole32.CoUninitialize()
+    except Exception:
+        pass
+    try:
+        subprocess.Popen(explorer_select_command(full))       # 문자열 그대로 전달(재인용 없음)
+        return
+    except OSError:
+        pass
+    os.startfile(os.path.dirname(full))  # noqa: S606
 
 
 # ==================================================================== 데스크톱 모드

@@ -13,7 +13,7 @@ from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
-from .extractors import FORMAT_NAME, SUPPORTED_EXT, TABLE_EXT, CannotScan, iter_segments
+from .extractors import FORMAT_NAME, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan, iter_segments
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
@@ -69,6 +69,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
         res["mtime"] = st.st_mtime
+        if ext in VIDEO_EXT:
+            res["video"] = True
+            base = os.path.splitext(long_path(path))[0]
+            subs = [os.path.basename(base + e) for e in sorted(SUB_EXT) if os.path.exists(base + e)]
+            raise CannotScan("검사하지 않음 — 동영상 (장면 속 글자는 검사하지 않음)"
+                             + (f" · 같은 이름의 자막 {', '.join(subs)} 은 함께 검사됨" if subs else ""))
         limit = int(settings["max_file_mb"]) * 1024 * 1024
         if st.st_size > limit:
             raise CannotScan(f"파일 크기 상한({settings['max_file_mb']}MB) 초과")
@@ -97,13 +103,17 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         rows_by_type: dict[str, int] = {}
         sens_tags: set = set()
         segs = 0
+        recent: list[str] = []
         for seg in iter_segments(long_path(path), settings):
             segs += 1
             if control is not None:
                 control._wait_if_paused()
                 if control.cancel_event.is_set():
                     break
-            found = det.scan(seg.text, seg.header_at, seg.cells_for_header())
+            found = det.scan(seg.text, seg.header_at, seg.cells_for_header(), recent if not seg.cells else None)
+            if not seg.cells:
+                recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36)
+                del recent[:-2]
             if not found:
                 continue
             info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True))
@@ -473,6 +483,7 @@ class Scanner:
             "pii_files": sum(1 for f in files if f["is_pii_file"]),
             "truncated_files": sum(1 for f in files if f["truncated"]),
             "files_protected": sum(1 for f in files if f.get("protected")),
+            "files_video": sum(1 for f in files if f.get("video")),
             "files_excepted": sum(1 for f in files if f["status"] == "excepted"),
             "files_removed": sum(1 for f in files if f["status"] == "removed"),
             "fp_total": sum(f.get("fp_count", 0) for f in files),
@@ -542,9 +553,9 @@ class Scanner:
         # 같은 레코드의 다른 검출 (결합 판단 표시용)
         for x in page:
             f = self.files[x["file_index"]]
-            x["same_record"] = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
-                                for j, y in enumerate(f["findings"])
-                                if y["record_id"] == x["record_id"] and j != x["seq"]][:8]
+            same = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
+                    for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]]
+            x["same_record"], x["same_record_total"] = same[:8], len(same)
         return {"total": total, "offset": offset, "limit": limit, "items": page}
 
     def top_findings(self, n: int = 20) -> list[dict]:
