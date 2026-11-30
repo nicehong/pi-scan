@@ -28,6 +28,7 @@ TARGETS = {   # 점검할 요소: 이름 → (CSS 선택자, 설명)
     "badge_bold700": (".fitem .badge", "배지 (굵게 700, 11px)"),
     "headline": ("#sTitle", "요약 제목"),
     "body_text": (".fitem .s", "보통 글자 (12px)"),
+    "rep_badge": ("#rows .rep", "같은 값·다른 파일 배지"),
 }
 
 
@@ -71,7 +72,7 @@ def main():
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="msedge") if os.name == "nt" else pw.chromium.launch(executable_path=os.environ.get("FONT_CHECK_CHROME") or None)
-            for scale in (1, 1.25):
+            for scale in (1, 1.25, 1.5):
                 page = browser.new_page(viewport={"width": 1360, "height": 860}, device_scale_factor=scale)
                 page.goto(url)
                 page.wait_for_timeout(1500)
@@ -101,6 +102,18 @@ def main():
                         fonts, text = platform_fonts(page, cdp, sel, want_korean=True)
                         report[key][name] = {"설명": desc, "글자": text[:30], "실제 글꼴": fonts}
                     page.screenshot(path=os.path.join(out, f"{key}.png"))
+                    # 같은 값 배지가 보이는 묶음 보기의 가린 값 칸을 확대 캡처
+                    page.evaluate("() => { S.sel = 'all'; S.pane = { type: 'name', grade: '', text: '', offset: 0, total: 0, group: false }; renderPane(); }")
+                    page.wait_for_timeout(1200)
+                    cells = page.query_selector_all("#rows .tr .v")[:6]
+                    if cells:
+                        b0, b1 = cells[0].bounding_box(), cells[-1].bounding_box()
+                        page.screenshot(path=os.path.join(out, f"{key}_cells.png"),
+                                        clip={"x": b0["x"] - 4, "y": b0["y"] - 4, "width": max(b0["width"], 200) + 8,
+                                              "height": b1["y"] + b1["height"] - b0["y"] + 8})
+                    report[key]["rep_badge"] = dict(zip(("설명", "글자", "실제 글꼴"), ("같은 값·다른 파일 배지",) + tuple(reversed(platform_fonts(page, cdp, "#rows .rep", want_korean=True)))))
+                    page.evaluate("() => { S.sel = 'all'; S.pane = { type: 'address', grade: '', text: '', offset: 0, total: 0 }; renderPane(); }")
+                    page.wait_for_timeout(1000)
                 page.close()
             browser.close()
     finally:
