@@ -1,3 +1,1 @@
-/* 고친 안 시험: 같은 값·다른 파일 배지를 11px → 12px, 줄 높이·여백 넉넉히 */
-.rep { font-size: 12px; line-height: 18px; padding: 0 7px; }
-.tbl .tr .v { row-gap: 3px; }
+/* 고친 안을 시험할 때 여기에 CSS 를 적는다. 비어 있으면 지금 화면만 점검한다. */
