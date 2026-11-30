@@ -275,7 +275,8 @@ def _linux_mount_fs(path: str, mounts_text: str = None) -> str:
                 mounts_text = fh.read()
         except OSError:
             return ""
-    p = os.path.abspath(path)
+    import posixpath                      # 리눅스 경로 전용 — Windows 에서 시험할 때도 같은 결과가 나오게 (D-56)
+    p = posixpath.normpath(path if path.startswith("/") else posixpath.abspath(path))
     best, fs = "", ""
     for line in mounts_text.splitlines():
         parts = line.split()
