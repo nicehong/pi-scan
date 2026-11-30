@@ -3,14 +3,17 @@
 name: Windows 빌드
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+  # GitHub 화면에서 릴리스(Releases)를 '게시'하면 빌드해 설치 파일을 그 릴리스에 자동으로 붙인다
+  release:
+    types: [published]
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write          # 릴리스에 파일을 붙일 때만 쓰임
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -54,3 +57,16 @@ jobs:
             build/build_report.txt
             build/selftest.json
             build/perf_windows.md
+      - name: 릴리스에 설치 파일 붙이기 (릴리스를 게시했을 때만)
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $setup = Get-ChildItem installer/Output/*.exe | Select-Object -First 1
+          $zip = "PI-SCAN_$($env:TAG.TrimStart('v'))_portable.zip"
+          Compress-Archive -Path dist/PI-SCAN/* -DestinationPath $zip -CompressionLevel Optimal
+          $lines = foreach ($f in @($setup.FullName, (Resolve-Path $zip).Path)) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
+          $lines | Set-Content -Encoding utf8 SHA256SUMS.txt
+          gh release upload $env:TAG $setup.FullName $zip SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
