@@ -27,6 +27,8 @@ class Segment:
     char_pos: bool = False
     offset: int = 0
     pages: Optional[list] = None      # [(글자 위치, 쪽)] — 워드·한글의 저장 당시 쪽 정보 (D-54). 없으면 쪽을 적지 않음
+    pages_approx: bool = False        # True 면 글자 양으로 계산한 쪽 → '약 N쪽' (D-55)
+    loc_prefix: str = ""              # 압축 안 경로 등 위치 맨 앞에 붙일 말 (쪽보다 앞)
 
     def page_at(self, pos: int):
         if not self.pages:
@@ -56,7 +58,7 @@ class Segment:
 
     def locate(self, start: int, end: int) -> tuple[str, str]:
         page = self.page_at(start)
-        pre = f"{page}쪽, " if page else ""
+        pre = self.loc_prefix + ((f"약 {page}쪽, " if self.pages_approx else f"{page}쪽, ") if page else "")
         c = self.cell_at(start)
         if c:
             return pre + self.base + c[2], c[3] or ""

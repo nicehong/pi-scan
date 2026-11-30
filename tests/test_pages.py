@@ -74,11 +74,13 @@ class Pages(unittest.TestCase):
         self.assertIn(("name", "2쪽, 표 1의 2행 1열"), L)                # 표 행은 행이 시작된 쪽
         self.assertIn(("mobile", "3쪽, 3번째 문단"), L)          # 문단 가운데서 넘어간 뒤의 값은 다음 쪽
 
-    def test_docx_without_markers_has_no_page(self):
-        docx(self.p("b.docx"), wp("성명: 홍길동") + wp("연락처 010-1111-2222"))
+    def test_docx_without_markers_gets_estimate(self):
+        """워드 쪽 표시가 없는 docx 는 글자 양으로 계산한 '약 N쪽' (D-55). 직접 넣은 쪽 나누기에서 다음 쪽."""
+        body = wp("성명: 홍길동") + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + wp("연락처 010-1111-2222")
+        docx(self.p("b.docx"), body)
         L = locs(scan_file(self.p("b.docx"), defaults()))
-        self.assertIn(("mobile", "2번째 문단"), L)
-        self.assertTrue(all("쪽" not in l for _, l in L))
+        self.assertIn(("name", "약 1쪽, 1번째 문단"), L)
+        self.assertIn(("mobile", "약 2쪽, 3번째 문단"), L)
 
     def test_hwpx_lineseg_flags(self):
         first = 393216 | 1                                      # 쪽의 첫 줄
@@ -97,11 +99,11 @@ class Pages(unittest.TestCase):
         self.assertIn(("mobile", "3쪽, 4번째 문단"), L)          # 줄 가운데(6번째 글자부터) 다음 쪽 (표만 든 문단은 번호를 매기지 않음)
         self.assertIn(("email", "4쪽, 5번째 문단"), L)
 
-    def test_hwpx_without_lineseg_has_no_page(self):
+    def test_hwpx_without_lineseg_gets_estimate(self):
         with zipfile.ZipFile(self.p("d.hwpx"), "w") as z:
             z.writestr("Contents/section0.xml", '<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:t>연락처 010-1111-2222</hp:t></hp:run></hp:p></hs:sec>')
         L = locs(scan_file(self.p("d.hwpx"), defaults()))
-        self.assertEqual(L, [("mobile", "1번째 문단")])
+        self.assertEqual(L, [("mobile", "약 1쪽, 1번째 문단")])
 
     def test_hwp_binary_line_seg(self):
         def rec(tag, body=b"", level=0):
@@ -121,8 +123,28 @@ class Pages(unittest.TestCase):
         sec2 = rec(66) + rec(67, u("연락처 010-1111-2222"), 1)                      # 줄 배치 정보 없음
         comp = zlib.compressobj(9, zlib.DEFLATED, -15)
         segs = list(hwp_segments_from_sections([comp.compress(sec2) + comp.flush()], True))
-        self.assertIsNone(segs[0].pages)
+        self.assertTrue(segs[0].pages_approx)                                    # 줄 배치 정보 없음 → '약 N쪽'
+        self.assertEqual(segs[0].locate(0, 3)[0], "약 1쪽, 1번째 문단")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Estimator(unittest.TestCase):
+    """D-55 글자 양으로 계산하는 쪽: 긴 문서에서 쪽이 늘고, 문단 가운데서 넘어가며, 쪽 나누기에서 다음 쪽."""
+
+    def test_estimator_basics(self):
+        from pii.extractors.pages import PageEstimator
+        e = PageEstimator("word")
+        first = e.paragraph("가" * 100)
+        self.assertEqual(first, [(0, 1)])
+        for _ in range(60):
+            e.paragraph("나" * 50)
+        self.assertGreaterEqual(e.page, 2)
+        long = e.paragraph("다" * 6000)                       # 몇 쪽에 걸친 문단
+        self.assertGreater(len(long), 1)
+        self.assertTrue(all(a[1] < b[1] and a[0] < b[0] for a, b in zip(long, long[1:])))
+        p = e.page
+        e.page_break()
+        self.assertEqual(e.paragraph("라")[0][1], p + 1)

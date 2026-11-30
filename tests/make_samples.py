@@ -232,13 +232,14 @@ def make_docx():
     d.add_paragraph(f"건강 상태: 진단명 우울증, 비상 연락처 {mob}")
     d.add_paragraph("작성일 2026-11-30, 문서번호 제2026-123호")
     d.save(path)
-    exp += [{"type": "name", "loc": "2번째 문단", "grade": "likely"},
-            {"type": "rrn", "loc": "3번째 문단", "grade": "sure"},
-            {"type": "mobile", "loc": "4번째 문단", "grade": "sure"}]
+    # 쪽 정보가 없는 문서라 글자 양으로 계산한 '약 1쪽' 이 붙는다 (D-55)
+    exp += [{"type": "name", "loc": "약 1쪽, 2번째 문단", "grade": "likely"},
+            {"type": "rrn", "loc": "약 1쪽, 3번째 문단", "grade": "sure"},
+            {"type": "mobile", "loc": "약 1쪽, 4번째 문단", "grade": "sure"}]
     for ri in (2, 3):
-        exp += [{"type": "name", "loc": f"표 1의 {ri}행 1열", "grade": "likely"},
-                {"type": "mobile", "loc": f"표 1의 {ri}행 2열", "grade": "sure"},
-                {"type": "email", "loc": f"표 1의 {ri}행 3열", "grade": "sure"}]
+        exp += [{"type": "name", "loc": f"약 1쪽, 표 1의 {ri}행 1열", "grade": "likely"},
+                {"type": "mobile", "loc": f"약 1쪽, 표 1의 {ri}행 2열", "grade": "sure"},
+                {"type": "email", "loc": f"약 1쪽, 표 1의 {ri}행 3열", "grade": "sure"}]
 
 
 # ------------------------------------------------------------------ 5. PPTX
@@ -320,9 +321,9 @@ def make_hwpx():
         z.writestr("mimetype", "application/hwp+zip")
         z.writestr("META-INF/manifest.xml", '<?xml version="1.0"?><odf:manifest xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>')
         z.writestr("Contents/section0.xml", sec)
-    add(path, expect=[{"type": "name", "loc": "2번째 문단", "grade": "likely"},
-                      {"type": "mobile", "loc": "4번째 문단 (표 안)", "grade": "sure"},
-                      {"type": "rrn", "loc": "6번째 문단 (표 안)", "grade": "sure"}])
+    add(path, expect=[{"type": "name", "loc": "약 1쪽, 2번째 문단", "grade": "likely"},
+                      {"type": "mobile", "loc": "약 1쪽, 4번째 문단 (표 안)", "grade": "sure"},
+                      {"type": "rrn", "loc": "약 1쪽, 6번째 문단 (표 안)", "grade": "sure"}])
 
 
 # ------------------------------------------------------------------ 8. PNG (OCR)

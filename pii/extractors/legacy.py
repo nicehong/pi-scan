@@ -108,16 +108,21 @@ def _clean(t: str) -> str:
 
 
 def doc_segments(parts):
-    """[(부분 이름, 글자)] → Segment. 표는 칸 끝(\x07)·행 끝(\x07\x07)으로 나눠 워드(docx)와 같게 '표 N' 행으로 낸다."""
+    """[(부분 이름, 글자)] → Segment. 표는 칸 끝(\x07)·행 끝(\x07\x07)으로 나눠 워드(docx)와 같게 '표 N' 행으로 낸다.
+    .doc 에는 저장 당시 쪽 정보가 없으므로 본문에 글자 양으로 계산한 '약 N쪽'을 붙인다 (D-55)."""
+    from .pages import PageEstimator
+    est = PageEstimator("word")
     rid = tno = 0
     for name, text in parts:
         text = _strip_fields(text)
-        pref = "" if name == "본문" else f"{name} "
+        body = name == "본문"
+        pref = "" if body else f"{name} "
         pno = 0
         in_table = False
         headers: list[str] = []
         rno = 0
-        for line in re.split(r"[\r\x0c]", text):
+        # 문단 끝(\r)과 쪽·구역 나누기(\x0c)를 구분해 나눈다
+        for line, brk in re.findall(r"([^\r\x0c]*)([\r\x0c]|$)", text):
             pieces = line.split("\x07\x07")
             for k, piece in enumerate(pieces):
                 is_row = k < len(pieces) - 1          # 행 끝 표시 앞부분은 표의 한 행
@@ -131,9 +136,10 @@ def doc_segments(parts):
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
                     sufs = [f"의 {rno}행 {i + 1}열" for i in range(len(vals))]
                     row, cells = build_row(vals, sufs, hdrs)
+                    pages = est.table_row(vals) if body else None
                     if row.strip():
                         rid += 1
-                        yield Segment(f"{pref}표 {tno}", row, rid, "행", cells=cells)
+                        yield Segment(f"{pref}표 {tno}", row, rid, "행", cells=cells, pages=pages, pages_approx=True)
                     continue
                 if piece == "" and k > 0:
                     continue                           # 표 바로 뒤 빈 조각
@@ -142,10 +148,16 @@ def doc_segments(parts):
                     piece = piece.replace("\x07", "\t")
                 pno += 1
                 t = _clean(piece)
-                if t.strip():
-                    in_table = False
-                    rid += 1
-                    yield Segment(f"{pref}{pno}번째 문단", t, rid, "문단")
+                if not t.strip():
+                    if body and line == "" and brk:
+                        est.empty()
+                    continue
+                in_table = False
+                pages = est.paragraph(t) if body else None
+                rid += 1
+                yield Segment(f"{pref}{pno}번째 문단", t, rid, "문단", pages=pages, pages_approx=True)
+            if body and brk == "\x0c":
+                est.page_break()
 
 
 def extract_doc(path: str, settings: dict):

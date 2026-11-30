@@ -122,7 +122,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 state["scanned"] += 1
                 for seg in EXTRACTORS[ext](tmp, settings):
                     state["rid"] += 1
-                    seg.base = f"{prefix}{inner}{SEP}{seg.base}"
+                    seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
                     seg.record_id = state["rid"]
                     seg.member = prefix + inner
                     yield seg

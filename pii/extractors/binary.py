@@ -317,15 +317,21 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
     top_page = 1
     pending = None              # [문단 번호, 글자, 칸 번호 표, 쪽 표시, 본문 문단인지]
 
+    from .pages import PageEstimator
+    est = PageEstimator("hwp")      # 줄 배치 정보가 없는 파일용 '약 N쪽' (D-55) — 있는 파일은 정확한 쪽을 쓴다
+
     def flush():
         nonlocal rid
         if pending is None:
             return None
         n, t, _idx, marks, _top = pending
+        approx = est.paragraph(t) if t.strip() else (est.empty() or None)
         if not t.strip():
             return None
         rid += 1
-        return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks if paged else None)
+        if paged:
+            return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks)
+        return Segment(f"{n}번째 문단", t, rid, "문단", pages=approx, pages_approx=True)
 
     for raw in sections:
         if compressed:

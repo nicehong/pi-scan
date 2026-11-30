@@ -21,7 +21,13 @@ SAMPLES = os.path.join(ROOT, "tests", "samples")
 
 
 def summary(r):
-    return sorted((x["type_id"], x["location"].split(",")[0]) for x in r["findings"])
+    """(항목, 위치) — 앞의 '약 N쪽, '·'N쪽, ' 과 뒤의 ', N~M번째 글자' 는 떼고 비교 (쪽은 따로 시험)."""
+    import re as _re
+    out = []
+    for x in r["findings"]:
+        loc = _re.sub(r"(^|› )(약 )?\d+쪽, ", r"\1", x["location"])
+        out.append((x["type_id"], loc.split(",")[0]))
+    return sorted(out)
 
 
 class LegacyOffice(unittest.TestCase):
@@ -32,6 +38,7 @@ class LegacyOffice(unittest.TestCase):
         self.assertEqual(doc["counts"], {"name": 3, "rrn": 1, "mobile": 3, "email": 2})
         self.assertIn(("name", "표 1의 2행 1열"), summary(doc))           # 표 열 제목('성명')으로 이름 검출
         self.assertIn(("mobile", "4번째 문단"), summary(doc))
+        self.assertTrue(all(x["location"].startswith("약 ") for x in doc["findings"]))     # .doc 은 늘 '약 N쪽' (D-55)
         src = os.path.join(SAMPLES, "04_입사지원서.docx")
         if os.path.exists(src):
             self.assertEqual(summary(doc), summary(scan_file(src, defaults())))

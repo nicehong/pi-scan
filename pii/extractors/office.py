@@ -87,20 +87,30 @@ def extract_docx(path: str, settings: dict):
         except ET.ParseError:
             raise CannotScan("문서 내용(XML)이 손상됨")
         state = {"page": 1}
+        from .pages import PageEstimator
+        est = None if paged else PageEstimator("word")      # 쪽 정보가 없으면 글자 양으로 '약 N쪽' (D-55)
         pno = tno = 0
         for blk in _w_blocks(body if body is not None else []):
             if blk.tag == W + "p":
                 pno += 1
                 t, marks = _w_text_pages(blk, state)
+                if est is not None:
+                    ppr = blk.find(W + "pPr")
+                    if ppr is not None and ppr.find(W + "pageBreakBefore") is not None:
+                        est.page_break()
+                    marks = est.paragraph(t) if t.strip() else (est.empty() or None)
+                    if any(b.get(W + "type") == "page" for b in blk.iter(W + "br")):
+                        est.page_break()
                 if t.strip():
                     rid += 1
-                    yield Segment(f"{pno}번째 문단", t, rid, "문단", pages=marks if paged else None)
+                    yield Segment(f"{pno}번째 문단", t, rid, "문단", pages=marks, pages_approx=est is not None)
             else:
                 tno += 1
                 headers: list[str] = []
                 for rno, tr in enumerate(blk.findall(W + "tr"), 1):
                     row_page = state["page"]
                     vals = [_w_text_pages(tc, state)[0] for tc in tr.findall(W + "tc")]
+                    row_marks = est.table_row(vals) if est is not None else [(0, row_page)]
                     if rno == 1:
                         headers = [v.strip() for v in vals]
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
@@ -108,7 +118,8 @@ def extract_docx(path: str, settings: dict):
                     text, cells = build_row(vals, sufs, hdrs)
                     if text.strip():
                         rid += 1
-                        yield Segment(f"표 {tno}", text, rid, "행", cells=cells, pages=[(0, row_page)] if paged else None)
+                        yield Segment(f"표 {tno}", text, rid, "행", cells=cells, pages=row_marks,
+                                      pages_approx=est is not None)
         extra = [("머리글", r"word/header\d*\.xml"), ("바닥글", r"word/footer\d*\.xml"),
                  ("각주", r"word/footnotes\.xml"), ("미주", r"word/endnotes\.xml"), ("메모", r"word/comments\.xml")]
         for label, pat in extra:
@@ -249,6 +260,8 @@ def extract_hwpx(path: str, settings: dict):
         pno = rid = 0
         xmls = [zf.read(name).decode("utf-8", "replace") for name in secs]
         page_spans, paged = hwpx_page_spans(xmls)
+        from .pages import PageEstimator
+        est = None if paged else PageEstimator("hwp")
         for xml, spans in zip(xmls, page_spans):
             # 표 열림/닫힘 위치로 '표 안' 여부 판단
             tbl_marks = [(m.start(), 1) for m in re.finditer(r"<hp:tbl\b", xml)] + \
@@ -261,6 +274,8 @@ def extract_hwpx(path: str, settings: dict):
                     mi += 1
                 pno += 1
                 t = _unescape(_TAG.sub("", "".join(_HP_T.findall(m.group(1)))))
+                if est is not None and re.search(r'pageBreak="1"', xml[m.start():m.start() + 300].split(">", 1)[0]):
+                    est.page_break()
                 if t.strip():
                     rid += 1
                     label = f"{pno}번째 문단" + (" (표 안)" if depth > 0 else "")
@@ -269,4 +284,8 @@ def extract_hwpx(path: str, settings: dict):
                         sp = _span_for(spans, m.start())
                         if sp is not None:              # 본문 문단이면 줄별 쪽, 표 안 문단이면 그 표가 시작된 쪽
                             pages = sp[2] if sp[0] == m.start() else [(0, sp[2][0][1])]
-                    yield Segment(label, t, rid, "문단", pages=pages)
+                    elif est is not None:               # 줄 배치 정보가 없으면 글자 양으로 '약 N쪽' (D-55)
+                        pages = est.paragraph(t)
+                    yield Segment(label, t, rid, "문단", pages=pages, pages_approx=est is not None)
+                elif est is not None:
+                    est.empty()
