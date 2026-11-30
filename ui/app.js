@@ -689,7 +689,7 @@ async function renderFilePane(index) {
 const ACT = {
   encrypt: ["암호화 보관 (AES-256)", "파일을 AES-256 암호 압축 파일(zip)로 만들고, 같은 비밀번호로 다시 열어 내용이 같은지 확인한 뒤 원본을 완전 삭제합니다. 반디집·7-Zip 등에서 비밀번호를 넣어 열 수 있습니다."],
   wipe: ["완전 삭제", "파일 내용을 무작위 값으로 덮어쓴 뒤 삭제합니다. <b>되돌릴 수 없습니다.</b>"],
-  recycle: ["휴지통으로 보내기", "휴지통으로 옮깁니다. 휴지통을 비우기 전까지는 되살릴 수 있어 <b>파기로 보기 어렵습니다</b>(임시 조치)."],
+  recycle: ["휴지통으로 보내기", "휴지통으로 옮깁니다. 휴지통을 비우기 전까지는 되살릴 수 있어 <b>파기로 보기 어렵습니다</b>(임시 조치). 네트워크 위치의 파일은 휴지통이 없어 건너뜁니다."],
   keep: ["예외: 보관 근거 있음", "법령·업무상 보관 근거가 있는 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
   false_positive: ["예외: 파일 전체 오탐", "개인정보가 아닌 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
   unexcept: ["예외 해제", "예외 표시를 지우고 다시 검사합니다."],
@@ -729,17 +729,29 @@ async function confirmAction(action, indices) {
   if (!files.length) return;
   if (action === "encrypt") return confirmEncrypt(files);
   const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
-  let warn = "";
-  if (action === "wipe") {
-    let kind = "";
-    try { kind = await call("disk_kind", files[0].path); } catch (_) { /* 모름 */ }
-    warn = `<div class="warnbox">${kind === "ssd" ? "<b>이 파일은 SSD 에 있습니다.</b> SSD 는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD 에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
+  let warn = "", netIdx = new Set();
+  if (action === "wipe" || action === "recycle") {
+    let kinds = [];
+    try { kinds = (await call("path_kinds", files.map((f) => f.path))).kinds || []; } catch (_) { /* 모름 */ }
+    files.forEach((f, i) => { if (kinds[i] === "network") netIdx.add(f.index); });
+    const nNet = netIdx.size, hasSsd = kinds.includes("ssd");
+    if (action === "wipe") {
+      warn = `<div class="warnbox">${hasSsd ? "<b>SSD 에 있는 파일이 있습니다.</b> SSD 는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD 에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+        + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
+        + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
+    } else if (nNet) {
+      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows 는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
+    }
   }
   const t = ACT[action];
   const pii = files.filter(HAS_PII), filt = ["wipe", "recycle"].includes(action) ? onlyPiiHtml(files, pii) : "";
   openAct(`${t[0]} — ${fmt(files.length)}개 파일`, `<p>${t[1]}</p>${listHtml}${filt}${warn}`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
     action === "wipe" ? "완전 삭제" : t[0], action === "wipe", async (reason) => {
-      const targets = filt ? pickTargets(files, pii) : files;
+      let targets = filt ? pickTargets(files, pii) : files;
+      if (action === "recycle") {
+        targets = targets.filter((f) => !netIdx.has(f.index));     // 네트워크 위치는 휴지통이 없어 뺀다 (D-56)
+        if (!targets.length) return toast("네트워크 위치의 파일은 휴지통으로 보낼 수 없습니다. 완전 삭제나 암호화 보관을 쓰세요", 6000);
+      }
       const r = await call("act_files", targets.map((f) => f.index), action, reason);
       if (r.error) return toast(r.error, 5000);
       const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);

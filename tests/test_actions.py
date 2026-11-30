@@ -312,6 +312,42 @@ class FileTypeTest(unittest.TestCase):
         self.assertEqual(cfg.normalize({"file_groups": ["image", "없는것", "text"]})["file_groups"], ["text", "image"])
 
 
+class NetworkPathTest(unittest.TestCase):
+    """D-56 네트워크 위치: 휴지통은 하지 않음(Windows 는 바로 영구 삭제), 완전 삭제·기록에 안내."""
+    setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan
+
+    def test_detection_rules(self):
+        from pii import actions as A
+        self.assertTrue(A._is_unc("\\\\fileserver\\공유\\명단.xlsx"))
+        self.assertTrue(A._is_unc("\\\\?\\UNC\\fileserver\\공유\\a.txt"))
+        self.assertFalse(A._is_unc("\\\\?\\C:\\자료\\a.txt"))
+        self.assertFalse(A._is_unc("C:\\자료\\a.txt"))
+        mounts = ("/dev/vda1 / ext4 rw 0 0\n//srv/공유 /mnt/share cifs rw 0 0\n"
+                  "srv:/export /mnt/share/nfs\\040dir nfs4 rw 0 0\n/dev/vdb /mnt/share/local ext4 rw 0 0\n")
+        self.assertEqual(A._linux_mount_fs("/mnt/share/a.txt", mounts), "cifs")
+        self.assertEqual(A._linux_mount_fs("/mnt/share/nfs dir/b.txt", mounts), "nfs4")      # 이름의 빈칸(\\040)
+        self.assertEqual(A._linux_mount_fs("/mnt/share/local/c.txt", mounts), "ext4")        # 가장 긴 마운트 기준
+        self.assertEqual(A._linux_mount_fs("/mnt/sharex/d.txt", mounts), "ext4")             # 이름이 비슷한 다른 폴더
+
+    def test_recycle_refused_and_wipe_noted(self):
+        from unittest import mock
+        from pii import actions as A
+        a = self._w("공유명단.txt", "연락처 010-1234-5678\n")
+        b = self._w("공유메모.txt", "연락처 010-2222-3333\n")
+        files = self._scan()
+        with mock.patch.object(A, "is_network_path", return_value=True):
+            self.assertEqual(self.api.path_kinds([a, b])["kinds"], ["network", "network"])
+            r = self.api.act_files([files["공유명단.txt"]["index"]], "recycle")
+            self.assertFalse(r["results"][0]["ok"])
+            self.assertIn("네트워크 위치라 휴지통이 없어", r["results"][0]["error"])
+            self.assertTrue(os.path.exists(a))                                   # 지우지 않음
+            r = self.api.act_files([files["공유메모.txt"]["index"]], "wipe")
+            self.assertTrue(r["results"][0]["ok"])
+        hist = json.dumps(A.history(), ensure_ascii=False)
+        self.assertIn("네트워크 위치 — 파일 서버의 백업", hist)
+        self.assertEqual(self.api.path_kinds(["/없는/경로.txt"])["kinds"], [""])      # 검사 결과에 없는 경로는 판별 안 함
+
+
 class EncryptTest(unittest.TestCase):
     PW = "Secret#2026"
     setUp, tearDown, _w, _scan = ActionsTest.setUp, ActionsTest.tearDown, ActionsTest._w, ActionsTest._scan

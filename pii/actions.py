@@ -257,13 +257,66 @@ def wipe_file(path: str, on_bytes=None) -> dict:
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
     if os.path.exists(lp):
         raise ActionError("삭제 후에도 파일이 남아 있습니다")
-    log_action("wipe", path, "완료", f"{size:,}바이트 덮어쓴 뒤 삭제")
+    log_action("wipe", path, "완료", f"{size:,}바이트 덮어쓴 뒤 삭제"
+               + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(os.path.dirname(path) or path) else ""))
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ 네트워크 위치 판별 (D-56)
+NET_FS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "ncpfs", "afs", "9p", "fuse.sshfs", "fuse.rclone", "davfs", "fuse.davfs2",
+          "glusterfs", "ceph", "lustre", "gpfs"}
+
+
+def _linux_mount_fs(path: str, mounts_text: str = None) -> str:
+    """경로가 속한 마운트의 파일 시스템 종류 (가장 긴 마운트 위치 기준)."""
+    if mounts_text is None:
+        try:
+            with open("/proc/self/mounts", encoding="utf-8", errors="replace") as fh:
+                mounts_text = fh.read()
+        except OSError:
+            return ""
+    p = os.path.abspath(path)
+    best, fs = "", ""
+    for line in mounts_text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mnt = parts[1].replace("\\040", " ")
+        if (p == mnt or p.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+            best, fs = mnt, parts[2]
+    return fs
+
+
+def _is_unc(p: str) -> bool:
+    """\\\\서버\\공유 또는 \\\\?\\UNC\\서버\\공유 형식 (Windows 네트워크 경로)."""
+    return p.startswith("\\\\?\\UNC\\") or (p.startswith("\\\\") and not p.startswith("\\\\?\\"))
+
+
+def is_network_path(path: str) -> bool:
+    """네트워크 위치(공유 폴더·네트워크 드라이브·NFS·CIFS 등)에 있는 파일인지.
+    Windows 는 네트워크 위치의 파일을 휴지통에 넣지 않고 바로 지우므로 휴지통 조치 전에 확인한다."""
+    if os.name == "nt":
+        p = os.path.abspath(path)
+        if _is_unc(p):
+            return True
+        drive = os.path.splitdrive(p.replace("\\\\?\\", ""))[0]
+        if not drive:
+            return False
+        try:
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4      # DRIVE_REMOTE
+        except Exception:
+            return False
+    return _linux_mount_fs(path) in NET_FS
+
+
 def recycle_file(path: str) -> dict:
-    """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다)."""
+    """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
+    네트워크 위치는 휴지통이 없어 Windows 가 바로 영구 삭제하므로 하지 않는다 (D-56)."""
     _check_target(path)
+    if is_network_path(path):
+        raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows 는 네트워크 파일을 바로 영구 삭제함). "
+                          "완전 삭제나 암호화 보관을 쓰세요")
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -315,7 +368,9 @@ def _freedesktop_trash(path: str):
 
 
 def disk_kind(path: str) -> str:
-    """'ssd' / 'hdd' / '' (모름). 완전 삭제 안내 문구에 쓴다."""
+    """'network' / 'ssd' / 'hdd' / '' (모름). 완전 삭제·휴지통 안내 문구에 쓴다."""
+    if is_network_path(path):
+        return "network"
     if os.name != "nt":
         try:
             dev = os.stat(path).st_dev
@@ -498,7 +553,8 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 wipe_file(p, on_bytes=lambda n: report(add=n))
                 if real[p] == 0:
                     report(add=1)
-                log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else ""))
+                log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
+                           + (" (네트워크 위치)" if is_network_path(os.path.dirname(out)) else ""))
                 results.append({"path": p, "ok": True, "zip": out})
             except ActionError as e:
                 log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")

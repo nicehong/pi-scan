@@ -479,6 +479,21 @@ class Api:
         from pii import actions as A
         return A.disk_kind(path)
 
+    def path_kinds(self, paths):
+        """고른 파일들의 위치 종류: 'network' / 'ssd' / 'hdd' / '' — 휴지통·완전 삭제 확인 창 안내용 (D-56).
+        같은 폴더는 한 번만 판별한다(SSD 판별이 느릴 수 있음)."""
+        from pii import actions as A
+        cache, out = {}, []
+        for p in (paths or [])[:5000]:
+            if not self._known(p):
+                out.append("")
+                continue
+            d = os.path.dirname(p)
+            if d not in cache:
+                cache[d] = A.disk_kind(p)
+            out.append(cache[d])
+        return {"kinds": out}
+
     def _known(self, path):
         return any(f["path"] == path for f in self._scanner.files)
 
