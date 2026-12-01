@@ -210,6 +210,17 @@ def rrn_checksum(d: str) -> bool:
     return (11 - s % 11) % 10 == int(d[12])
 
 
+def corp_checksum(d: str) -> bool:
+    """법인등록번호(2024.11.29 이전 부여분)·재외국민 부동산등기용등록번호의 오류검색번호: 앞 12자리에 1·2를 번갈아 곱해
+    더한 합의 (10 - 합 % 10) % 10 (「법인 및 재외국민의 부동산등기용등록번호 부여에 관한 규칙」 별표 5, D-81)."""
+    s = sum(int(a) * (1 if i % 2 == 0 else 2) for i, a in enumerate(d[:12]))
+    return (10 - s % 10) % 10 == int(d[12])
+
+
+RRN_NEW_SCHEME = date(2020, 10, 1)     # 이 무렵부터 뒷자리 지역번호·검증번호 없이 임의번호 (주민등록법 시행규칙 제2조, 2020.10.5 개정)
+_CORP_KW = ("법인등록번호", "법인번호", "법인 등록번호", "등기번호", "법인등록")
+
+
 def frn_checksum(d: str) -> bool:
     """외국인등록번호 구 체계 검증식 (docs/DECISIONS.md D-03 참고)."""
     s = sum(int(a) * b for a, b in zip(d[:12], _W))
@@ -226,20 +237,42 @@ def _id13(foreign: bool):
         d = digits(raw)
         if len(d) != 13 or d[6] not in genders or len(set(d)) < 3:
             return None
-        if _birth_from_rrn(d) is None:
+        birth = _birth_from_rrn(d)
+        if birth is None:
             return None
         if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
-        ev = ["생년월일 유효"]
-        kw = ctx.keyword(tid, kws, m.start(), m.end())
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        kw = ctx.keyword(tid, kws, m.start(), m.end())
+        rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
+        if not foreign and not ok and not rrn_ctx:
+            # 법인등록번호와 모양이 같다 (사용자 제보 2026-12-01: 140111-0049096, D-81)
+            if d[6] in "90":                    # 1800년대 출생 — 살아 있는 사람의 번호가 아님(개인정보 보호법 제2조제1호)
+                return None
+            near = ctx.text[max(0, m.start() - 20):m.start()]
+            if any(k in near for k in _CORP_KW):
+                return None                     # '법인등록번호 …' 처럼 법인 번호라고 적혀 있음
+            if birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d):
+                return None                     # 옛 체계 주민번호는 검증번호가 맞아야 하는데 틀리고, 법인등록번호 검증식은 맞음
+        ev = ["생년월일 유효"]
         hyphen = "-" in raw
         if ok:
             grade = "sure"
             ev.append("검증번호 일치")
-        else:
-            ev.append("검증번호 불일치" + ("" if foreign else "(2020.10 이후 새 체계일 수 있음)"))
+        elif not foreign and d[6] in "90":
+            ev.append("1800년대 출생 번호 — 주민등록번호 문맥이라 남김")
+            grade = "suspect"
+        elif foreign:
+            ev.append("검증번호 불일치")
             grade = "likely" if (hyphen or kw) else "suspect"
+        elif birth >= RRN_NEW_SCHEME:
+            ev.append("검증번호 불일치(2020.10 이후 새 체계 — 검증번호 없음)")
+            grade = "likely" if (hyphen or kw) else "suspect"
+        else:
+            # 2020.10 이전 출생은 옛 체계라 검증번호가 맞아야 함 → 틀리면 오타·다른 번호일 가능성이 큼.
+            # 다만 2020.10 이후 번호를 바꾼 사람은 새 체계라 틀릴 수 있어 '의심'으로 남긴다('주민' 문맥이 있으면 '가능성 높음').
+            ev.append("검증번호 불일치(2020.10 이전 출생 번호는 맞아야 함 — 번호 변경자이거나 다른 번호일 수 있음)")
+            grade = "likely" if rrn_ctx else "suspect"
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)

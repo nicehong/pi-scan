@@ -50,7 +50,9 @@ def ensure_samples():
 class DetectorRules(unittest.TestCase):
     def test_rrn_grades(self):
         self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
-        self.assertEqual(kinds("900101-1234567"), [("rrn", "likely")])        # 하이픈 + 검증번호 불일치
+        self.assertEqual(kinds("900101-1234567"), [("rrn", "suspect")])       # 2020.10 이전 출생인데 검증번호 불일치 (D-81)
+        self.assertEqual(kinds("주민등록번호 900101-1234567"), [("rrn", "likely")])
+        self.assertEqual(kinds("220315-3123456"), [("rrn", "likely")])        # 2020.10 이후 새 체계(검증번호 없음)
         self.assertEqual(kinds("9001051234567"), [("rrn", "suspect")])        # 문맥·하이픈 없음
         self.assertEqual(kinds("주민 9001051234567"), [("rrn", "likely")])
         self.assertEqual(kinds("901301-1234568"), [])                         # 날짜 무효
@@ -58,7 +60,16 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("99900101-12345680"), [])                      # 긴 숫자열 일부
 
     def test_rrn_1800s_gender(self):
-        self.assertTrue(kinds("주민 990101-9234567"))
+        self.assertEqual(kinds("주민 990101-9234567"), [("rrn", "suspect")])   # 주민번호 문맥이면 남김
+        self.assertEqual(kinds("990101-9234567"), [])                          # 1800년대 출생 — 살아 있는 사람 아님 (D-81)
+
+    def test_corporate_registration_number(self):
+        """법인등록번호는 주민등록번호가 아님 (사용자 제보 2026-12-01, D-81)."""
+        self.assertEqual(kinds("140111-0049096"), [])                          # 일곱째 자리 0
+        self.assertEqual(kinds("법인등록번호 110111-1234565"), [])             # 법인 번호라고 적혀 있음
+        self.assertEqual(kinds("110111-2345670"), [])                          # 법인 검증식 맞음·주민 검증식 틀림
+        self.assertEqual(kinds("주민등록번호 110111-2345670"), [("rrn", "likely")])   # 주민번호 문맥이면 남김
+        self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
 
     def test_frn(self):
         self.assertEqual(kinds("외국인 900101-5234561"), [("frn", "sure")])
