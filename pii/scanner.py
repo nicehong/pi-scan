@@ -124,12 +124,22 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
         if video:
             src_settings = dict(settings, _video_report=video_report)
+        # 큰 파일의 한 부분만 검사 (D-77·D-78, pii/partscan.py)
+        is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks"))
+        if settings.get("_pdf_pages") is not None:
+            src_settings = dict(src_settings, _part_stats=zip_stats)
+        blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
         member = None
         for seg in iter_segments(long_path(path), src_settings):
             segs += 1
             if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
                 member = getattr(seg, "member", None)
                 recent = []
+            if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
+                if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
+                    recent.append(seg.text[-80:])
+                    del recent[:-2]
+                continue
             if control is not None:
                 control._wait_if_paused()
                 if control.cancel_event.is_set():
@@ -167,7 +177,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if f.fp:
                     res["fp_count"] += 1
                     if len(res["findings"]) < cap:
-                        res["findings"].append(_fdict(f, seg))
+                        res["findings"].append(_fdict(f, seg, segs if blocks else 0))
                     continue
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
@@ -177,7 +187,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     res["max_risk"] = f.risk
                 seen_types.add(f.type_id)
                 if len(res["findings"]) < cap:
-                    res["findings"].append(_fdict(f, seg))
+                    res["findings"].append(_fdict(f, seg, segs if blocks else 0))
                 else:
                     res["truncated"] = True
             if table:
@@ -197,9 +207,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["video_report"] = video_report
             if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
                 res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
-        if settings.get("_zip_members") is not None:      # 큰 zip 의 한 부분 (D-77) — 합칠 때 쓸 값
+        if is_part:                                        # 큰 파일의 한 부분 — 합칠 때 쓸 값
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
-            res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0),
+            res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type,
+                            "ocr_failed": zip_stats.get("ocr_failed"),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
@@ -223,10 +234,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     return _finish(res, t0)
 
 
-def _fdict(f, seg) -> dict:
+def _fdict(f, seg, order: int = 0) -> dict:
     d = f.to_dict()
     if getattr(seg, "zidx", -1) >= 0:
-        d["zi"] = seg.zidx            # 맨 바깥 zip 안의 몇 번째 파일 — 레코드 번호는 그 파일 안에서 센다 (D-77)
+        d["zi"] = seg.zidx            # zip 안의 몇 번째 파일·PDF 몇 번째 쪽 — 레코드 번호는 그 안에서 센다 (D-77·D-78)
+    if order:
+        d["_o"] = order               # 나눠 검사할 때 합치는 순서 (합친 뒤 지움)
     return d
 
 
@@ -468,8 +481,9 @@ class Scanner:
                     last_tick = now
                     on_progress(self.progress())
 
-            # 파일이 1~2개라도 zip 이 있으면 나눠 검사할 수 있도록 병렬로 (D-77)
-            if workers <= 1 or (len(paths) <= 2 and not any(p.lower().endswith(".zip") for p in paths)):
+            # 파일이 1~2개라도 나눠 검사할 수 있는 형식이 있으면 병렬로 (D-77·D-78)
+            from .partscan import splittable
+            if workers <= 1 or (len(paths) <= 2 and not any(splittable(p) for p in paths)):
                 for p in paths:
                     while self.paused and not self.cancel_event.is_set():
                         tick()
@@ -486,7 +500,7 @@ class Scanner:
                 with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
                     remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip 의 한 부분: (묶음 번호, 부분 번호))
                     pending: dict = {}             # 작업자에게 맡긴 파일·부분
-                    groups: dict = {}              # 나눠 검사 중인 큰 zip (D-77)
+                    groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
                     gid_seq = itertools.count()
 
                     def path_of(job):
@@ -495,7 +509,7 @@ class Scanner:
                     def submit(job):
                         if isinstance(job, tuple):
                             g = groups[job[0]]
-                            return ex.submit(scan_file, g["path"], dict(opts, _zip_members=g["members"][job[1]]))
+                            return ex.submit(scan_file, g["path"], dict(opts, **g["members"][job[1]]))
                         return ex.submit(scan_file, job, opts)
 
                     def part_done(job, res):
@@ -503,9 +517,9 @@ class Scanner:
                         g["results"][job[1]] = res
                         if len(g["results"]) == len(g["members"]):
                             del groups[job[0]]
-                            from .zipsplit import merge
+                            from .partscan import kind_of, merge
                             self._add(merge([g["results"][i] for i in range(len(g["members"]))], opts,
-                                            time.time() - g["t0"]))
+                                            time.time() - g["t0"], kind_of(g["members"][0])))
                     started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
                     # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
                     queue_limit = workers * 2
@@ -525,14 +539,14 @@ class Scanner:
                                     if again:
                                         self._add(again)
                                         continue
-                                    if job.lower().endswith(".zip"):
-                                        from .zipsplit import plan
+                                    if splittable(job):
+                                        from .partscan import plan
                                         members = plan(job, opts, workers)
                                         if members:
                                             gid = next(gid_seq)
                                             groups[gid] = {"path": job, "members": members, "results": {},
                                                            "t0": time.time()}
-                                            log.info("zip split path=%s parts=%d", job, len(members))
+                                            log.info("split path=%s parts=%d", job, len(members))
                                             jobs = [(gid, i) for i in range(len(members))]
                                             remaining.extendleft(reversed(jobs[1:]))
                                             job = jobs[0]
@@ -839,9 +853,10 @@ class Scanner:
         key = (opts.get("_exceptions") or {}).get("key", "")
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
         zi = x.get("zi", -1)
-        old_zip = zi < 0 and f.get("ext") == ".zip"    # 0.5.14 이전 결과: zip 전체에서 이어 센 레코드 번호
-        if zi >= 0:
-            opts = dict(opts, _zip_members={zi})        # 그 안의 파일만 다시 꺼내 읽음 (D-77)
+        ext = f.get("ext") or os.path.splitext(path)[1].lower()
+        old_zip = zi < 0 and ext in (".zip", ".pdf")   # 0.5.14 이전 결과: 파일 전체에서 이어 센 레코드 번호
+        if zi >= 0:                                     # 그 안의 파일·그 쪽만 다시 읽음 (D-77·D-78)
+            opts = dict(opts, **({"_zip_members": {zi}} if ext == ".zip" else {"_pdf_pages": {zi}}))
         try:
             count = 0
             for seg in iter_segments(long_path(path), opts):

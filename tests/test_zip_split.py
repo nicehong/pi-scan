@@ -15,7 +15,7 @@ os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 
 import app  # noqa: E402
 from pii import settings as cfg  # noqa: E402
-from pii import zipsplit  # noqa: E402
+from pii import partscan as zipsplit  # noqa: E402
 from pii.extractors import iter_segments  # noqa: E402
 from pii.scanner import scan_file  # noqa: E402
 
@@ -91,8 +91,8 @@ class ZipSplit(unittest.TestCase):
     def split_scan(self, path, opts, workers=4):
         members = zipsplit.plan(path, opts, workers)
         self.assertTrue(members and len(members) >= 2, members)
-        parts = [scan_file(path, dict(opts, _zip_members=m)) for m in members]
-        return zipsplit.merge(parts, opts, 0.0), members
+        parts = [scan_file(path, dict(opts, **m)) for m in members]
+        return zipsplit.merge(parts, opts, 0.0), [m["_zip_members"] for m in members]
 
     def check_same(self, path, opts):
         whole = scan_file(path, opts)
@@ -159,7 +159,7 @@ class ZipSplit(unittest.TestCase):
         self.assertIsNone(zipsplit.plan(small, self.opts, 4))              # 예상 시간이 짧음
 
     def test_balanced_by_estimate(self):
-        members = zipsplit.plan(self.big, self.opts, 3)
+        members = [m["_zip_members"] for m in zipsplit.plan(self.big, self.opts, 3)]
         infos = [i for i in zipfile.ZipFile(self.big).infolist() if not i.is_dir()]
         loads = [sum(zipsplit.estimate(os.path.splitext(infos[k].filename)[1].lower(), infos[k].file_size, self.opts)
                      for k in m) for m in members]

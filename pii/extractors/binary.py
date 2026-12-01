@@ -223,12 +223,19 @@ def extract_pdf(path: str, settings: dict):
         if "password" in msg:
             raise CannotScan("암호가 걸린 문서")
         raise CannotScan("파일이 손상되었거나 열 수 없음")
-    rid = 0
+    # 레코드 번호는 쪽마다 1부터, seg.zidx = 쪽 번호(0부터) — 쪽을 나눠 검사해도 같은 번호 (D-78).
+    # settings['_pdf_pages'](쪽 번호 집합)가 있으면 그 쪽만 읽는다(나눠 검사·[검출 값 보기]).
+    only = settings.get("_pdf_pages")
+    stats = settings.get("_part_stats")
+    found = 0
     ocr_failed = None
     try:
         with PDFIUM_LOCK:
             n_pages = len(pdf)
         for pno in range(n_pages):
+            if only is not None and pno not in only:
+                continue
+            rid = 0
             with PDFIUM_LOCK:
                 page = pdf[pno]
                 tp = page.get_textpage()
@@ -244,6 +251,8 @@ def extract_pdf(path: str, settings: dict):
                     ocr = True
                 except CannotScan as e:
                     ocr_failed = str(e)
+                    if stats is not None:
+                        stats["ocr_failed"] = (pno, ocr_failed)
                     lines = []
             with PDFIUM_LOCK:
                 page.close()
@@ -253,14 +262,16 @@ def extract_pdf(path: str, settings: dict):
                     continue
                 n += 1
                 rid += 1
+                found += 1
                 seg = Segment(f"{pno + 1}쪽 {n}번째 줄", ln, rid, "줄")
+                seg.zidx = pno
                 if ocr:
                     seg.notes.append((0, len(ln), OCR_NOTE))
                 yield seg
     finally:
         with PDFIUM_LOCK:
             pdf.close()
-    if rid == 0 and ocr_failed:
+    if found == 0 and ocr_failed and only is None:      # 나눠 검사하면 합칠 때 판단 (partscan.merge)
         raise CannotScan(f"글자 없는 PDF — {ocr_failed}")
 
 

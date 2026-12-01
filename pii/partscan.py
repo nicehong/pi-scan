@@ -1,0 +1,283 @@
+"""큰 파일 하나를 여러 작업자가 나눠 검사 (D-77 zip, D-78 PDF·CSV·텍스트·엑셀; BACKLOG B-25 ⑤).
+
+나눌지는 '예상 검사 시간'으로 정한다: 형식·크기(·쪽 수)로 시간을 어림하고, 충분히 클 때만 나눈다.
+나눌 때도 개수가 아니라 예상 시간이 비슷하도록 작업자에게 배분한다.
+
+- zip: 안의 파일 단위. 부분은 맡은 안의 파일만 꺼내 읽는다 (settings['_zip_members']).
+- PDF: 쪽 단위. 부분은 맡은 쪽만 열어 읽는다(글자 인식 포함) (settings['_pdf_pages']).
+- CSV·텍스트·엑셀: 읽기는 빠르고 탐지가 대부분 → 부분마다 파일을 끝까지 읽되 탐지는 맡은 레코드 묶음만 한다
+  (settings['_seg_blocks'] = (내 번호, 부분 수, 묶음 크기), 묶음을 번갈아 맡음). 레코드 번호·문맥은 그대로.
+
+각 부분은 scan_file 을 위 설정과 함께 부르고, 다 끝나면 merge() 가 나누지 않고 검사한 것과 **같은 결과**
+(건수·검출 목록 순서·상한·건너뛴 파일·안내 문구·개인정보파일 판단)로 합친다.
+
+zip 을 나누지 않는 경우(결과가 같다는 것을 보장하기 어려워서):
+- zip 이 아닌 압축(7z·rar: 부분마다 7-Zip 이 압축을 다시 풀어야 해 오히려 느릴 수 있음)
+- 안에 압축이 들어 있는 zip (안의 압축이 풀린 크기를 미리 알 수 없어, 합계 상한 4GB 판단이 나눈 경우와 달라질 수 있음)
+- 풀린 크기 합계가 4GB 를 넘거나 파일 수가 상한을 넘는 zip, 모두 암호가 걸린 zip
+"""
+from __future__ import annotations
+
+import os
+import zipfile
+
+MIN_SPLIT_SEC = 8.0          # 예상 검사 시간이 이보다 짧으면 나누지 않음
+PART_SEC = 4.0               # 부분 하나가 맡을 예상 시간의 대략 하한 (너무 잘게 나누지 않게)
+PER_MEMBER = 0.02            # 파일마다 꺼내고 지우는 고정 시간
+MB = 1024 * 1024
+
+# 초/MB (풀린 크기 기준) — 판단에만 쓰는 어림값이라 결과에는 영향이 없다
+_RATE = {
+    "text": 0.4, "html": 0.5, "office": 0.3, "hwp": 0.4, "excel": 3.0, "pdf": 0.6, "mail": 0.5,
+    "subtitle": 0.4, "image": 0.5, "video": 0.2,
+}
+
+
+def _group(ext: str) -> str:
+    from .extractors import GROUP_OF_EXT, IMAGE_EXT, TEXT_EXT, VIDEO_EXT
+    if ext in TEXT_EXT or ext in (".csv", ".tsv"):
+        return "text" if ext not in (".csv", ".tsv") else "excel_csv"
+    if ext in IMAGE_EXT:
+        return "image"
+    if ext in VIDEO_EXT:
+        return "video"
+    if ext in (".xlsx", ".xlsm", ".xls", ".ods"):
+        return "excel"
+    if ext in (".hwp", ".hwpx"):
+        return "hwp"
+    if ext == ".pdf":
+        return "pdf"
+    return GROUP_OF_EXT.get(ext, "office")
+
+
+def estimate(ext: str, size: int, settings: dict) -> float:
+    """안의 파일 하나의 예상 검사 시간(초)."""
+    g = _group(ext)
+    mb = size / MB
+    if g == "excel_csv":
+        return PER_MEMBER + 1.0 * mb
+    if g == "image":
+        ocr = settings.get("ocr_enabled", True)
+        return PER_MEMBER + (2.0 + _RATE["image"] * mb if ocr else 0.05 + 0.02 * mb)
+    if g == "video":
+        return PER_MEMBER + max(2.0, _RATE["video"] * mb)
+    return PER_MEMBER + _RATE.get(g, 0.5) * mb
+
+
+BLOCK = 256                  # CSV·텍스트·엑셀: 한 부분이 연달아 맡는 레코드 수
+# 초/MB (파일 크기) — 리눅스 4코어 측정(개인정보가 많은 합성 자료): csv 1.6, 텍스트 0.6, xlsx 6.8
+BLOCK_RATE = {".csv": 1.5, ".tsv": 1.5, ".xlsx": 6.0, ".xlsm": 6.0, ".xls": 2.0, ".ods": 6.0}
+TEXT_RATE = 0.6
+PDF_TEXT_RATE = 0.6          # 초/MB — 글자 있는 PDF
+PDF_OCR_PAGE = 2.0           # 초/쪽 — 글자 없는 쪽(글자 인식)
+PDF_SAMPLE = 6               # 글자 있는 쪽인지 미리 보는 쪽 수
+
+
+def splittable(path: str) -> bool:
+    from .extractors import TEXT_EXT
+    ext = os.path.splitext(path)[1].lower()
+    return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT
+
+
+BLOCK_PART_SEC = 2.5         # 묶음 나눔: 부분마다 읽기를 되풀이하지만 탐지가 대부분이라 더 잘게 나눠도 이득
+
+
+def _parts_count(total: float, units: int, workers: int, part_sec: float = None) -> int:
+    if workers < 2 or units < 2 or total < MIN_SPLIT_SEC:
+        return 0
+    return max(2, min(workers, units, int(total // (part_sec or PART_SEC))))
+
+
+def plan(path: str, settings: dict, workers: int):
+    """나눠 검사할 부분별 추가 설정 [{...}, …] (2개 이상) 또는 None(나누지 않음)."""
+    from .extractors import TEXT_EXT
+    from .extractors.base import long_path
+    ext = os.path.splitext(path)[1].lower()
+    if workers < 2:
+        return None
+    try:
+        size = os.path.getsize(long_path(path))
+    except OSError:
+        return None
+    if size > int(settings.get("max_file_mb", 500)) * MB or size == 0:
+        return None
+    if ext == ".zip":
+        m = _plan_zip(path, settings, workers)
+        return [{"_zip_members": x} for x in m] if m else None
+    if ext == ".pdf":
+        return _plan_pdf(path, settings, workers, size)
+    rate = BLOCK_RATE.get(ext, TEXT_RATE if ext in TEXT_EXT else None)
+    if rate is None:
+        return None
+    n = _parts_count(rate * size / MB, max(2, size // (64 * 1024)), workers, BLOCK_PART_SEC)
+    return [{"_seg_blocks": (i, n, BLOCK)} for i in range(n)] if n else None
+
+
+def _plan_pdf(path: str, settings: dict, workers: int, size: int):
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return None
+    from .extractors.base import long_path
+    from .pdfium_lock import PDFIUM_LOCK
+    try:
+        with PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(long_path(path))
+            try:
+                n = len(pdf)
+                picks = sorted({int(i * n / PDF_SAMPLE) for i in range(min(n, PDF_SAMPLE))})
+                blank = 0
+                for i in picks:
+                    page = pdf[i]
+                    tp = page.get_textpage()
+                    if not (tp.get_text_range() or "").strip():
+                        blank += 1
+                    tp.close()
+                    page.close()
+            finally:
+                pdf.close()
+    except Exception:              # 암호·손상 등은 나누지 않고 그대로 검사(거기서 사유가 남음)
+        return None
+    ocr_pages = n * blank / max(1, len(picks)) if settings.get("ocr_enabled", True) else 0
+    total = ocr_pages * PDF_OCR_PAGE + PDF_TEXT_RATE * size / MB + PER_MEMBER * n
+    k = _parts_count(total, n, workers)
+    if not k:
+        return None
+    step = max(1, min(8, n // (k * 4)))          # 몇 쪽씩 번갈아 맡김 (앞뒤로 글자 인식 쪽이 몰려 있어도 고르게)
+    pages = [set() for _ in range(k)]
+    for p in range(n):
+        pages[(p // step) % k].add(p)
+    return [{"_pdf_pages": x} for x in pages if x]
+
+
+def _plan_zip(path: str, settings: dict, workers: int):
+    """zip: 안의 파일 번호 묶음 [{…}, …] 또는 None."""
+    from .extractors import ARCHIVE_EXT, EXTRACTORS, allowed_ext
+    from .extractors.archive import BOMB_MIN, BOMB_RATIO, MAX_MEMBERS, MAX_TOTAL, member_name
+    from .extractors.base import long_path
+    try:
+        with zipfile.ZipFile(long_path(path)) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, EOFError):
+        return None
+    if len(infos) < 2 or len(infos) > MAX_MEMBERS:
+        return None
+    if all(i.flag_bits & 0x1 for i in infos):
+        return None
+    if sum(i.file_size for i in infos) > MAX_TOTAL:
+        return None
+    allow = allowed_ext(settings.get("file_groups"))
+    limit = int(settings.get("max_file_mb", 500)) * MB
+    costs = []                     # (예상 초, 번호) — 검사할 파일만
+    for k, info in enumerate(infos):
+        ext = os.path.splitext(member_name(info))[1].lower()
+        if ext in ARCHIVE_EXT:
+            return None            # 안에 압축이 있으면 나누지 않음 (위 설명)
+        if (ext not in EXTRACTORS or ext not in allow or info.flag_bits & 0x1 or info.file_size == 0
+                or info.file_size > limit
+                or (info.file_size > BOMB_MIN and info.file_size > BOMB_RATIO * max(1, info.compress_size))):
+            continue
+        costs.append((estimate(ext, info.file_size, settings), k))
+    total = sum(c for c, _ in costs)
+    if len(costs) < 2 or total < MIN_SPLIT_SEC:
+        return None
+    n = max(2, min(workers, len(costs), int(total // PART_SEC)))
+    parts = [[0.0, set()] for _ in range(n)]
+    for c, k in sorted(costs, reverse=True):
+        p = min(parts, key=lambda x: x[0])
+        p[0] += c
+        p[1].add(k)
+    picked = {k for _, k in costs}
+    parts[0][1].update(k for k in range(len(infos)) if k not in picked)   # 건너뛸 파일(사유 기록)은 첫 부분이 맡음
+    out = [p[1] for p in parts if p[1]]
+    return out if len(out) >= 2 else None
+
+
+def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dict:
+    """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
+    from .detectors import TYPE_NAMES
+    from .legal_basis import RISK_ORDER
+    from .scanner import _finish
+
+    def done(r):
+        r["elapsed"] = round(elapsed, 3)
+        return r
+
+    for r in parts:                # 부분 검사 전에 멈춘 경우(예외 처리한 파일·크기 상한·손상 등)는 모든 부분이 같음
+        if "_part" not in r or r.get("status") == "cannot":
+            r = dict(r)
+            r.pop("_part", None)
+            if r.get("status") == "cannot":
+                r["findings"] = []
+            for x in r.get("findings", []):
+                x.pop("_o", None)
+            return done(r)
+    res = {k: v for k, v in parts[0].items() if k != "_part"}
+    res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
+               findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
+               a_count=0, fp_count=0, is_pii_file=False)
+    res.pop("zip_skipped", None)
+    res.pop("pii_file_reason", None)
+    cap = int(settings.get("max_findings_per_file", 2000))
+    segs = scanned = 0
+    report, findings, sens, rows, ocr_failed = [], [], set(), {}, None
+    for r in parts:
+        info = r["_part"]
+        segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
+        scanned += info["scanned"]
+        report.extend(info["report"])
+        findings.extend(r["findings"])
+        for t, c in (info.get("rows") or {}).items():
+            rows[t] = rows.get(t, 0) + c
+        if info.get("ocr_failed") and (ocr_failed is None or info["ocr_failed"][0] > ocr_failed[0]):
+            ocr_failed = info["ocr_failed"]
+        res["truncated"] = res["truncated"] or r["truncated"]
+        for t, c in r["counts"].items():
+            res["counts"][t] = res["counts"].get(t, 0) + c
+        for g, c in r["grade_counts"].items():
+            res["grade_counts"][g] = res["grade_counts"].get(g, 0) + c
+        for key in ("record_combos", "masked_count", "a_count", "fp_count"):
+            res[key] += r[key]
+        sens.update(r["sensitive"])
+        if r["max_risk"] and (not res["max_risk"] or RISK_ORDER[r["max_risk"]] > RISK_ORDER[res["max_risk"]]):
+            res["max_risk"] = r["max_risk"]
+    res["sensitive"] = sorted(sens)
+
+    def cannot(msg):
+        res["status"], res["message"], res["findings"] = "cannot", msg, []
+        return done(_finish(res, 0))
+
+    report.sort(key=lambda x: x[0])                       # 안의 파일 순서 (같은 파일 안의 순서는 그대로)
+    zip_report = [(n, why) for _, n, why in report]
+    if kind == "zip" and scanned == 0:
+        return cannot("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(zip_report)}개)" if zip_report else ""))
+    if kind == "pdf" and segs == 0 and ocr_failed:
+        return cannot(f"글자 없는 PDF — {ocr_failed[1]}")
+    if kind == "blocks":
+        findings.sort(key=lambda x: x["_o"])
+    else:
+        findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
+    for x in findings:
+        x.pop("_o", None)
+    if any(not x.get("fp") for x in findings[cap:]):
+        res["truncated"] = True
+    res["findings"] = findings[:cap]
+    need = int(settings.get("pii_file_min_rows", 10))
+    hit = [t for t, n in rows.items() if n >= need]
+    if hit:
+        res["is_pii_file"] = True
+        res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows[t]}행" for t in hit)
+    if segs == 0:
+        res["message"] = "읽을 수 있는 글자가 없음"
+    if kind == "zip":
+        res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
+        if zip_report:
+            res["message"] = ("압축 안 파일 중 " + f"{len(zip_report)}개는 검사하지 못함 — "
+                              + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
+    if res["truncated"]:
+        res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
+    return done(_finish(res, 0))
+
+
+def kind_of(extra: dict) -> str:
+    return "zip" if "_zip_members" in extra else "pdf" if "_pdf_pages" in extra else "blocks"

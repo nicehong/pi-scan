@@ -155,6 +155,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
                     seg.record_id = state["rid"]
                     seg.member = prefix + inner
+                    seg.zidx = -1
                     yield seg
             except CannotScan as e:
                 note(inner, str(e))

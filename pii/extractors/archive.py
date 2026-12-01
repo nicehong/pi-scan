@@ -81,8 +81,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     stats = settings.get("_zip_stats") if root else None
 
     def mark(seg, k):
-        if root:
-            seg.zidx = k
+        seg.zidx = k if root else -1               # 안의 파일이 매긴 번호(PDF 쪽 등)는 맨 바깥에서만 의미가 있음
         return seg
 
     try:
