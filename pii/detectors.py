@@ -32,7 +32,7 @@ def _load_words(name: str) -> list[str]:
 SURNAMES = set(_load_words("surnames_ko.txt"))
 GIVEN_SYL = set(_load_words("given_syllables_ko.txt"))     # 문장 속 이름 규칙용 (D-61)
 COMMON2 = set(_load_words("common_nouns2_ko.txt"))           # 흔한 두 글자 명사 (D-61)
-NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처")
+NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처화")
 BANKS = [w for w in _load_words("banks_ko.txt")]
 
 # ------------------------------------------------------------------ 정규화 (3.1): 길이를 바꾸지 않는 1:1 치환 → 오프셋 유지
@@ -478,12 +478,43 @@ NAME_STOP = {"없음", "미상", "입력", "확인", "기재", "작성", "본인
              "위원장", "단장", "원장", "정책", "기획", "전략", "총괄", "지원", "운영", "관리", "협력", "조정", "평가", "사업"}
 
 
+_JOSA1 = set("는가을를의에도와과로")      # '은'·'이'는 뺌 — 하은·지은·다은처럼 이름 끝에 흔함 (이하+은 ≠ 이하은)
+_STATUS_END = ("중", "됨", "함", "음", "에", "에서", "으로", "께")
+
+
+def plain_word(v: str) -> bool:
+    """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
+    흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
+    if v in NAME_STOP or v in SENT_STOP or v in COMMON2:
+        return True
+    for suf in _STATUS_END:          # 진행+중·반려+됨·정보+에: 앞부분이 흔한 낱말일 때만 (김대중 같은 이름은 그대로)
+        stem = v[:-len(suf)]
+        if v.endswith(suf) and len(stem) >= 2 and (stem in COMMON2 or stem in SENT_STOP or stem in NAME_STOP):
+            return True
+    if len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1):
+        return True
+    return False
+
+
 def is_korean_name(v: str) -> bool:
-    if not re.fullmatch(r"[가-힣]{2,4}", v) or v in NAME_STOP:
+    """'성명:' 표지어 뒤·'성명' 열처럼 맥락이 확실할 때의 이름 모양. 네 글자는 두 글자 성(남궁 등)일 때만
+    (전에는 첫 글자만 성씨면 '추진내용'·'사업개요' 같은 네 글자 낱말도 통과 — 사용자 제보 2026-12-01).
+    흔한 낱말(plain_word)은 뺀다. 맥락이 확실하므로 이름 글자 목록까지는 요구하지 않는다(드문 글자 이름을 놓치지 않게)."""
+    if not re.fullmatch(r"[가-힣]{2,4}", v) or plain_word(v):
         return False
     if len(v) >= 3 and v[:2] in SURNAMES:
         return True
-    return v[0] in SURNAMES
+    return len(v) <= 3 and v[0] in SURNAMES
+
+
+def near_name_ok(v: str) -> bool:
+    """앞 줄 표지어 규칙(D-36)용: 줄 하나가 통째로 이름일 때. 표가 줄로 풀린 한글 문서에서 '담당자' 다음 줄의
+    '추진내용'·'기관명' 같은 머리글 칸을 이름으로 보지 않도록 문장 속 이름(D-61)과 같은 엄격한 판정을 쓴다.
+    두 글자는 성 + 흔한 이름 글자이고 흔한 낱말이 아닐 때만."""
+    if len(v) == 2:
+        return (v[0] in SURNAMES and v[1] in GIVEN_SYL and v not in NAME_STOP and v not in SENT_STOP
+                and v not in COMMON2)
+    return _sent_name_ok(v)
 
 
 # ------------------------------------------------------------------ 문장 속 이름 (D-61)
@@ -540,7 +571,7 @@ _SENT_END = ("들", "요", "다", "고", "며", "면", "게", "까", "데", "죠
 def _sent_name_ok(v: str) -> bool:
     """문장 속 이름: 성(1자) + 이름 2자, 또는 두 글자 성 + 이름 2자. 이름 두 글자가 모두 흔한 이름 글자여야 한다.
     두 글자 이름(성+1자)은 흔한 낱말과 가를 수 없어 문장 속 규칙으로는 찾지 않는다."""
-    if v in SENT_STOP or v.endswith(_SENT_END) or not re.fullmatch(r"[가-힣]{3,4}", v):
+    if v in SENT_STOP or v.endswith(_SENT_END) or not re.fullmatch(r"[가-힣]{3,4}", v) or plain_word(v):
         return False
     if len(v) == 4:
         sur, given = v[:2], v[2:]
@@ -888,7 +919,7 @@ class Detector:
         # 줄 전체가 이름이고 바로 앞 줄(두 글자 이름) 또는 앞 두 줄 안(세·네 글자)에 직위어가 있으면 성명 (D-36)
         if near and "name" in self.enabled:
             val = text.strip()
-            if is_korean_name(val):
+            if near_name_ok(val):
                 for dist, prev in enumerate(reversed(near[-2:]), 1):
                     if dist == 2 and len(val) == 2:
                         break
@@ -896,7 +927,7 @@ class Detector:
                     if kw:
                         s0 = text.index(val)
                         cands.append((GRADE_ORDER["likely"], -TYPE_MAP["name"].rank, -len(val), "name", s0, s0 + len(val),
-                                      "likely", [f"{'바로 ' if dist == 1 else ''}앞 줄 표지어 '{kw}'", "성씨 목록 일치"],
+                                      "likely", [f"{'바로 ' if dist == 1 else ''}앞 줄 표지어 '{kw}'", "성씨·이름 글자 일치"],
                                       mask_name(val)))
                         break
         # 문장 속 이름 (D-61): 같은 줄에 연락처(휴대전화·전화·이메일)가 있으면 '가능성 높음'
