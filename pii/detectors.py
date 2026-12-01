@@ -367,11 +367,23 @@ def check_driver(m, ctx):
 
 
 def check_passport(m, ctx):
+    """여권번호 형식: ① 종류 기호(M·S·R·G·D·O) + 숫자 8자리 ② 새 형식(2021.12~) 종류 기호 + 숫자 3 + 영문 1 + 숫자 4
+    ③ 옛 형식 영문 2자리 + 숫자 7자리 ④ 그 밖의 영문 1자리 + 숫자 8자리(외국 여권 등).
+    ③④는 모델·주문번호와 모양이 같아 '여권' 문맥이 있을 때만 본다 (사용자 제안 2026-12-01, D-90)."""
     raw = m.group(0)
     if _neg(ctx, m):
         return None
     kw = ctx.keyword("passport", ("여권", "passport"), m.start(), m.end())
-    ev = [f"여권번호 형식 (종류 기호 {raw[0]})"]
+    if raw[1].isalpha():
+        if not kw:
+            return None
+        ev = ["옛 여권번호 형식 (영문 2자리 + 숫자 7자리)"]
+    elif raw[0] not in "MSRGDO":
+        if not kw:
+            return None
+        ev = [f"여권번호 형식 (영문 {raw[0]} + 숫자 8자리)"]
+    else:
+        ev = [f"여권번호 형식 (종류 기호 {raw[0]})"]
     if kw:
         ev.append(kw)
     return ("likely" if kw else "suspect"), ev, raw[:3] + "*" * (len(raw) - 3)
@@ -859,7 +871,7 @@ TYPES: list[TypeDef] = [
             re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s]?)\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA),
             check_driver),
     TypeDef("passport", "여권번호", "A", 5, ("여권",),
-            re.compile(NB + r"[MSRGDO](?:\d{8}|\d{3}[A-Z]\d{4})" + NA), check_passport),
+            re.compile(NB + r"(?:[A-Z]\d{8}|[MSRGDO]\d{3}[A-Z]\d{4}|[A-Z]{2}\d{7})" + NA), check_passport),
     TypeDef("mobile", "휴대전화번호", "C", 6, ("휴대",),
             re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789])[-\s.]?\d{3,4}[-\s.]?\d{4}" + NA),
             check_mobile),
@@ -994,7 +1006,7 @@ _D6 = re.compile(r"\d{6}")
 _REGION_ANY = re.compile("|".join(map(re.escape, REGIONS)))          # 거름망: 낱말 여러 개를 한 번에 찾음
 _NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS)))
 _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
-_PASSPORT_ANY = re.compile("[MSRGDO]")
+_PASSPORT_ANY = re.compile("[A-Z]")         # 여권 형식 앞글자 (영문 대문자, D-90)
 _PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
 # 지역 이름이 없는 글에서는 운전면허번호를 숫자 형식으로만 찾는다(지역 이름 17개를 모든 위치에서 시도하지 않음 — 11번 속도)
 DRIVER_DIGITS = re.compile(r"(?P<rcode>" + D1 + r"\d)[-\s]?\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA + r"(?P<rname>(?!x)x)?")

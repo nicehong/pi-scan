@@ -162,5 +162,27 @@ class CardBrandTest(unittest.TestCase):
             self.assertNotIn("card", [x.type_id for x in self.d.scan("카드 " + n)], n)
 
 
+class PassportTest(unittest.TestCase):
+    """여권번호 형식 (사용자 제안 2026-12-01, D-90)."""
+
+    def setUp(self):
+        self.d = Detector()
+
+    def kinds(self, t):
+        return [(x.type_id, x.grade) for x in self.d.scan(t)]
+
+    def test_formats(self):
+        self.assertEqual(self.kinds("여권번호 M12345678"), [("passport", "likely")])
+        self.assertEqual(self.kinds("M12345678"), [("passport", "suspect")])
+        self.assertEqual(self.kinds("여권번호 M123A4567"), [("passport", "likely")])     # 2021.12~ 새 형식
+        self.assertEqual(self.kinds("여권번호 JR1234567"), [("passport", "likely")])     # 옛 형식
+        self.assertEqual(self.kinds("여권 A12345678"), [("passport", "likely")])
+
+    def test_generic_shapes_need_passport_context(self):
+        self.assertEqual(self.kinds("모델 AB1234567"), [])
+        self.assertEqual(self.kinds("주문 A12345678"), [])
+        self.assertEqual(self.kinds("m12345678"), [])                                # 소문자는 보지 않음
+
+
 if __name__ == "__main__":
     unittest.main()
