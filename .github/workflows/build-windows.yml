@@ -1,5 +1,5 @@
 # GitHub 에서 Windows 설치 파일 자동 빌드 — PC 에 빌드 도구를 설치하지 않아도 됨
-# 저장소의 Actions 탭 → "Windows 빌드" → Run workflow → 끝나면 Artifacts 에서 PI-Scan-Setup 내려받기
+# 저장소의 Actions 탭 → "Windows 빌드" → Run workflow → 끝나면 Artifacts 에서 PI-Scan-Setup(일반판)·PI-Scan-Setup-slim(작은 설치판)·PI-Scan-portable 중 하나 내려받기
 name: Windows 빌드
 on:
   workflow_dispatch:
@@ -52,11 +52,19 @@ jobs:
           if (Test-Path build/build_report.txt) { "## 크기`n" + (Get-Content build/build_report.txt -Raw) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
           if (Test-Path build/perf_windows.md) { Get-Content build/perf_windows.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
           if (Test-Path build/ui_test/ui_test.md) { Get-Content build/ui_test/ui_test.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
-      - name: 설치 파일 올리기
+      # 설치 파일은 하나씩 따로 올린다(사용자 요청 2026-12-01) — 둘을 한 묶음으로 올리면 470MB 를 받아야 했음
+      - name: 설치 파일 올리기 (일반판 — WebView2 포함, Windows 10·11)
         uses: actions/upload-artifact@v6
         with:
           name: PI-Scan-Setup
-          path: installer/Output/*.exe
+          path: installer/Output/PI-Scan_Setup_*[0-9].exe
+          if-no-files-found: error
+      - name: 설치 파일 올리기 (작은 설치판 — WebView2 제외, Windows 11)
+        uses: actions/upload-artifact@v6
+        with:
+          name: PI-Scan-Setup-slim
+          path: installer/Output/PI-Scan_Setup_*_slim.exe
+          if-no-files-found: error
       - name: 압축 해제형(폴더) 올리기
         uses: actions/upload-artifact@v6
         with:
