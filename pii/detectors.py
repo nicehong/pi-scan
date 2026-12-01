@@ -252,8 +252,9 @@ def _id13(foreign: bool):
             near = ctx.text[max(0, m.start() - 20):m.start()]
             if any(k in near for k in _CORP_KW):
                 return None                     # '법인등록번호 …' 처럼 법인 번호라고 적혀 있음
-            if birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d):
-                return None                     # 옛 체계 주민번호는 검증번호가 맞아야 하는데 틀리고, 법인등록번호 검증식은 맞음
+        # 주민 검증번호는 틀리고 법인등록번호 검증식은 맞아도 지우지 않는다: 2020.10 이후 번호를 바꾼 사람의 새 체계 번호가
+        # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)
+        corp_like = (not foreign and not ok and not rrn_ctx and birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d))
         ev = ["생년월일 유효"]
         hyphen = "-" in raw
         if ok:
@@ -273,6 +274,8 @@ def _id13(foreign: bool):
             # 다만 2020.10 이후 번호를 바꾼 사람은 새 체계라 틀릴 수 있어 '의심'으로 남긴다('주민' 문맥이 있으면 '가능성 높음').
             ev.append("검증번호 불일치(2020.10 이전 출생 번호는 맞아야 함 — 번호 변경자이거나 다른 번호일 수 있음)")
             grade = "likely" if rrn_ctx else "suspect"
+            if corp_like:
+                ev.append("법인등록번호 형식과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리")
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)

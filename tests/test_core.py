@@ -67,7 +67,9 @@ class DetectorRules(unittest.TestCase):
         """법인등록번호는 주민등록번호가 아님 (사용자 제보 2026-12-01, D-81)."""
         self.assertEqual(kinds("140111-0049096"), [])                          # 일곱째 자리 0
         self.assertEqual(kinds("법인등록번호 110111-1234565"), [])             # 법인 번호라고 적혀 있음
-        self.assertEqual(kinds("110111-2345670"), [])                          # 법인 검증식 맞음·주민 검증식 틀림
+        self.assertEqual(kinds("110111-2345670"), [("rrn", "suspect")])        # 법인 검증식 맞음·주민 검증식 틀림 → 지우지 않고 '의심'
+        f = ALL.scan("110111-2345670")[0]
+        self.assertIn("법인등록번호 형식과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리", f.evidence)
         self.assertEqual(kinds("주민등록번호 110111-2345670"), [("rrn", "likely")])   # 주민번호 문맥이면 남김
         self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
 
