@@ -75,15 +75,17 @@ DEFAULTS = {
     "max_findings_per_file": 2000,        # 파일별 상세 상한 (건수는 끝까지 집계)
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
-    "allow_reveal": True,
-    "list_width": 360,
-    "file_groups": None,
+    "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억
+    "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)
+    "keep_last_result": True,             # 지난 검사 결과 보관(가린 값만) — 다시 켜서 [지난 결과 열기] (D-59)
+    "reuse_unchanged": True,              # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
     "image_meta": True,                   # 사진 부가 정보(촬영 위치 GPS·만든 사람 등, EXIF) (D-53)
     "video_meta": True,                   # 동영상 부가 정보(제목·만든 사람·촬영 위치 등) (D-51)
     "video_subs": True,                   # 동영상 내장 자막
     "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)
     "video_frame_interval": 2,            # 화면 뽑는 간격(초)
-    "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)
 }
 
 
@@ -126,6 +128,8 @@ def normalize(s: dict | None) -> dict:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):
         out["list_width"] = 360
+    for k in ("keep_last_result", "reuse_unchanged"):
+        out[k] = bool(out[k])
     if out["min_grade"] not in GRADES:
         out["min_grade"] = "suspect"
     out["enabled_types"] = [t for t in out["enabled_types"] if t in ALL_TYPES]

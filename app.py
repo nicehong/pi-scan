@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E40
 from urllib.parse import parse_qs, urlparse  # noqa: E402
 
 from pii import APP_NAME, APP_TITLE, VERSION  # noqa: E402
+from pii import session_store  # noqa: E402
 from pii import settings as cfg  # noqa: E402
 from pii.applog import setup_logging  # noqa: E402
 from pii.detectors import catalog  # noqa: E402
@@ -56,6 +57,7 @@ class Api:
         self._events: list = []          # 브라우저 모드용 콜백 대기열
         self._lock = threading.Lock()
         self._enc = None                 # 암호화 보관 작업 상태 (BACKLOG B-02)
+        self._unsaved = False            # 보관·엑셀 저장 어느 쪽으로도 남기지 않은 결과가 있음 (닫기 확인, D-59)
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):
@@ -67,6 +69,7 @@ class Api:
             "extensions": sorted(SUPPORTED_EXT), "cpu": os.cpu_count() or 2,
             "file_groups": [{"id": g, "name": n, "exts": e, "note": t} for g, n, e, t in FILE_GROUPS],
             "ocr_ready": self._ocr_ready(), "licenses": self._licenses(),
+            "last_result": self.last_result_info(),
         }
 
     def _ocr_ready(self):
@@ -91,7 +94,62 @@ class Api:
         return cfg.load()
 
     def save_settings(self, s):
-        return cfg.save(s)
+        out = cfg.save(s)
+        if not out.get("keep_last_result", True):
+            session_store.delete()       # 보관을 끄면 이미 보관한 결과도 지운다 (D-59)
+        return out
+
+    # ---------------------------------------------------------------- 지난 결과 보관 (D-59)
+    def _persist(self, from_scan=False):
+        """지금 결과를 보관한다(설정에서 켠 경우). 검사·조치·오탐 처리·암호화 보관 뒤에 부른다.
+        from_scan: 검사 스레드가 끝나며 부름(아직 스레드가 살아 있어 running 이 참)."""
+        if (self._scanner.running and not from_scan) or (not self._scanner.files and self._scanner.state == "idle"):
+            return
+        if cfg.load().get("keep_last_result", True):
+            if session_store.save(self._scanner.snapshot()):
+                self._unsaved = False
+
+    def last_result_info(self):
+        if not cfg.load().get("keep_last_result", True):
+            return {"exists": False}
+        return session_store.info()
+
+    def open_last_result(self):
+        if self._scanner.running:
+            return {"error": "검사 중에는 지난 결과를 열 수 없습니다."}
+        if self._enc_running():
+            return {"error": "암호화 보관이 끝난 뒤 열 수 있습니다."}
+        data = session_store.load()
+        if not data:
+            return {"error": "보관해 둔 지난 결과가 없습니다."}
+        self._scanner.restore(data)
+        self._unsaved = False
+        return {"ok": True, "summary": self._scanner.summary()}
+
+    def forget_last_result(self):
+        session_store.delete()
+        return {"ok": True}
+
+    def close_warning(self):
+        """창을 닫기 전에 물어볼 내용. 없으면 빈 문자열."""
+        if self._enc_running():
+            return ("암호화 보관이 진행 중입니다. 지금 닫으면 만들던 압축 파일이 덜 만들어진 채 남거나, "
+                    "원본 삭제 단계라면 일부 파일만 지워질 수 있습니다.\n\n그래도 닫을까요?")
+        if self._scanner.running:
+            return "검사가 진행 중입니다. 닫으면 검사를 멈추며, 지금까지의 결과는 보관되지 않을 수 있습니다.\n\n그래도 닫을까요?"
+        if self._unsaved:
+            return ("검사 결과를 보관하지 않도록 설정되어 있고 엑셀 등으로 저장하지도 않았습니다. "
+                    "닫으면 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
+        return ""
+
+    def _shutdown(self):
+        """창을 닫을 때: 검사·암호화를 멈춘다(작업자 프로세스가 남지 않게)."""
+        try:
+            self._scanner.cancel()
+            if self._enc_running():
+                self.cancel_encrypt()
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 대화상자
     def pick_files(self):
@@ -195,8 +253,14 @@ class Api:
         if self._scanner.running:
             return {"error": "이미 검사가 진행 중입니다."}
         s = cfg.normalize(options or cfg.load())
+        previous = None
+        if s.get("reuse_unchanged", True):        # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
+            if self._scanner.files and self._scanner.fingerprint:
+                previous = {"fingerprint": self._scanner.fingerprint, "files": self._scanner.files}
+            elif s.get("keep_last_result", True):
+                previous = session_store.load()
         self._events.clear()
-        self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error)
+        self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous)
         return {"ok": True}
 
     def cancel_scan(self):
@@ -249,6 +313,8 @@ class Api:
         self._emit("onProgress", p)
 
     def _on_done(self, s):
+        self._unsaved = bool(self._scanner.files)
+        self._persist(from_scan=True)
         self._emit("onDone", s)
 
     def _on_error(self, e):
@@ -272,6 +338,7 @@ class Api:
             out = do_export(self._scanner, path, fmt)
         except OSError as e:
             return {"error": f"저장하지 못했습니다 ({e.strerror or e})"}
+        self._unsaved = False
         return {"ok": True, "path": out}
 
     # ---------------------------------------------------------------- 조치·예외 (D-31)
@@ -315,6 +382,7 @@ class Api:
                                 "name": os.path.basename(path)})
         if rescan:
             self._scanner.rescan(rescan)
+        self._persist()
         return {"ok": True, "results": results, "summary": self._scanner.summary()}
 
     def _enc_running(self):
@@ -341,6 +409,7 @@ class Api:
                 self._scanner.mark_removed(i, f"암호화 보관함 → {os.path.basename(r['zip'])}")
             out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""),
                         "cancelled": bool(r.get("cancelled")), "name": os.path.basename(r["path"])})
+        self._persist()
         return {"ok": True, "results": out, "summary": self._scanner.summary()}
 
     def encrypt_files(self, indices, password, bundle=False, reason=""):
@@ -450,6 +519,7 @@ class Api:
         except (OSError, ValueError) as e:
             return {"error": f"처리하지 못했습니다 ({e})"}
         self._scanner.rescan(targets)
+        self._persist()
         return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
 
     def list_exceptions(self):
@@ -628,7 +698,19 @@ def run_desktop() -> bool:
         except Exception:
             log_exc("끌어놓기 등록 실패")
 
+    def on_closing():
+        """검사·암호화 중이거나 남기지 않은 결과가 있으면 닫기 전에 묻는다 (D-59). False 를 돌려주면 닫지 않음."""
+        try:
+            msg = api.close_warning()
+            if msg and not win.create_confirmation_dialog(f"{APP_NAME} 닫기", msg):
+                return False
+        except Exception:
+            log_exc("닫기 확인 실패")
+        api._shutdown()
+        return True
+
     win.events.loaded += on_loaded
+    win.events.closing += on_closing
     webview.start(private_mode=True)
     return True
 

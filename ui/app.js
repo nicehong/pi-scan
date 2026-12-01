@@ -111,6 +111,7 @@ async function init() {
   renderSetSummary();
   try { S.drives = await call("list_drives"); } catch (_) { S.drives = []; }
   renderTargets();
+  renderLastBox(info.last_result);
   layout("start");
   const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
 }
@@ -268,6 +269,39 @@ async function startScan() {
   renderFileList(); renderPane();
   if (!window.pywebview) { clearInterval(S.poll); S.poll = setInterval(pollEvents, 250); }
 }
+// ------------------------------------------------------------------ 지난 결과 (D-59)
+function fmtWhen(t) {
+  const d = new Date(t * 1000), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function renderLastBox(lr) {
+  const box = $("lastBox");
+  if (!lr || !lr.exists) { box.hidden = true; return; }
+  const where = (lr.targets || []).slice(0, 2).map(baseName).join(", ") + ((lr.targets || []).length > 2 ? ` 외 ${lr.targets.length - 2}곳` : "");
+  $("lastText").innerHTML = `<strong>지난 검사 결과</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · 파일 ${fmt(lr.files_total)}개 중 개인정보 ${fmt(lr.files_found)}개${lr.state === "cancelled" ? " · 중지한 검사" : ""}</span>`;
+  box.hidden = false;
+}
+$("btnOpenLast").onclick = async () => {
+  const r = await call("open_last_result");
+  if (r && r.error) return toast(r.error, 4500);
+  S.scanning = false; S.paused = false; S.summary = r.summary; S.sel = "summary"; S.tab = "all"; S.search = "";
+  $("fileSearch").value = ""; S.picked.clear();
+  S.targets = [];
+  await addTargets(r.summary.targets || []);
+  await refreshFiles(true);
+  layout("result");
+  renderSummaryBar();
+  renderPane();
+};
+$("btnForgetLast").onclick = async () => {
+  await call("forget_last_result");
+  renderLastBox(null);
+  toast("보관해 둔 지난 결과를 지웠습니다", 2500);
+};
+// 개발용 브라우저 화면에서는 창 닫기를 막을 수 없어 브라우저 기본 확인 창을 띄운다 (데스크톱 창은 Python 이 확인)
+window.addEventListener("beforeunload", (e) => {
+  if (!window.pywebview && (S.scanning || S.encBusy)) { e.preventDefault(); e.returnValue = ""; }
+});
 async function pollEvents() {
   try { for (const [name, payload] of await call("poll_events")) App[name](payload); } catch (_) { /* 다음 주기에 다시 */ }
 }
@@ -323,7 +357,9 @@ const App = (window.App = {
 // ------------------------------------------------------------------ 요약 막대
 function renderSummaryBar() {
   const s = S.summary, found = s.files_detected + s.files_need_check;
-  $("sEyebrow").textContent = (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`;
+  $("sEyebrow").textContent = (s.restored_at ? `보관해 둔 지난 결과 (${fmtWhen(s.restored_at)} 저장)` + (s.state === "cancelled" ? " · 중지한 검사" : "")
+    : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
+    (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "");
   $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
     : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
@@ -822,6 +858,7 @@ function watchEncrypt(nFiles) {
   $("encFile").textContent = "준비 중…"; $("encCount").textContent = ""; $("encTime").textContent = "";
   $("encBar").querySelector("i").style.width = "0%"; $("encPct").textContent = "0%";
   openScrim("encScrim", "encCancel");
+  S.encBusy = true;
   $("encCancel").onclick = async () => {
     const r = await call("cancel_encrypt");
     if (r && r.error) return toast(r.error, 4500);
@@ -843,7 +880,7 @@ function watchEncrypt(nFiles) {
         if (i.stage === "wipe" && !s.cancelling) { $("encCancel").disabled = true; $("encCancel").textContent = "원본 삭제 중(취소 불가)"; }
         else if (!s.cancelling && i.stage !== "wipe") { $("encCancel").disabled = false; $("encCancel").textContent = "취소"; }
       }
-      if (s && !s.running) { closeScrim("encScrim"); return resolve(s.result); }
+      if (s && !s.running) { S.encBusy = false; closeScrim("encScrim"); return resolve(s.result); }
       setTimeout(tick, 250);
     };
     tick();
@@ -927,6 +964,8 @@ function fillSettings(s) {
   $("setExclude").value = (s.exclude_dirs || []).join("\n");
   $("setNeg").value = (s.neg_keywords || []).join("\n");
   $("setReveal").checked = s.allow_reveal !== false;
+  $("setKeep").checked = s.keep_last_result !== false;
+  $("setReuse").checked = s.reuse_unchanged !== false;
   renderFileTypes(s.file_groups);
   $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
   $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
@@ -951,6 +990,8 @@ $("setSave").onclick = async () => {
     exclude_dirs: $("setExclude").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     neg_keywords: $("setNeg").value.split(/\n/).map((x) => x.trim()).filter(Boolean),
     allow_reveal: $("setReveal").checked,
+    keep_last_result: $("setKeep").checked,
+    reuse_unchanged: $("setReuse").checked,
     file_groups: readFileTypes(),
     image_meta: $("imgMeta") ? $("imgMeta").checked : true,
     video_meta: $("vidMeta") ? $("vidMeta").checked : true,
@@ -965,6 +1006,7 @@ $("setSave").onclick = async () => {
   S.settings = await call("save_settings", s);
   S.settings.include_subfolders = inc;
   applyTheme(S.settings.theme); renderSetSummary(); closeScrim("setScrim");
+  if (!S.settings.keep_last_result) renderLastBox(null);
   toast("설정을 저장했습니다. 다음 검사부터 적용됩니다.");
 };
 

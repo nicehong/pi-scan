@@ -1,6 +1,7 @@
 """파일 목록 작성, 병렬 검사, 진행률, 취소 (설계서 5.3)."""
 from __future__ import annotations
 
+import copy
 import logging
 import multiprocessing
 import os
@@ -18,6 +19,7 @@ from .extractors import (ARCHIVE_EXT, FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
+from .session_store import exc_sig, fingerprint
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
 log = logging.getLogger("pi-scan")
@@ -70,6 +72,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
         res["mtime"] = st.st_mtime
+        res["mtime_ns"] = st.st_mtime_ns          # 바뀌지 않은 파일 판단(D-60)
+        res["exc_sig"] = exc_sig(exc, st.st_size)
         video = ext in VIDEO_EXT
         if video:
             base = os.path.splitext(long_path(path))[0]
@@ -259,6 +263,9 @@ class Scanner:
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
+        self.fingerprint = ""        # 검사 조건 지문 (D-60)
+        self.restored_at = 0.0        # 보관해 둔 지난 결과를 연 경우 그 저장 시각 (D-59)
+        self._prev: dict = {}
         self._gen = getattr(self, "_gen", 0) + 1  # 결과가 바뀔 때마다 늘림 → 같은 값 색인 캐시 무효화
         self._vh_cache = None
 
@@ -268,12 +275,16 @@ class Scanner:
 
     def start(self, paths: list[str], settings: dict,
               on_progress: Optional[Callable] = None, on_done: Optional[Callable] = None,
-              on_error: Optional[Callable] = None):
+              on_error: Optional[Callable] = None, previous: Optional[dict] = None):
+        """previous: 지난 결과 {"fingerprint", "files"} — 검사 조건이 같으면 바뀌지 않은 파일은 다시 읽지 않는다 (D-60)."""
         if self.running:
             raise RuntimeError("이미 검사가 진행 중입니다")
         self._reset()
         self.options = normalize(settings)
         self.options["_exceptions"] = _load_exceptions()
+        self.fingerprint = fingerprint(self.options)
+        if previous and self.options.get("reuse_unchanged", True) and previous.get("fingerprint") == self.fingerprint:
+            self._prev = {f["path"]: f for f in previous.get("files") or [] if isinstance(f, dict) and f.get("path")}
         self.targets = list(paths)
         self.cancel_event.clear()
         self.pause_event.clear()
@@ -383,6 +394,28 @@ class Scanner:
                         add(os.path.join(root, f))
         return out
 
+    # ---- 바뀌지 않은 파일 (D-60)
+    def _reuse(self, p: str) -> Optional[dict]:
+        """지난 결과 중 크기·수정 시각(나노초)·파일별 예외 지문이 같은 파일의 결과를 돌려준다.
+        '검사 못함'·'조치 완료'는 다시 검사한다(잠김·권한 등 일시적일 수 있음)."""
+        old = self._prev.get(p)
+        if not old or old.get("status") in ("cannot", "removed") or "mtime_ns" not in old:
+            return None
+        try:
+            st = os.stat(long_path(p))
+        except OSError:
+            return None
+        if old.get("size") != st.st_size or old.get("mtime_ns") != st.st_mtime_ns:
+            return None
+        if old.get("exc_sig") != exc_sig(self.options.get("_exceptions"), st.st_size):
+            return None
+        res = copy.deepcopy(old)
+        for k in ("index", "rescanned"):
+            res.pop(k, None)
+        res["reused"] = True
+        res["elapsed"] = 0.0
+        return res
+
     # ---- 실행
     def _run(self, on_progress, on_done, on_error):
         self.started_at = time.time()
@@ -411,7 +444,7 @@ class Scanner:
                         break
                     self.current = p
                     tick()
-                    self._add(scan_file(p, opts, control=self))
+                    self._add(self._reuse(p) or scan_file(p, opts, control=self))
                     tick()
             else:
                 # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
@@ -432,6 +465,10 @@ class Scanner:
                         else:
                             while remaining and len(pending) < queue_limit:
                                 p = remaining.popleft()
+                                again = self._reuse(p)
+                                if again:
+                                    self._add(again)
+                                    continue
                                 pending[ex.submit(scan_file, p, opts)] = p
                         if not pending:
                             # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
@@ -459,6 +496,7 @@ class Scanner:
             if on_error:
                 on_error({"message": f"검사 중 오류가 발생했습니다 ({type(e).__name__})"})
         finally:
+            self._prev = {}
             self.finished_at = time.time()
             if on_progress:
                 on_progress(self.progress())
@@ -470,8 +508,8 @@ class Scanner:
             res["index"] = len(self.files)
             self.files.append(res)
             self._gen += 1
-        log.info("scan path=%s status=%s elapsed=%.3f err=%s", res["path"], res["status"], res.get("elapsed", 0),
-                 res.get("error_type", ""))
+        log.info("scan path=%s status=%s elapsed=%.3f err=%s%s", res["path"], res["status"], res.get("elapsed", 0),
+                 res.get("error_type", ""), " reused" if res.get("reused") else "")
 
     # ------------------------------------------------------------ 조회
     def progress(self) -> dict:
@@ -532,7 +570,42 @@ class Scanner:
             "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,
             "elapsed": round(self._elapsed(), 2),
+            "files_reused": sum(1 for f in files if f.get("reused")),
+            "restored_at": self.restored_at,
         }
+
+    # ------------------------------------------------------------ 지난 결과 보관 (D-59)
+    def snapshot(self) -> dict:
+        """보관할 결과. 원래 값은 결과에 처음부터 없고, 비밀키가 든 _exceptions 는 넣지 않는다."""
+        with self.lock:
+            files = copy.deepcopy(self.files)
+        return {"state": self.state, "targets": list(self.targets), "fingerprint": self.fingerprint,
+                "options": {k: v for k, v in self.options.items() if not k.startswith("_")},
+                "files": files, "skipped_by_type": dict(self.skipped_by_type),
+                "unreadable_dirs": list(self.unreadable_dirs), "started_at": self.started_at,
+                "finished_at": self.finished_at, "elapsed": round(self._elapsed(), 2)}
+
+    def restore(self, data: dict):
+        """보관해 둔 결과를 연다. 이후 조치·오탐·[검출 값 보기]는 지금 결과처럼 동작한다(파일이 바뀌었으면 값 보기 거부)."""
+        if self.running:
+            raise RuntimeError("검사 중에는 지난 결과를 열 수 없습니다")
+        self._reset()
+        self.options = normalize(data.get("options") or {})
+        self.options["_exceptions"] = _load_exceptions()
+        self.fingerprint = data.get("fingerprint", "")
+        self.targets = list(data.get("targets") or [])
+        files = [f for f in data.get("files") or [] if isinstance(f, dict) and f.get("path")]
+        for i, f in enumerate(files):
+            f["index"] = i
+        self.files = files
+        self.total = self.listed = len(files)
+        self.skipped_by_type = dict(data.get("skipped_by_type") or {})
+        self.unreadable_dirs = list(data.get("unreadable_dirs") or [])
+        self.finished_at = float(data.get("finished_at") or data.get("saved_at") or time.time())
+        self.started_at = self.finished_at - float(data.get("elapsed") or 0)
+        self.state = data.get("state") if data.get("state") in ("done", "cancelled") else "done"
+        self.restored_at = float(data.get("saved_at") or 0)
+        self._gen += 1
 
     def rescan(self, indices) -> list[dict]:
         """조치·예외 뒤 해당 파일만 다시 검사해 결과를 바꾼다 (D-31 조치 후 재검사)."""

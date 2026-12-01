@@ -1,0 +1,154 @@
+"""지난 결과 보관(D-59)·바뀌지 않은 파일 다시 쓰기(D-60)·닫기 확인. 합성 값만."""
+from __future__ import annotations
+
+import gzip
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.environ["APPDATA"] = tempfile.mkdtemp()   # 사용자 설정을 건드리지 않게 임시 폴더 사용
+
+import app  # noqa: E402
+from pii import session_store  # noqa: E402
+from pii import settings as cfg  # noqa: E402
+
+RAW = ["010-2345-6789", "hong.gildong@example.com", "880101-1234568"]
+
+
+def wait_done(api, timeout=120):
+    t = time.time()
+    while api._scanner.running or api._scanner.state in ("listing", "scanning"):
+        if time.time() - t > timeout:
+            raise TimeoutError
+        time.sleep(0.05)
+    api._scanner.wait(5)
+    time.sleep(0.05)
+
+
+class SessionTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        os.environ["APPDATA"] = tempfile.mkdtemp()     # 시험마다 예외·보관본을 새로 (앞 시험의 예외가 남지 않게)
+        cfg.save(dict(cfg.defaults(), workers=1))
+        self.files = {}
+        for name, text in [("명단.txt", f"연락처 {RAW[0]}\n메일 {RAW[1]}\n주민번호 {RAW[2]}\n"),
+                           ("메모.txt", "회의는 내일 오후에 합니다\n"),
+                           ("목록.csv", f"이름,전화\n홍길동,{RAW[0]}\n")]:
+            p = os.path.join(self.d, name)
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.files[name] = p
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+        session_store.delete()
+
+    def scan(self, api):
+        r = api.start_scan([self.d], dict(cfg.load(), workers=1))
+        self.assertTrue(r.get("ok"), r)
+        wait_done(api)
+        return api.get_summary()
+
+    def test_keep_and_reopen_without_raw_values(self):
+        api = app.Api("browser")
+        s = self.scan(api)
+        self.assertEqual(s["files_detected"], 2)
+        self.assertTrue(os.path.exists(session_store.path()))
+        with gzip.open(session_store.path(), "rt", encoding="utf-8") as fh:
+            text = fh.read()
+        for raw in RAW:
+            self.assertNotIn(raw, text)                    # 원래 값은 넣지 않음
+        self.assertNotIn(api._scanner.options["_exceptions"]["key"], text)   # 비밀키도 넣지 않음
+        self.assertNotIn('"_exceptions"', text)
+        info = api.init()["last_result"]
+        self.assertTrue(info["exists"])
+        self.assertEqual((info["files_total"], info["files_found"]), (3, 2))
+
+        api2 = app.Api("browser")                          # 프로그램을 다시 켠 것과 같음
+        r = api2.open_last_result()
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(r["summary"]["files_detected"], 2)
+        self.assertTrue(r["summary"]["restored_at"] > 0)
+        rows = api2.get_findings(None)
+        self.assertTrue(rows["total"] if isinstance(rows, dict) else rows)
+        # 다시 연 결과에서도 [검출 값 보기]가 동작(파일에서 다시 읽음)
+        fi = next(f["index"] for f in api2.get_files() if f["name"] == "명단.txt")
+        rv = api2.reveal_value(fi, 0)
+        self.assertNotIn("error", rv)
+        self.assertIn(rv.get("value"), RAW)
+        # 조치 뒤 보관본도 바뀜
+        api2.act_files([fi], "keep", "업무상 보관")
+        self.assertEqual(session_store.load()["files"][fi]["status"], "excepted")
+
+    def test_turning_off_deletes(self):
+        api = app.Api("browser")
+        self.scan(api)
+        self.assertTrue(os.path.exists(session_store.path()))
+        api.save_settings(dict(cfg.load(), keep_last_result=False))
+        self.assertFalse(os.path.exists(session_store.path()))
+        self.assertFalse(api.last_result_info()["exists"])
+        self.assertIn("저장하지도 않았습니다", self.scan(api) and api.close_warning())
+        self.assertFalse(os.path.exists(session_store.path()))
+        api.save_settings(dict(cfg.load(), keep_last_result=True))
+
+    def test_reuse_unchanged_files(self):
+        api = app.Api("browser")
+        self.scan(api)
+        s = self.scan(api)                                 # 같은 조건 → 모두 다시 씀
+        self.assertEqual(s["files_reused"], 3)
+        self.assertEqual(s["files_detected"], 2)
+        # 한 파일만 바꿈 → 그 파일만 다시 읽음
+        p = self.files["메모.txt"]
+        with open(p, "a", encoding="utf-8") as fh:
+            fh.write(f"담당 {RAW[0]}\n")
+        st = os.stat(p)
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        s = self.scan(api)
+        self.assertEqual(s["files_reused"], 2)
+        self.assertEqual(s["files_detected"], 3)
+        # 프로그램을 다시 켜도 보관본으로 다시 씀
+        s = self.scan(app.Api("browser"))
+        self.assertEqual(s["files_reused"], 3)
+        # 검사 설정이 바뀌면 모두 다시 읽음
+        cfg.save(dict(cfg.load(), enabled_types=[t for t in cfg.load()["enabled_types"] if t != "email"]))
+        s = self.scan(api)
+        self.assertEqual(s["files_reused"], 0)
+        # 끄면 다시 쓰지 않음
+        cfg.save(dict(cfg.load(), reuse_unchanged=False))
+        s = self.scan(api)
+        self.assertEqual(s["files_reused"], 0)
+        cfg.save(dict(cfg.load(), reuse_unchanged=True, enabled_types=cfg.defaults()["enabled_types"]))
+
+    def test_exception_change_rescans_only_that_size(self):
+        api = app.Api("browser")
+        self.scan(api)
+        fi = next(f["index"] for f in api.get_files() if f["name"] == "명단.txt")
+        r = api.mark_finding(fi, 0, "location", "시험")
+        self.assertTrue(r.get("ok"), r)
+        s = self.scan(api)
+        # 위치 오탐은 그 파일(크기가 같은 파일)에만 걸리므로 결과가 반영된 보관본을 그대로 다시 씀
+        self.assertEqual(s["files_reused"], 3)
+        self.assertEqual(s["fp_total"], 1)
+        # '항상 제외' 값은 모든 파일에 영향 → 모두 다시 읽음
+        f = api._scanner.files[fi]
+        api.mark_finding(fi, next(i for i, x in enumerate(f["findings"]) if not x.get("fp")), "value", "시험")
+        s = self.scan(api)
+        self.assertEqual(s["files_reused"], 0)
+
+    def test_close_warning(self):
+        api = app.Api("browser")
+        self.assertEqual(api.close_warning(), "")
+        api._enc = {"running": True}
+        self.assertIn("암호화 보관", api.close_warning())
+        api._enc = None
+        self.scan(api)
+        self.assertEqual(api.close_warning(), "")          # 보관했으므로 묻지 않음
+
+
+if __name__ == "__main__":
+    unittest.main()
