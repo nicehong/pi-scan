@@ -169,3 +169,4 @@
 ## 개선 묶음 2 (2026-12-01 사용자 지시: 4·9·10번) — 진행 기록
 - 순서: ④ 문장 속 이름(직위·역할어 앞뒤) → ⑨ 보고용 한 장 요약(PDF) → ⑩ Windows 실제 화면 자동 시험(빌드 작업에 추가). 빌드는 지시 때
 - 완료: ④ 문장 속 이름(D-61, tests/test_names.py, tools/name_eval·name_rule_check.py, 사전 given_syllables_ko·common_nouns2_ko) — 정확도 시험 변화 없음, 성능 차이 없음
+- 진행 중: ⑨ pii/pdfmini.py(PDFium 으로 한글 PDF 그리기·글꼴 줄이기, 시험 296KB 확인) 작성 — 보고서 배치(pii/report.py)·저장 메뉴·명령줄 연결 남음. ⑩ 시작 전
