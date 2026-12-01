@@ -705,6 +705,11 @@ def run_desktop() -> bool:
     except ImportError:
         return False
     api = Api("desktop")
+    # 화면 자동 시험(tools/ui_test.py, D-63)만: 이 환경 변수가 있을 때만 WebView2 원격 디버깅 포트를 연다(127.0.0.1).
+    # pywebview 가 WebView2 추가 인자를 직접 정해 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 는 무시되므로 이 설정을 쓴다.
+    test_port = os.environ.get("PISCAN_UI_TEST_PORT", "")
+    if test_port.isdigit():
+        webview.settings["REMOTE_DEBUGGING_PORT"] = int(test_port)
     win = webview.create_window(APP_TITLE, html=build_inline_ui(), js_api=api, width=1360, height=880,
                                 min_size=(1080, 700), background_color=_window_bg(), text_select=True)
     api._window = win

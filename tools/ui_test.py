@@ -3,7 +3,7 @@
     python tools/ui_test.py 출력폴더 --exe dist\\PI-SCAN\\PI-SCAN.exe   # Windows: 빌드한 프로그램의 실제 WebView2 창
     python tools/ui_test.py 출력폴더                                  # 어디서나: 개발용 브라우저 모드(Chromium)
 
-Windows 에서는 WebView2 원격 디버깅 포트(WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)로 실제 창에 붙으므로
+Windows 에서는 WebView2 원격 디버깅 포트(PISCAN_UI_TEST_PORT → pywebview REMOTE_DEBUGGING_PORT)로 실제 창에 붙으므로
 화면과 Python 사이의 연결(js_api)까지 시험한다. 닫기 확인 창은 Windows 창 메시지(WM_CLOSE)로 확인한다.
 합성 시료(tests/samples)만 쓰고, 설정·결과는 임시 APPDATA 에 둔다. 결과: 출력폴더/ui_test.md, *.png
 """
@@ -90,7 +90,7 @@ class App:
         env = dict(os.environ, APPDATA=self.appdata, PYTHONUTF8="1")
         port = free_port()
         if self.exe:
-            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port}"
+            env["PISCAN_UI_TEST_PORT"] = str(port)        # app.py 가 pywebview 의 REMOTE_DEBUGGING_PORT 로 넘김
             self.proc = subprocess.Popen([self.exe], env=env, cwd=os.path.dirname(self.exe))
             if not wait_port(port, 90):
                 raise RuntimeError("WebView2 원격 디버깅 포트가 열리지 않음")
