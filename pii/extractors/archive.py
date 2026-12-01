@@ -7,6 +7,10 @@
 - 한글 이름: UTF-8 표시가 없는 이름은 Windows 기본(CP949)으로 다시 읽는다.
 - 암호가 걸린 안의 파일은 건너뛰고 사유를 남긴다(모두 걸렸으면 '암호가 걸린 압축 파일').
 같은 순서로 다시 읽으면 같은 레코드 번호가 나오므로 [검출 값 보기]도 그대로 동작한다.
+
+나눠 검사 (D-77): 검사하는 zip 자체(맨 바깥)에서는 레코드 번호를 안의 파일마다 1부터 다시 매기고
+seg.zidx(안의 몇 번째 파일)를 붙인다. settings['_zip_members'](번호 집합)가 있으면 그 파일만 읽는다
+— 큰 zip 하나를 여러 작업자가 나눠 맡을 때와 [검출 값 보기]에서 그 파일만 다시 읽을 때 쓴다.
 """
 from __future__ import annotations
 
@@ -64,6 +68,8 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     from .protect import check_protected
     report = settings.get("_zip_report")
     top = state is None
+    root = top and not prefix and depth == 0          # 검사하는 zip 자체 (메일 첨부 zip 은 prefix 가 있음)
+    only = settings.get("_zip_members") if root else None
     state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
     allow = allowed_ext(settings.get("file_groups"))
     limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
@@ -71,6 +77,13 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     def note(inner, why):
         if report is not None:
             report.append((prefix + inner, why))
+
+    stats = settings.get("_zip_stats") if root else None
+
+    def mark(seg, k):
+        if root:
+            seg.zidx = k
+        return seg
 
     try:
         zf = zipfile.ZipFile(path)
@@ -87,7 +100,13 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(infos):,}개, 상한 {MAX_MEMBERS:,}개)")
         if infos and all(i.flag_bits & 0x1 for i in infos):
             raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
-        for info in infos:
+        for k, info in enumerate(infos):
+            if only is not None and k not in only:
+                continue
+            if root:
+                state["rid"] = 0                     # 안의 파일마다 레코드 번호를 새로 (나눠 검사해도 같은 번호)
+                if stats is not None and report is not None:
+                    stats.setdefault("marks", []).append((k, len(report)))   # 이 파일부터의 건너뜀 기록 시작 위치
             inner = member_name(info)
             ext = os.path.splitext(inner)[1].lower()
             nested = ext in ARCHIVE_EXT
@@ -119,7 +138,8 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 with zf.open(info) as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
                 if nested:
-                    yield from extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state)
+                    for seg in extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state):
+                        yield mark(seg, k)
                     continue
                 if info.file_size == 0:
                     continue
@@ -133,7 +153,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
                     seg.record_id = state["rid"]
                     seg.member = prefix + inner
-                    yield seg
+                    yield mark(seg, k)
             except CannotScan as e:
                 note(inner, str(e))
             except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
@@ -141,7 +161,9 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             finally:
                 if os.path.exists(tmp):
                     _shred(tmp)
-        if top and state["scanned"] == 0:
+        if stats is not None:
+            stats["scanned"] = state["scanned"]
+        if top and state["scanned"] == 0 and only is None:
             skipped = len(report) if report is not None else 0
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
     finally:

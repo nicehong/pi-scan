@@ -103,6 +103,7 @@ def _attachments(items, settings: dict, rid_start: int):
                         seg.loc_prefix = pref + seg.loc_prefix
                     seg.record_id = rid
                     seg.member = f"첨부 '{name}'"
+                    seg.zidx = -1
                     yield seg
             except CannotScan as e:
                 note(name, str(e))

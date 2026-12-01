@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import multiprocessing
@@ -119,7 +120,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
-        src_settings = dict(settings, _zip_report=zip_report) if has_inner else settings
+        zip_stats: dict = {}
+        src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
         if video:
             src_settings = dict(settings, _video_report=video_report)
         member = None
@@ -165,7 +167,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if f.fp:
                     res["fp_count"] += 1
                     if len(res["findings"]) < cap:
-                        res["findings"].append(f.to_dict())
+                        res["findings"].append(_fdict(f, seg))
                     continue
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
@@ -175,7 +177,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     res["max_risk"] = f.risk
                 seen_types.add(f.type_id)
                 if len(res["findings"]) < cap:
-                    res["findings"].append(f.to_dict())
+                    res["findings"].append(_fdict(f, seg))
                 else:
                     res["truncated"] = True
             if table:
@@ -195,6 +197,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["video_report"] = video_report
             if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
                 res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
+        if settings.get("_zip_members") is not None:      # 큰 zip 의 한 부분 (D-77) — 합칠 때 쓸 값
+            marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
+            res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0),
+                            "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
+                                       for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
             res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
             if zip_report:
@@ -214,6 +221,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
         res["error_type"] = type(e).__name__
     return _finish(res, t0)
+
+
+def _fdict(f, seg) -> dict:
+    d = f.to_dict()
+    if getattr(seg, "zidx", -1) >= 0:
+        d["zi"] = seg.zidx            # 맨 바깥 zip 안의 몇 번째 파일 — 레코드 번호는 그 파일 안에서 센다 (D-77)
+    return d
 
 
 def _finish(res: dict, t0: float) -> dict:
@@ -454,7 +468,8 @@ class Scanner:
                     last_tick = now
                     on_progress(self.progress())
 
-            if workers <= 1 or len(paths) <= 2:
+            # 파일이 1~2개라도 zip 이 있으면 나눠 검사할 수 있도록 병렬로 (D-77)
+            if workers <= 1 or (len(paths) <= 2 and not any(p.lower().endswith(".zip") for p in paths)):
                 for p in paths:
                     while self.paused and not self.cancel_event.is_set():
                         tick()
@@ -469,8 +484,28 @@ class Scanner:
                 # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
                 ctx = multiprocessing.get_context("spawn")
                 with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
-                    remaining = deque(paths)       # 아직 맡기지 않은 파일
-                    pending: dict = {}             # 작업자에게 맡긴 파일
+                    remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip 의 한 부분: (묶음 번호, 부분 번호))
+                    pending: dict = {}             # 작업자에게 맡긴 파일·부분
+                    groups: dict = {}              # 나눠 검사 중인 큰 zip (D-77)
+                    gid_seq = itertools.count()
+
+                    def path_of(job):
+                        return groups[job[0]]["path"] if isinstance(job, tuple) else job
+
+                    def submit(job):
+                        if isinstance(job, tuple):
+                            g = groups[job[0]]
+                            return ex.submit(scan_file, g["path"], dict(opts, _zip_members=g["members"][job[1]]))
+                        return ex.submit(scan_file, job, opts)
+
+                    def part_done(job, res):
+                        g = groups[job[0]]
+                        g["results"][job[1]] = res
+                        if len(g["results"]) == len(g["members"]):
+                            del groups[job[0]]
+                            from .zipsplit import merge
+                            self._add(merge([g["results"][i] for i in range(len(g["members"]))], opts,
+                                            time.time() - g["t0"]))
                     started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
                     # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
                     queue_limit = workers * 2
@@ -484,12 +519,24 @@ class Scanner:
                                         remaining.appendleft(back)
                         else:
                             while remaining and len(pending) < queue_limit:
-                                p = remaining.popleft()
-                                again = self._reuse(p)
-                                if again:
-                                    self._add(again)
-                                    continue
-                                pending[ex.submit(scan_file, p, opts)] = p
+                                job = remaining.popleft()
+                                if not isinstance(job, tuple):
+                                    again = self._reuse(job)
+                                    if again:
+                                        self._add(again)
+                                        continue
+                                    if job.lower().endswith(".zip"):
+                                        from .zipsplit import plan
+                                        members = plan(job, opts, workers)
+                                        if members:
+                                            gid = next(gid_seq)
+                                            groups[gid] = {"path": job, "members": members, "results": {},
+                                                           "t0": time.time()}
+                                            log.info("zip split path=%s parts=%d", job, len(members))
+                                            jobs = [(gid, i) for i in range(len(members))]
+                                            remaining.extendleft(reversed(jobs[1:]))
+                                            job = jobs[0]
+                                pending[submit(job)] = job
                         if not pending:
                             # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
                             tick()
@@ -504,21 +551,26 @@ class Scanner:
                                 started[fut] = now
                         for fut in done:
                             started.pop(fut, None)
-                        live = [(t0, pending[f]) for f, t0 in started.items() if f in pending and f not in done]
-                        self.in_progress = len(live)
+                        live = [(t0, path_of(pending[f])) for f, t0 in started.items() if f in pending and f not in done]
+                        self.in_progress = len({p for _, p in live})
                         if live:
                             self.current_since, self.current = min(live)
                         for fut in done:
-                            p = pending.pop(fut)
+                            job = pending.pop(fut)
+                            p = path_of(job)
                             try:
-                                self._add(fut.result())
+                                res = fut.result()
                             except Exception as e:  # 작업자 프로세스 비정상 종료 등
-                                self._add(_finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
+                                res = _finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
                                                    "size": 0, "status": "cannot", "message": f"검사 중 오류 ({type(e).__name__})",
                                                    "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
                                                    "findings": [], "truncated": False, "record_combos": 0,
                                                    "is_pii_file": False, "masked_count": 0, "sensitive": [],
-                                                   "max_risk": "", "a_count": 0, "protected": False}, time.time()))
+                                                   "max_risk": "", "a_count": 0, "protected": False}, time.time())
+                            if isinstance(job, tuple):
+                                part_done(job, res)
+                            else:
+                                self._add(res)
                         tick()
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
@@ -751,7 +803,8 @@ class Scanner:
             f = self.files[x["file_index"]]
             # 같은 레코드의 다른 검출 (결합 판단 표시용)
             same = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
-                    for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]]
+                    for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]
+                    and y.get("zi", -1) == x.get("zi", -1)]
             x["same_record"], x["same_record_total"] = same[:8], len(same)
             per_file = vidx.get(self._gkey(x), {}) if not x.get("fp") else {}
             x["repeat_in_file"] = per_file.get(x["file_index"], 0)
@@ -785,11 +838,20 @@ class Scanner:
             return {"error": "파일을 찾을 수 없습니다."}
         key = (opts.get("_exceptions") or {}).get("key", "")
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
+        zi = x.get("zi", -1)
+        old_zip = zi < 0 and f.get("ext") == ".zip"    # 0.5.14 이전 결과: zip 전체에서 이어 센 레코드 번호
+        if zi >= 0:
+            opts = dict(opts, _zip_members={zi})        # 그 안의 파일만 다시 꺼내 읽음 (D-77)
         try:
+            count = 0
             for seg in iter_segments(long_path(path), opts):
-                if seg.record_id < x["record_id"]:
+                count += 1
+                rid = count if old_zip else seg.record_id
+                if zi >= 0 and seg.zidx != zi:
                     continue
-                if seg.record_id != x["record_id"]:
+                if rid < x["record_id"]:
+                    continue
+                if rid != x["record_id"]:
                     return changed
                 s, e = x["start"], x["end"]
                 text = seg.text
@@ -803,6 +865,7 @@ class Scanner:
                 # 문맥 안의 다른 검출은 가린 값으로
                 spans = sorted((y["start"], y["end"], y["masked"]) for j, y in enumerate(f["findings"])
                                if j != int(seq) and y["record_id"] == x["record_id"] and "start" in y
+                               and y.get("zi", -1) == zi
                                and y["end"] > b0 and y["start"] < a1 and not (y["start"] < e and s < y["end"]))
 
                 def piece(lo, hi):
