@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlparse  # noqa: E402
 
 from pii import APP_NAME, APP_TITLE, VERSION  # noqa: E402
 from pii import session_store  # noqa: E402
+from pii.compact import jsonable  # noqa: E402
 from pii import settings as cfg  # noqa: E402
 from pii.applog import setup_logging  # noqa: E402
 from pii.detectors import catalog  # noqa: E402
@@ -145,7 +146,7 @@ class Api:
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 열 수 있습니다."}
         self._flush_save()
-        data = session_store.load()
+        data = session_store.load(compact=True)
         if not data:
             return {"error": "보관해 둔 지난 결과가 없습니다."}
         self._scanner.restore(data)
@@ -291,7 +292,8 @@ class Api:
                 previous = {"fingerprint": self._scanner.fingerprint, "files": self._scanner.files}
             elif s.get("keep_last_result", True):
                 self._flush_save()
-                previous = session_store.load      # 크면 수 초 → 검사 스레드에서 읽음
+                # 크면 수 초 → 검사 스레드에서 읽음. 조건 지문이 같을 때만 목록까지 읽고, 읽으면서 작게 바꿈 (D-79)
+                previous = lambda fp: session_store.load(compact=True, fingerprint=fp)  # noqa: E731
         self._events.clear()
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous)
         return {"ok": True}
@@ -333,7 +335,7 @@ class Api:
     def _emit(self, name, payload):
         if self._window is not None:
             try:
-                self._window.evaluate_js(f"App.{name}({json.dumps(payload, ensure_ascii=False)})")
+                self._window.evaluate_js(f"App.{name}({json.dumps(payload, ensure_ascii=False, default=jsonable)})")
             except Exception:
                 pass
         else:
@@ -814,7 +816,7 @@ def run_browser(port=0, open_browser=True):
                 res = fn(*args)
             except Exception as e:
                 res = {"error": f"{type(e).__name__}"}
-            self._send(200, json.dumps(res, ensure_ascii=False).encode())
+            self._send(200, json.dumps(res, ensure_ascii=False, default=jsonable).encode())
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{srv.server_address[1]}/?t={token}"

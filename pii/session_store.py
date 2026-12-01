@@ -4,6 +4,8 @@
 - 결과에는 처음부터 원래 값이 없다(가린 값·값 지문(HMAC)·위치만). 예외 목록의 비밀키(_exceptions)는 빼고 저장한다.
 - 설정 › 결과 기준 '지난 결과 보관'을 끄면 보관 파일을 지운다.
 - 바뀌지 않은 파일 다시 쓰기(D-60)는 이 결과와 검사 조건 지문(fingerprint)이 같을 때만 쓴다.
+- 형식 2 (D-79): 첫 줄은 머리(검사 정보·파일 수 요약), 다음 줄부터 파일 결과 하나씩. 한꺼번에 큰 글자열을 만들지 않고
+  묶음으로 압축해 쓰고, 읽을 때도 한 줄씩 읽어 바로 작게 바꾼다(메모리). 시작 화면 안내는 첫 줄만 읽는다.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from .settings import data_dir
 
 log = logging.getLogger("pi-scan")
 
-FORMAT = 1
+FORMAT = 2                 # 2: 첫 줄 머리(요약) + 파일마다 한 줄 (D-79). 1(한 덩어리 JSON)도 읽는다
 NAME = "last_result.json.gz"
 
 # 파일 하나의 검사 결과에 영향을 주지 않는 설정 — 바뀌어도 지난 결과를 다시 쓸 수 있다
@@ -51,23 +53,33 @@ def exc_sig(exc: dict, size: int) -> str:
 
 
 class RawJSON(str):
-    """이미 JSON 글자열로 바꾼 값 (Scanner.snapshot 의 files)."""
+    """(형식 1 호환용) 이미 JSON 글자열로 바꾼 값."""
+
+
+_BATCH = 2000        # 파일 결과를 이만큼씩 글자열로 모아 압축 (조금씩 쓰면 느림)
+
+
+def _dumps(obj) -> str:
+    from .compact import jsonable
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=jsonable)
 
 
 def save(snapshot: dict) -> bool:
-    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 한 번에 글자열로 만들어 빠르게 압축한다
-    (조금씩 써 넣으면 검출 100만 건에 13초, 한 번에 하면 약 1초)."""
+    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게)."""
     try:
         os.makedirs(data_dir(), exist_ok=True)
         data = dict(snapshot, format=FORMAT, app_version=VERSION, saved_at=time.time())
         data["options"] = {k: v for k, v in (data.get("options") or {}).items() if not k.startswith("_")}
         files = data.pop("files", [])
-        files_json = files if isinstance(files, RawJSON) else json.dumps(files, ensure_ascii=False, separators=(",", ":"))
-        head = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        text = head[:-1] + ("," if len(head) > 2 else "") + '"files":' + files_json + "}"
+        if isinstance(files, RawJSON):
+            files = json.loads(files)
+        data["files_total"] = len(files)
+        data["files_found"] = sum(1 for f in files if f.get("status") in ("detected", "need_check"))
         tmp = path() + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(gzip.compress(text.encode("utf-8"), compresslevel=1))
+        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=1, mtime=0) as gz:
+            gz.write((_dumps(data) + "\n").encode("utf-8"))
+            for i in range(0, len(files), _BATCH):
+                gz.write(("\n".join(_dumps(f) for f in files[i:i + _BATCH]) + "\n").encode("utf-8"))
         try:
             os.chmod(tmp, 0o600)
         except OSError:
@@ -79,30 +91,61 @@ def save(snapshot: dict) -> bool:
         return False
 
 
-def load() -> dict | None:
+def _read(header_only: bool, compact: bool, fingerprint_: str = None):
+    from .compact import compact_file
     try:
         with gzip.open(path(), "rt", encoding="utf-8") as fh:
-            data = json.load(fh)
+            first = fh.readline()
+            data = json.loads(first)
+            if not isinstance(data, dict):
+                return None
+            if data.get("format") == 1:                    # 예전 형식: 한 덩어리
+                if not isinstance(data.get("files"), list):
+                    return None
+                if header_only:
+                    files = data.pop("files")
+                    data["files_total"] = len(files)
+                    data["files_found"] = sum(1 for f in files if isinstance(f, dict) and f.get("status") in ("detected", "need_check"))
+                elif compact:
+                    data["files"] = [compact_file(f) for f in data["files"] if isinstance(f, dict)]
+                return data
+            if data.get("format") != FORMAT:
+                return None
+            if fingerprint_ is not None and data.get("fingerprint") != fingerprint_:
+                return None                                # 검사 조건이 달라 다시 쓸 수 없음 → 파일 목록은 읽지 않음
+            if header_only:
+                return data
+            files = []
+            for line in fh:
+                if line.strip():
+                    f = json.loads(line)
+                    files.append(compact_file(f) if compact else f)
+            if len(files) != data.get("files_total", len(files)):
+                log.warning("지난 결과 파일 수가 맞지 않음 (잘린 보관본)")
+                return None
+            data["files"] = files
+            return data
     except FileNotFoundError:
         return None
     except (OSError, ValueError, EOFError):
         log.exception("지난 결과를 읽지 못함")
         return None
-    if not isinstance(data, dict) or data.get("format") != FORMAT or not isinstance(data.get("files"), list):
-        return None
-    return data
+
+
+def load(compact: bool = False, fingerprint: str = None) -> dict | None:
+    """보관본 전체. compact=True 면 읽으면서 검출을 작게 바꾼다(D-79).
+    fingerprint 를 주면 검사 조건 지문이 같을 때만 파일 목록까지 읽는다(다른 조건이면 None)."""
+    return _read(False, compact, fingerprint)
 
 
 def info() -> dict:
-    """시작 화면 안내용 요약(파일 목록 없이)."""
-    d = load()
+    """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다."""
+    d = _read(True, False)
     if not d:
         return {"exists": False}
-    files = d["files"]
     return {"exists": True, "saved_at": d.get("saved_at", 0), "targets": d.get("targets", []),
             "state": d.get("state", "done"), "app_version": d.get("app_version", ""),
-            "files_total": len(files),
-            "files_found": sum(1 for f in files if f.get("status") in ("detected", "need_check"))}
+            "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0)}
 
 
 def delete() -> bool:

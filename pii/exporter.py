@@ -36,7 +36,7 @@ def detail_rows(scanner):
         for x in f["findings"]:
             n += 1
             cat = x["category"]
-            per = {} if x.get("fp") else vidx.get(scanner._gkey(x), {})
+            per = {} if x.get("fp") else scanner.value_files(vidx, scanner._gkey(x))
             yield [n, f["path"], x["type_name"], f"{cat} {CATEGORIES[cat]['name']}", x["risk"],
                    f"{GRADE_SYMBOL[x['grade']]} {GRADE_LABEL[x['grade']]}", x["location"], x["masked"],
                    per.get(f["index"], 0) or "", sum(1 for i in per if i != f["index"]) or "",

@@ -249,7 +249,8 @@ class RevealTest(unittest.TestCase):
         self.assertIn("홍*동", r["before"])
         # 결과·조치 이력·로그 어디에도 원래 값이 남지 않음
         import glob
-        blobs = [json.dumps(self.api._scanner.files, ensure_ascii=False)]
+        from pii.compact import jsonable
+        blobs = [json.dumps(self.api._scanner.files, ensure_ascii=False, default=jsonable)]
         for p in glob.glob(os.path.join(self.appdata, "PI-SCAN", "**", "*"), recursive=True):
             if os.path.isfile(p):
                 with open(p, "rb") as fh:
