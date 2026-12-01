@@ -171,7 +171,10 @@ python tests/make_samples.py          # 합성(가짜) 샘플 17종 + 정답 JSO
 python -m unittest discover -s tests  # 단위·통합 테스트
 python tests/accuracy.py              # 정확도(10.2 기준) 보고
 python tests/perf.py                  # 성능 측정 → docs/PERF.md  (--docs 300 --out 파일 로 축소·저장 위치 지정)
+python tools/ui_test.py 출력폴더       # 화면 자동 시험(검사→조치→지난 결과 열기), Python playwright 필요
 ```
+
+화면 자동 시험은 Windows 빌드 때 빌드한 `PI-SCAN.exe` 의 실제 WebView2 창에 붙어 닫기 확인 창까지 확인하고, 결과를 실행 요약과 build-report 의 `ui_test` 에 남깁니다.
 
 구형 한글(HWP)은 자동 생성이 어려워 합성 레코드로 단위 시험만 합니다. 실물 확인은 **가짜 개인정보로 직접 만든** HWP 파일을 `tests/fixtures/manual/` 에 넣고 `python cli.py tests/fixtures/manual -o manual.xlsx` 로 검사해 위치·항목을 눈으로 대조합니다. 실제 개인정보가 든 파일은 저장소에 넣지 마세요.
 

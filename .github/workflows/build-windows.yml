@@ -31,6 +31,14 @@ jobs:
       - name: 빌드·테스트·설치 파일
         shell: cmd
         run: build.bat
+      - name: 화면 자동 시험 (빌드한 프로그램의 실제 창 — 검사·조치·닫기 확인·지난 결과 열기, D-63)
+        # 처음 도입한 시험이라 실패해도 설치 파일은 올린다(결과는 실행 요약과 build-report 의 ui_test). 안정되면 필수로 바꾼다
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: cmd
+        run: |
+          .venv\Scripts\python.exe -m pip install --disable-pip-version-check -q playwright==1.49.0
+          .venv\Scripts\python.exe tools\ui_test.py build\ui_test --exe dist\PI-SCAN\PI-SCAN.exe
       - name: 성능 측정 (CSV 10만 행, 문서 300개, 메모리) — BACKLOG B-04
         # 측정이 실패해도 설치 파일은 올린다. 결과는 build-report 의 perf_windows.md
         continue-on-error: true
@@ -43,6 +51,7 @@ jobs:
         run: |
           if (Test-Path build/build_report.txt) { "## 크기`n" + (Get-Content build/build_report.txt -Raw) | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
           if (Test-Path build/perf_windows.md) { Get-Content build/perf_windows.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+          if (Test-Path build/ui_test/ui_test.md) { Get-Content build/ui_test/ui_test.md -Raw | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
       - name: 설치 파일 올리기
         uses: actions/upload-artifact@v6
         with:
@@ -62,6 +71,7 @@ jobs:
             build/build_report.txt
             build/selftest.json
             build/perf_windows.md
+            build/ui_test/
       - name: 릴리스에 설치 파일 붙이기 (릴리스를 게시했거나 release_tag 를 줬을 때)
         if: github.event_name == 'release' || inputs.release_tag != ''
         shell: pwsh

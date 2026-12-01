@@ -151,6 +151,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(len(session_store.load()["files"]), 3)
         self.assertFalse(api._save_pending)
 
+    def test_empty_cancelled_scan_keeps_previous(self):
+        api = app.Api("browser")
+        self.scan(api)
+        empty = tempfile.mkdtemp()
+        try:
+            r = api.start_scan([empty], dict(cfg.load(), workers=1))
+            self.assertTrue(r.get("ok"), r)
+            wait_done(api)
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+        self.assertEqual(len(session_store.load()["files"]), 3)     # 빈 결과로 덮어쓰지 않음
+
     def test_close_warning(self):
         api = app.Api("browser")
         self.assertEqual(api.close_warning(), "")

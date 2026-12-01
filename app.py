@@ -343,7 +343,8 @@ class Api:
 
     def _on_done(self, s):
         self._unsaved = bool(self._scanner.files)
-        self._persist(from_scan=True)
+        if self._scanner.files:       # 시작하자마자 멈춘 빈 결과로 보관해 둔 결과를 덮어쓰지 않는다
+            self._persist(from_scan=True)
         self._emit("onDone", s)
 
     def _on_error(self, e):
