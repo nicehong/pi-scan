@@ -203,7 +203,7 @@ def run(out, exe):
             # 4) 닫기 확인 (Windows 실제 창)
             if exe:
                 page.evaluate("(p) => { S.targets = []; return addTargets([p]); }", os.environ.get("SystemRoot", r"C:\Windows"))
-                page.click("#btnStart")
+                page.click("#btnRescan")   # 결과 화면에서는 [다시 검사]
                 wait_js(page, "S.scanning", 30)
                 time.sleep(1.5)
                 mains = [h for h, t in _win_windows(app.proc.pid) if "PI-Scan" in t]
@@ -223,7 +223,7 @@ def run(out, exe):
                 wait_js(page, "!S.scanning", 300)
                 # 중지한 결과로 바뀌었으므로 다시 시료를 검사해 둔다(바뀌지 않은 파일은 지난 결과 다시 쓰기)
                 page.evaluate("(p) => { S.targets = []; return addTargets([p]); }", SAMPLES)
-                page.click("#btnStart")
+                page.click("#btnRescan")   # 결과 화면에서는 [다시 검사]
                 wait_js(page, "S.summary && !S.scanning", 600)
                 mains = [h for h, t in _win_windows(app.proc.pid) if "PI-Scan" in t]
                 _post(mains[0], WM_CLOSE)
