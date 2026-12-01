@@ -803,6 +803,14 @@ class Scanner:
             return False                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
         return True
 
+    @staticmethod
+    def _compact_findings(f: dict) -> list:
+        fx = f["findings"]
+        if fx and (type(fx[0]) is not CFinding or type(fx[-1]) is not CFinding):
+            compact_file(f)
+            fx = f["findings"]
+        return fx
+
     def _refs(self, files, type_id, cats, grade, tl, order, group) -> list:
         """거르고 정렬(·묶기)한 검출 목록 — 정수 (파일 번호 << 32 | 검출 번호) 로만 (D-79).
         같은 조건으로 쪽만 넘기면 다시 계산하지 않는다(결과가 바뀌면 새로 만듦)."""
@@ -812,36 +820,61 @@ class Scanner:
         if c is not None and c[0] == key:
             return c[1]
         plain = not (type_id or cats or grade or tl or order == "risk")
-        keep, fps = [], []                                 # 오탐 처리 건은 뒤로 (순서는 그대로)
-        for f in files:
-            fx = f["findings"]
-            if fx and (type(fx[0]) is not CFinding or type(fx[-1]) is not CFinding):
-                compact_file(f)
-                fx = f["findings"]
-            base = f["index"] << 32
-            for i, x in enumerate(fx):
-                if not plain and not self._match(f, x, type_id, cats, grade, tl, order):
-                    continue
-                (fps if is_fp(x) else keep).append(base | i)
         if order == "risk":
-            fl = self.files
-
-            def rk(r):
-                x = fl[r >> 32]["findings"][r & 0xFFFFFFFF]
-                return -RISK_ORDER.get(x.risk, 0), -GRADE_ORDER[x.grade]
-            refs = sorted(keep, key=rk)                     # 안정 정렬: 같은 위험도·등급은 파일 순서
+            # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐이라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
+            buckets: dict = {}
+            kc: dict = {}                              # (위험도, 등급) → 칸 (열쇠 계산을 줄임)
+            other = type_id or cats or grade or tl
+            for f in files:
+                fx = self._compact_findings(f)
+                fi = f["index"]
+                base = fi << 32
+                for i, x in enumerate(fx):
+                    if other and not self._match(f, x, type_id, cats, grade, tl, order):
+                        continue
+                    fpv = x.fp
+                    if fpv and type(fpv) is str:       # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
+                        continue
+                    rg = (x.risk, x.grade)
+                    b = kc.get(rg)
+                    if b is None:
+                        k = (-RISK_ORDER.get(x.risk, 0), -GRADE_ORDER[x.grade])
+                        b = buckets.get(k)
+                        if b is None:
+                            b = buckets[k] = []
+                        kc[rg] = b
+                    if group:
+                        v = x.vh
+                        b.append((base | i, (fi, x.type_id, v if type(v) is bytes else gkey(x))))
+                    else:
+                        b.append(base | i)
+            refs = []
+            for k in sorted(buckets):
+                refs.extend(buckets[k])
+            if group:                                  # 오탐 처리 건은 이미 빠짐
+                seen, out = set(), []
+                for r, gk in refs:
+                    if gk not in seen:
+                        seen.add(gk)
+                        out.append(r)
+                refs = out
         else:
+            keep, fps = [], []                         # 오탐 처리 건은 뒤로 (순서는 그대로)
+            for f in files:
+                fx = self._compact_findings(f)
+                base = f["index"] << 32
+                seen = set() if group else None        # 묶음 열쇠에 파일이 들어 있어 파일마다 따로 봐도 같음
+                for i, x in enumerate(fx):
+                    if not plain and not self._match(f, x, type_id, cats, grade, tl, order):
+                        continue
+                    fp = is_fp(x)
+                    if group:
+                        gk = (x.type_id, fp, gkey(x))
+                        if gk in seen:
+                            continue
+                        seen.add(gk)
+                    (fps if fp else keep).append(base | i)
             refs = keep + fps
-        if group:
-            seen, out = set(), []
-            fl = self.files
-            for r in refs:
-                x = fl[r >> 32]["findings"][r & 0xFFFFFFFF]
-                k = (r >> 32, x.type_id, is_fp(x), gkey(x))
-                if k not in seen:
-                    seen.add(k)
-                    out.append(r)
-            refs = out
         self._refs_cache = (key, refs)
         return refs
 

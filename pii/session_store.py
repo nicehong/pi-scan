@@ -117,9 +117,16 @@ def _read(header_only: bool, compact: bool, fingerprint_: str = None):
             if header_only:
                 return data
             files = []
-            for line in fh:
-                if line.strip():
-                    files.append(unrows_file(json.loads(line), compact))
+            import gc
+            was = gc.isenabled()
+            gc.disable()               # 작은 객체를 수백만 개 만들 때 쓰레기 수집이 되풀이되어 느려짐 (D-79)
+            try:
+                for line in fh:
+                    if line.strip():
+                        files.append(unrows_file(json.loads(line), compact))
+            finally:
+                if was:
+                    gc.enable()
             if len(files) != data.get("files_total", len(files)):
                 log.warning("지난 결과 파일 수가 맞지 않음 (잘린 보관본)")
                 return None

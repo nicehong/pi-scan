@@ -160,16 +160,41 @@ def compact_file(res: dict) -> dict:
     return res
 
 
+_TABLED = (0, 1, 2, 3, 5, 7, 11, 13, 15)     # 되풀이되는 칸(항목·등급·근거·열 제목·위험도·오탐 사유)은 표 번호로
+
+
 def rows_file(f: dict) -> dict:
-    """보관용 파일 결과: 검출을 칸 이름 없는 줄로 (파일이 작아지고 읽기·쓰기가 빠름)."""
+    """보관용 파일 결과: 검출을 칸 이름 없는 줄로, 되풀이되는 칸은 파일별 표(_t)의 번호로 (파일이 작아지고 읽기가 빠름)."""
     fs = f.get("findings") or []
-    return dict(f, findings=[(x if type(x) is CFinding else CFinding(x)).to_row() for x in fs], _rows=1)
+    table, idx, rows = [], {}, []
+    for x in fs:
+        r = (x if type(x) is CFinding else CFinding(x)).to_row()
+        for c in _TABLED:
+            v = r[c]
+            if v is None:
+                continue
+            k = tuple(v) if type(v) is list else v
+            n = idx.get(k)
+            if n is None:
+                n = idx[k] = len(table)
+                table.append(v)
+            r[c] = n
+        rows.append(r)
+    return dict(f, findings=rows, _rows=2, _t=table)
 
 
 def unrows_file(f: dict, compact: bool) -> dict:
     """rows_file 의 반대. compact=False 면 사전으로."""
-    if f.pop("_rows", None):
-        fs = [CFinding.from_row(r) for r in f.get("findings") or []]
+    kind = f.pop("_rows", None)
+    if kind:
+        table = [_share(v) for v in f.pop("_t", None) or []]
+        rows = f.get("findings") or []
+        if kind == 2:
+            for r in rows:
+                for c in _TABLED:
+                    if r[c] is not None:
+                        r[c] = table[r[c]]
+        fs = [CFinding.from_row(r) for r in rows]
         f["findings"] = fs if compact else [x.to_dict() for x in fs]
     elif compact:
         compact_file(f)
