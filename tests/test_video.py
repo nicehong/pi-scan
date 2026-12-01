@@ -89,14 +89,14 @@ class ImageMeta(unittest.TestCase):
         ex = Image.Exif()
         ex[0x013B] = "김민지".encode("utf-8")                                  # UTF-8 (Latin-1 로 잘못 읽힘 → 복원)
         ex[0x9C9D] = "박서준".encode("utf-16-le") + b"\0\0"                      # Windows XPAuthor
-        ex[0x8769] = {0x9286: b"UNICODE\0" + "메모 연락처 010-1111-2222".encode("utf-16-le")}
+        ex[0x8769] = {0x9286: b"UNICODE\0" + "메모 연락처 010-5111-2222".encode("utf-16-le")}
         ex[0x8825] = {1: "S", 2: (33.0, 30.0, 0.0), 3: "W", 4: (70.0, 15.0, 0.0)}   # 남위·서경은 음수
         p = os.path.join(self.d, "a.jpg")
         Image.new("RGB", (40, 20), "white").save(p, exif=ex)
         got = dict((t, n) for n, t in image_meta_lines(Image.open(p)))
         self.assertIn("만든 사람 성명: 김민지", got)
         self.assertIn("만든 사람 성명: 박서준", got)
-        self.assertIn("설명: 메모 연락처 010-1111-2222", got)
+        self.assertIn("설명: 메모 연락처 010-5111-2222", got)
         self.assertIn("촬영 위치: (GPS 위도·경도) -33.5000, -70.2500", got)
 
     def test_png_text_and_switch(self):

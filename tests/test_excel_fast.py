@@ -69,7 +69,7 @@ class XlsxFastTest(unittest.TestCase):
         ws = wb.active
         ws.title = "자료"
         ws.append(["번호", "성명", "연락처"])
-        ws.append([1, "이서연", "010-1234-5678"])
+        ws.append([1, "이서연", "010-5234-5678"])
         ws.append([2, None, 1098765432])
         ws2 = wb.create_sheet("둘째")
         ws2["C3"] = "주민 900101-1234568"
@@ -93,7 +93,7 @@ class XlsxFastTest(unittest.TestCase):
     def test_fallback_midway_no_duplicates(self):
         """빠른 해석기가 두 번째 시트 도중 실패하면 그 시트부터 openpyxl 로 이어 읽고, 이미 낸 행은 다시 내지 않는다."""
         p = self.p("f.xlsx")
-        rows = [["번호", "연락처"]] + [[i, f"010-1000-{i:04d}"] for i in range(1, 30)]
+        rows = [["번호", "연락처"]] + [[i, f"010-5000-{i:04d}"] for i in range(1, 30)]
         excel_like.write(p, {"가": rows, "나": rows, "다": rows})
         expect = segs(excel.extract_xlsx_openpyxl(p))
         real = excel._stream_rows
@@ -131,9 +131,9 @@ class XlsxFastTest(unittest.TestCase):
 
     def test_leading_zero_restore_note(self):
         p = self.p("z.xlsx")
-        excel_like.write(p, {"자료": [["연락처"], [1012345678]]})
+        excel_like.write(p, {"자료": [["연락처"], [1052345678]]})
         s = segs(excel.extract_xlsx_fast(p))
-        self.assertIn("01012345678", s[1][1])
+        self.assertIn("01052345678", s[1][1])
         self.assertTrue(s[1][4])
 
 

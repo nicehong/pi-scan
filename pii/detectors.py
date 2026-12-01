@@ -33,6 +33,9 @@ SURNAMES = set(_load_words("surnames_ko.txt"))
 GIVEN_SYL = set(_load_words("given_syllables_ko.txt"))     # 문장 속 이름 규칙용 (D-61)
 GIVEN_EXT = GIVEN_SYL | set(_load_words("given_syllables_rare_ko.txt"))   # 맥락이 확실한 규칙용: 드문 이름 글자 포함 (D-72)
 COMMON2 = set(_load_words("common_nouns2_ko.txt"))           # 흔한 두 글자 명사 (D-61)
+LAW_WORDS = set(_load_words("common_words_law_ko.txt"))      # 법령에 흔한 두·세 글자 낱말 (D-80)
+# 흔한 낱말 뒤에 붙는 꼬리 중 이름 끝 글자로는 드문 것 (지·서·인·원·성·은·수·영·연·진·현·우·민·준·호·희·아·윤·혁·훈·주·하는 뺌)
+_LAW_TAIL = set("률율세별표법식량력층계란에를을는의도만로과와나한할된될시일금비자화적상권액기건이가")
 NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처화란")
 BANKS = [w for w in _load_words("banks_ko.txt")]
 
@@ -319,6 +322,10 @@ def check_mobile(m, ctx):
         d = "0" + (d[2:] if not d[2:].startswith("0") else d[3:])
     if len(d) not in (10, 11) or (d.startswith("010") and len(d) != 11):
         return None
+    if d.startswith("010") and d[3] in "01":
+        # 010 휴대전화는 010-ABYY-YYYY(A=2～9)에서만 부여 (전기통신번호관리세칙 제20조제4항제1호)
+        # → 010-0000-0000·010-1234-5678 같은 번호는 실제 번호가 아님 (사용자 제보 2026-12-01, D-80)
+        return None
     ev = [f"이동통신 식별번호 {d[:3]}"]
     has_sep = bool(re.search(r"[-\s.]", raw))
     if d.startswith("010") and (has_sep or intl):
@@ -495,7 +502,7 @@ _VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "
 def plain_word(v: str) -> bool:
     """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
     흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
-    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA:
+    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA or v in LAW_WORDS:
         return True
     if len(v) == 2 and v[1] in _JOSA_TAIL:        # 길+이·심+의: 한 글자 낱말에 조사가 붙은 꼴 (두 글자 이름 끝으로 드묾)
         return True
@@ -511,6 +518,8 @@ def plain_word(v: str) -> bool:
         stem = v[:-len(suf)]
         if v.endswith(suf) and len(stem) >= 2 and (stem in COMMON2 or stem in SENT_STOP or stem in NAME_STOP):
             return True
+    if len(v) == 3 and v[:2] in LAW_WORDS and v[2] in _LAW_TAIL:
+        return True                    # 가산+세·감모+율·경위+서·소재+지 (D-80: 이름 끝 글자로 흔한 지·서·인·원 등은 앞이 흔한 낱말일 때만 아래 규칙)
     if len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1 or v[2] in "은이"):
         return True                    # 목록+은·공간+이·서명+란 ('은'·'이'는 앞부분이 흔한 명사일 때만 — 하은·지은은 그대로)
     return False

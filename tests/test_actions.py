@@ -39,7 +39,7 @@ class ActionsTest(unittest.TestCase):
         return {f["name"]: f for f in self.api._scanner.files}
 
     def test_wipe_overwrites_and_deletes(self):
-        p = self._w("a.txt", "연락처 010-1234-5678\n" * 100)
+        p = self._w("a.txt", "연락처 010-5234-5678\n" * 100)
         files = self._scan()
         r = self.api.act_files([files["a.txt"]["index"]], "wipe")
         self.assertTrue(r["results"][0]["ok"])
@@ -52,7 +52,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual((h[0]["action"], h[0]["result"]), ("wipe", "완료"))
 
     def test_wipe_refuses_readonly(self):
-        p = self._w("b.txt", "연락처 010-1234-5678")
+        p = self._w("b.txt", "연락처 010-5234-5678")
         files = self._scan()
         os.chmod(p, 0o444)
         if os.access(p, os.W_OK):     # 관리자(root) 권한이면 읽기 전용이 무시되어 시험 불가
@@ -63,7 +63,7 @@ class ActionsTest(unittest.TestCase):
         self.assertTrue(os.path.exists(p))
 
     def test_recycle(self):
-        p = self._w("c.txt", "연락처 010-1234-5678")
+        p = self._w("c.txt", "연락처 010-5234-5678")
         files = self._scan()
         r = self.api.act_files([files["c.txt"]["index"]], "recycle")
         self.assertTrue(r["results"][0]["ok"])
@@ -86,7 +86,7 @@ class ActionsTest(unittest.TestCase):
         self.assertIn("DeletionDate=", info)
 
     def test_file_exception_and_undo(self):
-        self._w("d.txt", "연락처 010-1234-5678")
+        self._w("d.txt", "연락처 010-5234-5678")
         files = self._scan()
         i = files["d.txt"]["index"]
         self.api.act_files([i], "keep", "법령 근거 보관 (예시)")
@@ -99,7 +99,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.api._scanner.files[files["d.txt"]["index"]]["status"], "detected")
 
     def test_file_exception_invalid_when_content_changes(self):
-        p = self._w("e.txt", "연락처 010-1234-5678")
+        p = self._w("e.txt", "연락처 010-5234-5678")
         files = self._scan()
         self.api.act_files([files["e.txt"]["index"]], "false_positive")
         with open(p, "a", encoding="utf-8") as fh:
@@ -108,7 +108,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(files["e.txt"]["status"], "detected")      # 내용이 바뀌면 다시 검사
 
     def test_fp_location(self):
-        self._w("f.txt", "대표 연락처 010-1111-2222\n담당 010-3333-4444\n")
+        self._w("f.txt", "대표 연락처 010-5111-2222\n담당 010-3333-4444\n")
         files = self._scan()
         i = files["f.txt"]["index"]
         seq = next(n for n, x in enumerate(self.api._scanner.files[i]["findings"]) if x["location"].startswith("1번째 줄"))
@@ -121,7 +121,7 @@ class ActionsTest(unittest.TestCase):
 
     def test_fp_value_applies_everywhere_without_raw(self):
         self._w("g1.txt", "고객센터 010-9999-0000\n")
-        self._w("g2.txt", "문의 010-9999-0000, 담당 010-1212-3434\n")
+        self._w("g2.txt", "문의 010-9999-0000, 담당 010-5212-3434\n")
         files = self._scan()
         i = files["g1.txt"]["index"]
         self.api.mark_finding(i, 0, "value", "회사 공용 번호")
@@ -151,7 +151,7 @@ class ActionsTest(unittest.TestCase):
 
     def test_exports_hide_fingerprints_and_include_history(self):
         from pii.exporter import export
-        self._w("i.txt", "연락처 010-1234-5678\n")
+        self._w("i.txt", "연락처 010-5234-5678\n")
         files = self._scan()
         self.api.mark_finding(files["i.txt"]["index"], 0, "location", "시험")
         out = export(self.api._scanner, os.path.join(self.appdata, "r.xlsx"))
@@ -202,7 +202,7 @@ class SameValueTest(unittest.TestCase):
         self.assertEqual(s["distinct_values"], 2)
 
     def test_mark_same_value_in_file(self):
-        self._w("a.txt", "연락처 010-2345-6789\n메모\n연락처 010-2345-6789\n연락처 010-1111-2222\n")
+        self._w("a.txt", "연락처 010-2345-6789\n메모\n연락처 010-2345-6789\n연락처 010-5111-2222\n")
         self._w("b.txt", "연락처 010-2345-6789\n")
         files = self._scan()
         fi = files["a.txt"]["index"]
@@ -287,7 +287,7 @@ class FileTypeTest(unittest.TestCase):
         return {f["name"]: f for f in self.api._scanner.files}
 
     def test_skip_disabled_groups(self):
-        self._w("메모.txt", "연락처 010-1234-5678\n")
+        self._w("메모.txt", "연락처 010-5234-5678\n")
         for n in ("a.png", "b.jpg", "c.mp4", "d.zip"):
             with open(os.path.join(self.tmp, n), "wb") as fh:
                 fh.write(b"0" * 10)
@@ -333,7 +333,7 @@ class NetworkPathTest(unittest.TestCase):
     def test_recycle_refused_and_wipe_noted(self):
         from unittest import mock
         from pii import actions as A
-        a = self._w("공유명단.txt", "연락처 010-1234-5678\n")
+        a = self._w("공유명단.txt", "연락처 010-5234-5678\n")
         b = self._w("공유메모.txt", "연락처 010-2222-3333\n")
         files = self._scan()
         with mock.patch.object(A, "is_network_path", return_value=True):
@@ -355,7 +355,7 @@ class EncryptTest(unittest.TestCase):
 
     def test_encrypt_each_and_rescan_reason(self):
         import pyzipper
-        a = self._w("명단1.txt", "성명: 홍길동 연락처 010-1234-5678\n")
+        a = self._w("명단1.txt", "성명: 홍길동 연락처 010-5234-5678\n")
         b = self._w("명단2.txt", "연락처 010-2222-3333\n")
         files = self._scan()
         r = self.api.encrypt_files([files["명단1.txt"]["index"], files["명단2.txt"]["index"]], self.PW, False, "보관(시험)")
@@ -373,7 +373,7 @@ class EncryptTest(unittest.TestCase):
             self.assertNotIn(self.PW, fh.read())                    # 비밀번호는 기록하지 않음
 
     def test_encrypt_bundle(self):
-        self._w("x.txt", "연락처 010-1234-5678\n")
+        self._w("x.txt", "연락처 010-5234-5678\n")
         self._w("y.txt", "연락처 010-2222-3333\n")
         files = self._scan()
         r = self.api.encrypt_files([files["x.txt"]["index"], files["y.txt"]["index"]], self.PW, True)
@@ -383,7 +383,7 @@ class EncryptTest(unittest.TestCase):
     def test_progress_reports_stages(self):
         """B-02: 진행 알림이 압축 → 검증 → 원본 삭제 순으로 오고, 작업량이 끝까지 찬다."""
         from pii import actions as A
-        a = self._w("큰파일.txt", "연락처 010-1234-5678\n" * 200_000)       # 약 5MB
+        a = self._w("큰파일.txt", "연락처 010-5234-5678\n" * 200_000)       # 약 5MB
         b = self._w("빈파일.txt", "")
         seen = []
         res = A.encrypt_files([a, b], self.PW, False, progress=lambda i: seen.append(dict(i)))
@@ -400,7 +400,7 @@ class EncryptTest(unittest.TestCase):
     def test_cancel_keeps_originals(self):
         """B-02: 압축 중 취소하면 만들던 압축 파일을 지우고 원본은 그대로 둔다. 뒤 묶음도 하지 않는다."""
         from pii import actions as A
-        a = self._w("가.txt", "연락처 010-1234-5678\n" * 200_000)
+        a = self._w("가.txt", "연락처 010-5234-5678\n" * 200_000)
         b = self._w("나.txt", "연락처 010-2222-3333\n")
         flag = {"n": 0}
 
@@ -415,7 +415,7 @@ class EncryptTest(unittest.TestCase):
     def test_background_job_api(self):
         """B-02: 화면용 start_encrypt → get_encrypt_status 로 끝까지 확인."""
         import time as _t
-        self._w("명단.txt", "성명: 홍길동 연락처 010-1234-5678\n")
+        self._w("명단.txt", "성명: 홍길동 연락처 010-5234-5678\n")
         files = self._scan()
         st = self.api.start_encrypt([files["명단.txt"]["index"]], self.PW, False, "")
         self.assertTrue(st.get("started"), st)
@@ -431,7 +431,7 @@ class EncryptTest(unittest.TestCase):
 
     def test_job_guards(self):
         """암호화 진행 중에는 다른 암호화·조치·검사를 시작하지 않는다."""
-        self._w("a.txt", "연락처 010-1234-5678\n")
+        self._w("a.txt", "연락처 010-5234-5678\n")
         files = self._scan()
         self.api._enc = {"running": True}
         try:
@@ -442,7 +442,7 @@ class EncryptTest(unittest.TestCase):
             self.api._enc = None
 
     def test_password_policy(self):
-        self._w("z.txt", "연락처 010-1234-5678\n")
+        self._w("z.txt", "연락처 010-5234-5678\n")
         files = self._scan()
         for bad in ("short1!", "abcdefgh", "12345678"):
             self.assertIn("error", self.api.encrypt_files([files["z.txt"]["index"]], bad))
@@ -456,11 +456,11 @@ class SubtitleVideoTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         try:
             with open(os.path.join(d, "a.vtt"), "w", encoding="utf-8") as fh:
-                fh.write("WEBVTT\n\n01:02:03.000 --> 01:02:05.000\n<v 강사>연락처 010-1234-5678\n")
+                fh.write("WEBVTT\n\n01:02:03.000 --> 01:02:05.000\n<v 강사>연락처 010-5234-5678\n")
             with open(os.path.join(d, "b.ass"), "w", encoding="utf-8") as fh:
                 fh.write("[Events]\nDialogue: 0,0:10:01.00,0:10:04.00,Default,,0,0,0,,메일 a.b@example.com\\N안내\n")
             segs = {n: [(x.base, x.text) for x in iter_segments(os.path.join(d, n), defaults())] for n in os.listdir(d)}
-            self.assertEqual(segs["a.vtt"], [("자막 01:02:03 (4번째 줄)", "연락처 010-1234-5678")])
+            self.assertEqual(segs["a.vtt"], [("자막 01:02:03 (4번째 줄)", "연락처 010-5234-5678")])
             self.assertEqual(segs["b.ass"], [("자막 00:10:01 (2번째 줄)", "메일 a.b@example.com 안내")])
         finally:
             shutil.rmtree(d)

@@ -86,5 +86,31 @@ class PlainWordTest(unittest.TestCase):
         self.assertEqual([f.masked for f in d.scan("홍길동", near=["담당자"])], ["홍*동"])
 
 
+class UserReport20261201Test(unittest.TestCase):
+    """사용자 제보 (2026-12-01 검사 중): 범위·설명·소재지 이름 오탐, 010-0000-0000 휴대전화 오탐 (D-80)."""
+
+    def setUp(self):
+        self.d = Detector()
+
+    def types(self, t):
+        return [(f.type_id, f.masked) for f in self.d.scan(t)]
+
+    def test_words_after_colon_marker(self):
+        for t in ["※ 사이트 담당자 : 범위 · 일정 확정, IP 예외 · 계정 등 사전 조치", "담당자 : 설명", "성명 : 설명",
+                  "담당자 : 소재지 확인", "이름: 소재지", "신청인 : 소재지", "담당자: 가산세 납부"]:
+            self.assertEqual([x for x in self.types(t) if x[0] == "name"], [], t)
+
+    def test_names_after_colon_still_found(self):
+        for t, m in [("담당자 : 홍길동", "홍*동"), ("성명: 김민", "김*"), ("신청인 : 정지원", "정*원"), ("담당자 : 이서연", "이*연")]:
+            self.assertIn(("name", m), self.types(t), t)
+
+    def test_mobile_unassigned_ranges(self):
+        # 010 은 010-ABYY-YYYY (A=2～9) 에서만 부여 (전기통신번호관리세칙 제20조제4항제1호)
+        for t in ["연락처 010-0000-0000", "010-1234-5678", "휴대전화 01012345678", "+82-10-1234-5678"]:
+            self.assertEqual([x for x in self.types(t) if x[0] == "mobile"], [], t)
+        for t in ["연락처 010-2000-0000", "010-9999-1234", "+82-10-2345-6789"]:
+            self.assertEqual([x[0] for x in self.types(t)], ["mobile"], t)
+
+
 if __name__ == "__main__":
     unittest.main()

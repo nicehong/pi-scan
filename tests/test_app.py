@@ -39,7 +39,7 @@ class ApiTest(unittest.TestCase):
         d = tempfile.mkdtemp()
         p = os.path.join(d, "memo.txt")
         with open(p, "w", encoding="utf-8") as fh:
-            fh.write("성명: 김민수\n연락처 010-1234-5678\n")
+            fh.write("성명: 김민수\n연락처 010-5234-5678\n")
         self.assertIn("error", self.api.start_scan([os.path.join(d, "없음.txt")]))
         self.assertEqual(self.api.start_scan([p]), {"ok": True})
         names = []

@@ -98,7 +98,7 @@ class ZipContents(unittest.TestCase):
         with zipfile.ZipFile(inner, "w") as z2:
             z2.writestr("속/메모.txt", "비상 연락처 010-3333-4444\n")
         with zipfile.ZipFile(self.p("보관.zip"), "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("명단.csv", "성명,연락처\n홍길동,010-1234-5678\n")
+            z.writestr("명단.csv", "성명,연락처\n홍길동,010-5234-5678\n")
             z.write(os.path.join(FIX, "입사지원서_구형.doc"), "문서/지원서.doc")
             z.writestr("사진.png", b"\x89PNG" + b"0" * 20)
             z.writestr("영상.mp4", b"0" * 20)
@@ -127,13 +127,13 @@ class ZipContents(unittest.TestCase):
         import pyzipper
         with pyzipper.AESZipFile(self.p("암호.zip"), "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as z:
             z.setpassword(b"Secret#2026")
-            z.writestr("a.txt", "연락처 010-1234-5678")
+            z.writestr("a.txt", "연락처 010-5234-5678")
         r = scan_file(self.p("암호.zip"), defaults())
         self.assertEqual(r["status"], "cannot")
         self.assertIn("암호가 걸린 압축 파일", r["message"])
         with zipfile.ZipFile(self.p("폭탄.zip"), "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("큰.txt", b"0" * (60 * 1024 * 1024))                # 60MB → 수십 KB 로 압축
-            z.writestr("보통.txt", "연락처 010-1234-5678\n")
+            z.writestr("보통.txt", "연락처 010-5234-5678\n")
         r = scan_file(self.p("폭탄.zip"), defaults())
         self.assertIn("압축 폭탄", r["message"])
         self.assertEqual(r["counts"], {"mobile": 1})

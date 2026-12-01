@@ -63,7 +63,7 @@ class Pages(unittest.TestCase):
         return os.path.join(self.d, n)
 
     def test_docx_rendered_page_breaks(self):
-        body = (wp("성명: 홍길동") + wp("연락처 010-1111-2222", br=True)
+        body = (wp("성명: 홍길동") + wp("연락처 010-5111-2222", br=True)
                 + "<w:tbl><w:tr><w:tc>" + wp("성명") + "</w:tc><w:tc>" + wp("연락처") + "</w:tc></w:tr>"
                 + "<w:tr><w:tc>" + wp("김민지") + "</w:tc><w:tc>" + wp("010-3333-4444") + "</w:tc></w:tr></w:tbl>"
                 + wp(None, mid=("안내 문장입니다 ", "비상 연락처 010-5555-6666")))
@@ -76,7 +76,7 @@ class Pages(unittest.TestCase):
 
     def test_docx_without_markers_gets_estimate(self):
         """워드 쪽 표시가 없는 docx 는 글자 양으로 계산한 '약 N쪽' (D-55). 직접 넣은 쪽 나누기에서 다음 쪽."""
-        body = wp("성명: 홍길동") + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + wp("연락처 010-1111-2222")
+        body = wp("성명: 홍길동") + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + wp("연락처 010-5111-2222")
         docx(self.p("b.docx"), body)
         L = locs(scan_file(self.p("b.docx"), defaults()))
         self.assertIn(("name", "약 1쪽, 1번째 문단"), L)
@@ -87,7 +87,7 @@ class Pages(unittest.TestCase):
         table = ('<hp:tbl><hp:tr><hp:tc><hp:subList>'
                  + hp("성명: 김민지", flags=(first,)) + '</hp:subList></hp:tc></hp:tr></hp:tbl>')   # 표 안 줄은 세지 않음
         s0 = (hp("성명: 홍길동", flags=(first,))
-              + hp("연락처 010-1111-2222", flags=(first,))
+              + hp("연락처 010-5111-2222", flags=(first,))
               + hp("", inner=table)
               + hp("안내 문장 비상 연락처 010-5555-6666", flags=(393216, first), textpos=(0, 6)))
         s1 = hp("이메일 kim.minji@example.com", flags=(first,))            # 다음 구역 → 다음 쪽
@@ -101,7 +101,7 @@ class Pages(unittest.TestCase):
 
     def test_hwpx_without_lineseg_gets_estimate(self):
         with zipfile.ZipFile(self.p("d.hwpx"), "w") as z:
-            z.writestr("Contents/section0.xml", '<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:t>연락처 010-1111-2222</hp:t></hp:run></hp:p></hs:sec>')
+            z.writestr("Contents/section0.xml", '<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:t>연락처 010-5111-2222</hp:t></hp:run></hp:p></hs:sec>')
         L = locs(scan_file(self.p("d.hwpx"), defaults()))
         self.assertEqual(L, [("mobile", "약 1쪽, 1번째 문단")])
 
@@ -113,14 +113,14 @@ class Pages(unittest.TestCase):
             return struct.pack("<9I", textpos, 0, 0, 0, 0, 0, 0, 0, flags)
         u = lambda t: t.encode("utf-16-le")                    # noqa: E731
         sec = (rec(66) + rec(67, u("성명: 홍길동"), 1) + rec(69, line(0, 1), 1)
-               + rec(66) + rec(67, u("연락처 010-1111-2222"), 1) + rec(69, line(0, 1), 1)
+               + rec(66) + rec(67, u("연락처 010-5111-2222"), 1) + rec(69, line(0, 1), 1)
                + rec(66, level=2) + rec(67, u("표 안 이메일 a.b@example.com"), 3) + rec(69, line(0, 1), 3)   # 표 안 줄은 세지 않음
                + rec(66) + rec(67, u("안내 문장 비상 010-5555-6666"), 1) + rec(69, line(0, 0) + line(6, 1), 1))
         comp = zlib.compressobj(9, zlib.DEFLATED, -15)
         segs = list(hwp_segments_from_sections([comp.compress(sec) + comp.flush()], True))
         got = [(s.base, s.page_at(0), s.page_at(len(s.text) - 1)) for s in segs]
         self.assertEqual(got, [("1번째 문단", 1, 1), ("2번째 문단", 2, 2), ("3번째 문단", 2, 2), ("4번째 문단", 2, 3)])
-        sec2 = rec(66) + rec(67, u("연락처 010-1111-2222"), 1)                      # 줄 배치 정보 없음
+        sec2 = rec(66) + rec(67, u("연락처 010-5111-2222"), 1)                      # 줄 배치 정보 없음
         comp = zlib.compressobj(9, zlib.DEFLATED, -15)
         segs = list(hwp_segments_from_sections([comp.compress(sec2) + comp.flush()], True))
         self.assertTrue(segs[0].pages_approx)                                    # 줄 배치 정보 없음 → '약 N쪽'

@@ -51,8 +51,8 @@ class DetectorRules(unittest.TestCase):
     def test_rrn_grades(self):
         self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
         self.assertEqual(kinds("900101-1234567"), [("rrn", "likely")])        # 하이픈 + 검증번호 불일치
-        self.assertEqual(kinds("9001011234567"), [("rrn", "suspect")])        # 문맥·하이픈 없음
-        self.assertEqual(kinds("주민 9001011234567"), [("rrn", "likely")])
+        self.assertEqual(kinds("9001051234567"), [("rrn", "suspect")])        # 문맥·하이픈 없음
+        self.assertEqual(kinds("주민 9001051234567"), [("rrn", "likely")])
         self.assertEqual(kinds("901301-1234568"), [])                         # 날짜 무효
         self.assertEqual(kinds("990101-3234568"), [])                         # 2099년 → 미래
         self.assertEqual(kinds("99900101-12345680"), [])                      # 긴 숫자열 일부
@@ -65,7 +65,7 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("900101-5234560"), [("frn", "likely")])
 
     def test_fullwidth_digits_keep_offsets(self):
-        t = "연락처 ０１０－１２３４－５６７８ 끝"
+        t = "연락처 ０１０－５２３４－５６７８ 끝"
         self.assertEqual(len(normalize(t)), len(t))
         f = ALL.scan(t)[0]
         self.assertEqual((f.type_id, f.grade, f.start, f.end), ("mobile", "sure", 4, 17))
@@ -89,10 +89,10 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("M123A4567"), [("passport", "suspect")])
 
     def test_mobile_tel(self):
-        self.assertEqual(kinds("010-1234-5678"), [("mobile", "sure")])
-        self.assertEqual(kinds("01012345678"), [("mobile", "likely")])
+        self.assertEqual(kinds("010-5234-5678"), [("mobile", "sure")])
+        self.assertEqual(kinds("01052345678"), [("mobile", "likely")])
         self.assertEqual(kinds("016-234-5678"), [("mobile", "likely")])
-        self.assertEqual(kinds("+82 10-1234-5678"), [("mobile", "sure")])
+        self.assertEqual(kinds("+82 10-5234-5678"), [("mobile", "sure")])
         self.assertEqual(kinds("자택 031-123-4567"), [("tel", "likely")])
         self.assertEqual(kinds("02-1234-5678"), [("tel", "suspect")])
         self.assertEqual(kinds("021234 5678"), [])
@@ -146,7 +146,7 @@ class DetectorRules(unittest.TestCase):
     def test_false_positive_list(self):
         for t in ["2026-11-30", "2026.11.30", "1,234,567원", "버전 1.2.3.4", "우편번호 06236", "1588-0000",
                   "제2026-123호", "주문번호 20261130123456", "송장번호 6012-3456-7890", "엑셀 일련번호 45291",
-                  "3.14159 2.71828", "바코드 8801234567893", "주문번호 4556737586899855", "주문번호 9001011234568", "10:30:00"]:
+                  "3.14159 2.71828", "바코드 8801234567893", "주문번호 4556737586899855", "주문번호 9001051234568", "10:30:00"]:
             got = [k for k in kinds(t) if k[1] in ("sure", "likely")]
             self.assertEqual(got, [], t)
 
@@ -156,7 +156,7 @@ class DetectorRules(unittest.TestCase):
         self.assertTrue(all(f.grade is None for f in fs))
 
     def test_overlap_keeps_one(self):
-        fs = ALL.scan("계좌 010-1234-5678")
+        fs = ALL.scan("계좌 010-5234-5678")
         self.assertEqual([(f.type_id, f.grade) for f in fs], [("mobile", "sure")])
 
     def test_custom_keywords(self):
@@ -180,29 +180,29 @@ class ContextRules(unittest.TestCase):
         self.assertIn("같은 행에 성명 함께 있음", ip.evidence)
 
     def test_geo_with_identifier(self):
-        fs, _ = record("010-1234-5678 37.5665, 126.9780")
+        fs, _ = record("010-5234-5678 37.5665, 126.9780")
         g = next(f for f in fs if f.type_id == "geo")
         self.assertEqual((g.grade, g.risk), ("likely", "보통"))
 
     def test_sensitive_only_with_identifier(self):
-        fs, info = record("진단명: 우울증, 연락처 010-1234-5678")
+        fs, info = record("진단명: 우울증, 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], ["건강"])
         self.assertEqual(fs[0].risk, "매우 높음")
         fs, info = record("진단명: 우울증 환자 수 120명")
         self.assertEqual((fs, info["sensitive"]), ([], []))
 
     def test_sensitive_keyword_inside_name_ignored(self):
-        _, info = record("성명: 홍채원, 연락처 010-1234-5678")
+        _, info = record("성명: 홍채원, 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], [])
-        _, info = record("홍채원 연락처 010-1234-5678")
+        _, info = record("홍채원 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], [])
-        _, info = record("홍채 인식 등록, 연락처 010-1234-5678")
+        _, info = record("홍채 인식 등록, 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], ["생체특징"])
 
     def test_kcd_needs_diagnosis_keyword(self):
-        _, info = record("상병 J18.9 연락처 010-1234-5678")
+        _, info = record("상병 J18.9 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], ["건강"])
-        _, info = record("코드 J18.9 연락처 010-1234-5678")
+        _, info = record("코드 J18.9 연락처 010-5234-5678")
         self.assertEqual(info["sensitive"], [])
 
     def test_bizno_with_name(self):
@@ -233,7 +233,7 @@ class Extractors(unittest.TestCase):
         self.assertEqual(detect_encoding("연락처 abc".encode("utf-16-le")), "utf-16-le")
 
     def test_csv_options(self):
-        p = self.w("a.csv", "이름;연락처\n홍길동;010-1111-2222\n".encode("cp949"))
+        p = self.w("a.csv", "이름;연락처\n홍길동;010-5111-2222\n".encode("cp949"))
         segs = list(iter_segments(p, defaults()))
         loc = segs[1].locate(4, 17)
         self.assertEqual(loc, ("2행, 열 '연락처'", "연락처"))
@@ -251,9 +251,9 @@ class Extractors(unittest.TestCase):
         def rec(tag, body=b"", level=0):
             return struct.pack("<I", tag | (level << 10) | (len(body) << 20)) + body
         text = "성명: 홍길동".encode("utf-16-le") + struct.pack("<H", 9) + bytes(14) + \
-            struct.pack("<H", 11) + bytes(14) + " 010-1234-5678".encode("utf-16-le") + struct.pack("<H", 13)
+            struct.pack("<H", 11) + bytes(14) + " 010-5234-5678".encode("utf-16-le") + struct.pack("<H", 13)
         sec = rec(66) + rec(67, text) + rec(66) + rec(66) + rec(67, "주민 900101-1234568".encode("utf-16-le"))
-        self.assertEqual(hwp_para_text(text), "성명: 홍길동  010-1234-5678 ")
+        self.assertEqual(hwp_para_text(text), "성명: 홍길동  010-5234-5678 ")
         comp = zlib.compressobj(9, zlib.DEFLATED, -15)
         raw = comp.compress(sec) + comp.flush()
         segs = list(hwp_segments_from_sections([raw], True))
@@ -288,7 +288,7 @@ class Extractors(unittest.TestCase):
         p = os.path.join(self.tmp, "a.xlsx")
         wb = openpyxl.Workbook()
         wb.active.append(["연락처"])
-        wb.active.append([1012345678])
+        wb.active.append([1052345678])
         wb.save(p)
         from pii.scanner import scan_file
         r = scan_file(p, defaults())
@@ -325,7 +325,7 @@ class DrmPauseDirs(unittest.TestCase):
 
     def test_normal_text_not_flagged(self):
         from pii.scanner import scan_file
-        txt = ("개인정보 보호 업무 안내 연락처 010-1234-5678 " * 500).encode("cp949")
+        txt = ("개인정보 보호 업무 안내 연락처 010-5234-5678 " * 500).encode("cp949")
         r = scan_file(self._w("n.txt", txt), defaults())
         self.assertEqual(r["status"], "detected")
         self.assertFalse(r["protected"])
@@ -334,7 +334,7 @@ class DrmPauseDirs(unittest.TestCase):
         import time as _t
         from pii.scanner import Scanner
         for i in range(nfiles):
-            self._w(f"f{i:03d}.txt", ("연락처 010-1234-5678\n" * 3000).encode("utf-8"))
+            self._w(f"f{i:03d}.txt", ("연락처 010-5234-5678\n" * 3000).encode("utf-8"))
         s = defaults()
         s["workers"] = workers
         sc = Scanner()
@@ -365,7 +365,7 @@ class DrmPauseDirs(unittest.TestCase):
     def test_unreadable_dirs_recorded_and_exported(self):
         from pii.exporter import export
         from pii.scanner import Scanner
-        self._w("a.txt", "연락처 010-1234-5678".encode())
+        self._w("a.txt", "연락처 010-5234-5678".encode())
         sc = Scanner()
         sc.start([self.tmp], defaults())
         sc.wait()
@@ -412,14 +412,14 @@ class HtmlAndNearContext(unittest.TestCase):
         self.assertEqual(r["total"], 0)
 
     def test_tags_inside_numbers_joined(self):
-        r = self._html('<div>연락처 010-1234-<span class="_ _1"></span>5678</div>')
+        r = self._html('<div>연락처 010-5234-<span class="_ _1"></span>5678</div>')
         self.assertEqual([(x["type_id"], x["masked"]) for x in r["findings"]], [("mobile", "010-****-5678")])
 
     def test_base64_not_sensitive(self):
-        r = self._html('<img src="data:image/png;base64,AbdNaXyz"><div>연락처 010-1234-5678</div>')
+        r = self._html('<img src="data:image/png;base64,AbdNaXyz"><div>연락처 010-5234-5678</div>')
         self.assertEqual(r["sensitive"], [])
-        self.assertEqual(sensitive_check("xDNAy 010-1234-5678"), [])
-        self.assertEqual(sensitive_check("DNA 검사, 연락처 010-1234-5678"), ["유전정보"])
+        self.assertEqual(sensitive_check("xDNAy 010-5234-5678"), [])
+        self.assertEqual(sensitive_check("DNA 검사, 연락처 010-5234-5678"), ["유전정보"])
 
     def test_page_location_and_near_name(self):
         r = self._html('<div class="pf w0">' + "".join(f"<div>{t}</div>" for t in
@@ -452,7 +452,7 @@ class BundledOcr(unittest.TestCase):
             seen["config"] = config
             seen["split_win"] = shlex.split(config, posix=False)
             seen["prefix"] = os.environ.get("TESSDATA_PREFIX")
-            return "연락처 010-1234-5678"
+            return "연락처 010-5234-5678"
         tmp = tempfile.mkdtemp(prefix="pi scan 공백 ")
         try:
             os.makedirs(os.path.join(tmp, "tessdata"))
@@ -460,7 +460,7 @@ class BundledOcr(unittest.TestCase):
             open(exe, "w").close()
             with mock.patch.object(pytesseract, "image_to_string", fake):
                 lines = binary.ocr_lines(Image.new("L", (50, 20), 255), {"tesseract_path": exe})
-            self.assertEqual(lines, ["연락처 010-1234-5678"])
+            self.assertEqual(lines, ["연락처 010-5234-5678"])
             self.assertNotIn('"', seen["config"])
             self.assertTrue(all('"' not in a for a in seen["split_win"]))
             self.assertEqual(seen["prefix"], os.path.join(tmp, "tessdata"))
@@ -547,7 +547,7 @@ class Integration(unittest.TestCase):
             for d in ("AppData", "업무"):
                 os.makedirs(os.path.join(tmp, d))
                 with open(os.path.join(tmp, d, "a.txt"), "w", encoding="utf-8") as fh:
-                    fh.write("연락처 010-1234-5678")
+                    fh.write("연락처 010-5234-5678")
             sc = Scanner()
             sc.start([tmp], defaults())
             sc.wait()

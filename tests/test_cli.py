@@ -36,7 +36,7 @@ class CliExitCodes(unittest.TestCase):
         clean = self.w("메모.txt", "회의는 내일 오후에 합니다\n")
         r = run(clean, "--workers", "1", appdata=self.app)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        found = self.w("명단.txt", "연락처 010-1234-5678\n")
+        found = self.w("명단.txt", "연락처 010-5234-5678\n")
         r = run(self.d, "--workers", "1", "-o", os.path.join(self.app, "r.xlsx"), appdata=self.app)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.app, "r.xlsx")))
