@@ -18,7 +18,7 @@ from .text import extract_csv, extract_text
 
 TEXT_EXT = {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml"}
 HTML_EXT = {".html", ".htm", ".xhtml", ".mht"}
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".gif"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".gif", ".heic", ".heif"}
 MAIL_EXT = {".eml", ".msg"}           # 전자우편 저장 파일 — 첨부까지 (D-65)
 EXTRACTORS = {
     **{e: extract_text for e in TEXT_EXT},
@@ -33,7 +33,7 @@ EXTRACTORS = {
     ".eml": extract_eml, ".msg": extract_msg,
     ".odt": extract_odt, ".ods": extract_ods, ".odp": extract_odp, ".rtf": extract_rtf,
 }
-ARCHIVE_EXT = {".zip"}
+ARCHIVE_EXT = {".zip", ".7z", ".rar"}       # 7z·rar 는 함께 넣은 7-Zip 으로 (D-68)
 # 동영상: 내용은 검사하지 않지만 점검 공백이 보이도록 결과에 '검사하지 않음'으로 남긴다 (PLAN 2-A)
 VIDEO_EXT = {".mp4", ".avi", ".mov", ".wmv", ".mkv", ".m4v", ".mpg", ".mpeg", ".webm", ".flv", ".3gp", ".mts", ".m2ts"}
 EXTRACTORS.update({e: extract_video for e in VIDEO_EXT})      # 동영상: 부가 정보·내장 자막·화면 속 글자 (D-51)
@@ -54,7 +54,7 @@ FILE_GROUPS = [
     ("subtitle", "자막", sorted(SUB_EXT), ""),
     ("video", "동영상", sorted(VIDEO_EXT), "부가 정보·내장 자막·화면 속 글자를 검사합니다(아래 세부 설정). 화면 속 글자 인식은 느립니다"),
     ("mail", "전자우편", sorted(MAIL_EXT), "eml·msg(Outlook) 의 제목·주소·본문과 첨부 파일(첨부 형식은 이 설정을 따름)을 검사합니다"),
-    ("zip", "압축", sorted(ARCHIVE_EXT), "안의 파일을 꺼내 검사합니다(안의 파일 형식은 이 설정을 따름, 압축 안의 압축은 2단계까지)"),
+    ("zip", "압축", sorted(ARCHIVE_EXT), "zip·7z·rar 안의 파일을 꺼내 검사합니다(안의 파일 형식은 이 설정을 따름, 압축 안의 압축은 2단계까지)"),
 ]
 GROUP_OF_EXT = {e: g for g, _, exts, _ in FILE_GROUPS for e in exts}
 GROUP_NAME = {g: n for g, n, _, _ in FILE_GROUPS}
@@ -72,15 +72,15 @@ FORMAT_NAME = {
     ".eml": "전자우편", ".msg": "전자우편(Outlook)", ".odt": "ODT 문서", ".ods": "ODS 스프레드시트", ".odp": "ODP 발표",
     ".rtf": "RTF 문서",
     ".docx": "워드", ".pptx": "파워포인트", ".doc": "워드(구형)", ".ppt": "파워포인트(구형)", ".pdf": "PDF", ".hwpx": "한글", ".hwp": "한글(구형)",
-    **{e: "이미지" for e in IMAGE_EXT}, ".zip": "압축", **{e: "자막" for e in SUB_EXT}, **{e: "동영상" for e in VIDEO_EXT},
+    **{e: "이미지" for e in IMAGE_EXT}, ".zip": "압축", ".7z": "압축(7z)", ".rar": "압축(rar)", **{e: "자막" for e in SUB_EXT}, **{e: "동영상" for e in VIDEO_EXT},
 }
 
 
 def iter_segments(path: str, settings: dict):
     ext = os.path.splitext(path)[1].lower()
     if ext in ARCHIVE_EXT:
-        from .archive import extract_zip
-        return extract_zip(path, settings)          # 압축 안의 파일을 꺼내 검사 (D-50)
+        from .archive import extract_archive
+        return extract_archive(path, settings)      # 압축 안의 파일을 꺼내 검사 (D-50, D-68)
     fn = EXTRACTORS.get(ext)
     if fn is None:
         raise CannotScan("지원하지 않는 파일 형식")

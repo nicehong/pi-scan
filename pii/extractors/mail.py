@@ -53,7 +53,7 @@ def _body_segments(text: str, html: str, rid_start: int):
 def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
-    from .archive import _shred, extract_zip
+    from .archive import _shred, extract_archive
     from .protect import check_protected
     report = settings.get("_zip_report")
     allow = allowed_ext(settings.get("file_groups"))
@@ -96,7 +96,7 @@ def _attachments(items, settings: dict, rid_start: int):
                     note(name, why)
                     continue
                 pref = f"첨부 '{name}'{SEP}"
-                inner = extract_zip(tmp, settings, prefix=pref) if ext in ARCHIVE_EXT else EXTRACTORS[ext](tmp, settings)
+                inner = extract_archive(tmp, settings, prefix=pref) if ext in ARCHIVE_EXT else EXTRACTORS[ext](tmp, settings)
                 for seg in inner:
                     rid += 1
                     if ext not in ARCHIVE_EXT:

@@ -10,6 +10,7 @@ cd /d "%~dp0"
 set VERSION=0.5.10
 set DIST=dist\PI-SCAN
 set TESS=third_party\tesseract
+set SEVENZ=third_party\7zip
 rem 한글 출력 오류 방지: Python 입출력을 UTF-8 로 고정
 set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
@@ -52,19 +53,25 @@ for %%F in ("%TESS%\tessdata\*.traineddata") do (
   if /I not "!N!"=="kor" if /I not "!N!"=="eng" if /I not "!N!"=="osd" del /Q "%%F"
 )
 
+if not exist "%SEVENZ%\7z.exe" (
+  echo   ! third_party\7zip\7z.exe 가 없습니다. 먼저 tools\setup_build_env.bat 을 실행하세요 ^(7z·rar 검사용, D-68^).
+  goto :err
+)
+
 echo [5/7] PyInstaller 빌드 (--onedir --windowed)
 pyinstaller --noconfirm --clean --onedir --windowed --name PI-SCAN --icon installer\pi-scan.ico ^
   --add-data "ui;ui" --add-data "pii\dictionaries;pii\dictionaries" --add-data "licenses;licenses" ^
-  --collect-submodules webview --hidden-import pypdfium2 --collect-all av app.py || goto :err
+  --collect-submodules webview --hidden-import pypdfium2 --collect-all av --collect-all pi_heif app.py || goto :err
 xcopy /E /I /Y /Q "%TESS%" "%DIST%\third_party\tesseract" >nul || goto :err
+xcopy /E /I /Y /Q "%SEVENZ%" "%DIST%\third_party\7zip" >nul || goto :err
 xcopy /E /I /Y /Q licenses "%DIST%\licenses" >nul || goto :err
 copy /Y README.md "%DIST%\README.md" >nul
 python tools\collect_licenses.py "%DIST%" || goto :err
 
 echo [6/7] 묶음 OCR·동영상 자동 점검 (빌드된 exe 로 샘플 이미지·영상 검사)
 if exist build\selftest.json del build\selftest.json
-start /wait "" "%DIST%\PI-SCAN.exe" --selftest "%CD%\build\selftest.json" "%CD%\tests\samples\08_신청서_스캔.png" "%CD%\tests\fixtures\video\교육영상.mp4"
-python -c "import json,sys;d=json.load(open(r'build\selftest.json',encoding='utf-8'));f={x['name']:x for x in d['files']};o=f['08_신청서_스캔.png'];v=f['교육영상.mp4'];print('  OCR 점검:',o['status'],o['counts'],o['message']);print('  동영상 점검:',v['status'],v['counts'],v['message']);sys.exit(0 if o['counts'].get('mobile') and v['counts'].get('mobile',0)>=3 and v['counts'].get('email') else 1)" || goto :err
+start /wait "" "%DIST%\PI-SCAN.exe" --selftest "%CD%\build\selftest.json" "%CD%\tests\samples\08_신청서_스캔.png" "%CD%\tests\fixtures\video\교육영상.mp4" "%CD%\tests\fixtures\heic\현장사진.heic" "%CD%\tests\fixtures\archive\보관자료.7z"
+python -c "import json,sys;d=json.load(open(r'build\selftest.json',encoding='utf-8'));f={x['name']:x for x in d['files']};o=f['08_신청서_스캔.png'];v=f['교육영상.mp4'];print('  OCR 점검:',o['status'],o['counts'],o['message']);print('  동영상 점검:',v['status'],v['counts'],v['message']);h=f['현장사진.heic'];z=f['보관자료.7z'];print('  HEIC 점검:',h['status'],h['counts'],h['message']);print('  7z 점검:',z['status'],z['counts'],z['message']);sys.exit(0 if o['counts'].get('mobile') and v['counts'].get('mobile',0)>=3 and v['counts'].get('email') and h['counts'].get('mobile') and z['counts'].get('mobile') else 1)" || goto :err
 
 echo [7/7] 설치 파일 (Inno Setup)
 set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"

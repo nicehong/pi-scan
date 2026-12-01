@@ -30,7 +30,7 @@ jobs:
       - name: 시스템 패키지 (Tesseract 한국어·영어, 한글 글꼴)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng fonts-nanum p7zip-full
       - name: 파이썬 패키지 (검사 엔진 + 시험용)
         run: |
           python -m pip install --upgrade pip

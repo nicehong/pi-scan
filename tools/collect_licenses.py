@@ -9,7 +9,8 @@ for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 �
         _s.reconfigure(encoding="utf-8", errors="replace")
 
 PKGS = ["pywebview", "openpyxl", "xlrd", "pypdfium2", "olefile", "pytesseract", "Pillow", "charset-normalizer",
-        "pythonnet", "bottle", "proxy_tools", "et_xmlfile", "clr_loader", "cffi", "pycparser", "typing_extensions", "pyzipper", "pycryptodomex"]
+        "pythonnet", "bottle", "proxy_tools", "et_xmlfile", "clr_loader", "cffi", "pycparser", "typing_extensions", "pyzipper", "pycryptodomex",
+        "av", "pi-heif"]
 out = os.path.join(sys.argv[1] if len(sys.argv) > 1 else "dist/PI-SCAN", "licenses", "packages")
 os.makedirs(out, exist_ok=True)
 for name in PKGS:

@@ -51,6 +51,14 @@ def _shred(path: str):
             pass
 
 
+def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
+    """압축 형식에 맞는 꺼내기: zip 은 Python, 7z·rar 는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
+    if os.path.splitext(path)[1].lower() == ".zip":
+        return extract_zip(path, settings, prefix, depth, state)
+    from .sevenzip import extract_7z
+    return extract_7z(path, settings, prefix, depth, state)
+
+
 def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
     from .protect import check_protected
@@ -111,7 +119,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 with zf.open(info) as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
                 if nested:
-                    yield from extract_zip(tmp, settings, prefix + inner + SEP, depth + 1, state)
+                    yield from extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state)
                     continue
                 if info.file_size == 0:
                     continue

@@ -14,6 +14,7 @@ $ProgressPreference = 'SilentlyContinue'
 $Root = Split-Path -Parent $PSScriptRoot
 $Dl   = Join-Path $Root 'build\downloads'
 $Tess = Join-Path $Root 'third_party\tesseract'
+$SevenZ = Join-Path $Root 'third_party\7zip'
 New-Item -ItemType Directory -Force $Dl | Out-Null
 
 # ---- 공식 배포 주소 (버전 고정) -------------------------------------------
@@ -23,6 +24,9 @@ $TESS_URL = 'https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.2
 $TD_BEST  = 'https://github.com/tesseract-ocr/tessdata_best/raw/main'
 $TD_STD   = 'https://github.com/tesseract-ocr/tessdata/raw/main'
 $WV2_URL  = 'https://go.microsoft.com/fwlink/?linkid=2124701'   # WebView2 런타임 오프라인 설치본(x64)
+# 7-Zip 25.01 x64 MSI (7z·rar 압축 검사, D-68). 7-zip.org 와 GitHub 공식 릴리스(ip7z/7zip)에서 받은 파일의 SHA256 이 같음을 확인해 고정
+$SZ_URL   = 'https://www.7-zip.org/a/7z2501-x64.msi'
+$SZ_SHA   = 'E7EB0B7ED5EFA4E087B7B17F191797F7AF5B7F442D1290C66F3A21777005EF57'
 
 function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "  [완료] $m" -ForegroundColor Green }
@@ -54,7 +58,7 @@ function Winget-Install($id, [string[]]$extra = @()) {
 }
 
 # ---- 1. Python 3.12 ----------------------------------------------------------
-Step '1/5 Python 3.12'
+Step '1/6 Python 3.12'
 function Test-Py312 {
   try { & py -3.12 -c "import sys" 2>$null; return ($LASTEXITCODE -eq 0) } catch { return $false }
 }
@@ -71,7 +75,7 @@ else {
 }
 
 # ---- 2. Inno Setup 6 ---------------------------------------------------------
-Step '2/5 Inno Setup 6'
+Step '2/6 Inno Setup 6'
 $isccPaths = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
 function Find-Iscc { $isccPaths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
 if (Find-Iscc) { Ok "이미 설치되어 있습니다 ($(Find-Iscc))" }
@@ -86,7 +90,7 @@ else {
 }
 
 # ---- 3. Tesseract OCR → third_party\tesseract --------------------------------
-Step '3/5 Tesseract OCR (묶음용 복사)'
+Step '3/6 Tesseract OCR (묶음용 복사)'
 $tessSrc = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR") | Where-Object { Test-Path "$_\tesseract.exe" } | Select-Object -First 1
 if (Test-Path "$Tess\tesseract.exe") { Ok '이미 third_party\tesseract 에 있습니다' }
 else {
@@ -120,7 +124,7 @@ else {
 }
 
 # ---- 4. 학습 데이터 kor·eng·osd ----------------------------------------------
-Step '4/5 한국어·영어 학습 데이터 (tessdata_best, DECISIONS D-14)'
+Step '4/6 한국어·영어 학습 데이터 (tessdata_best, DECISIONS D-14)'
 $td = Join-Path $Tess 'tessdata'
 New-Item -ItemType Directory -Force $td | Out-Null
 foreach ($item in @(@('kor', $TD_BEST), @('eng', $TD_BEST), @('osd', $TD_STD))) {
@@ -136,8 +140,30 @@ foreach ($item in @(@('kor', $TD_BEST), @('eng', $TD_BEST), @('osd', $TD_STD))) 
 & "$Tess\tesseract.exe" --version 2>&1 | Select-Object -First 1 | Out-Host
 & "$Tess\tesseract.exe" --list-langs --tessdata-dir $td 2>&1 | Out-Host
 
-# ---- 5. WebView2 오프라인 설치본 (설치 파일에 함께 넣음, 선택) --------------
-Step '5/5 WebView2 런타임 오프라인 설치본'
+# ---- 5. 7-Zip → third_party\7zip (7z.exe·7z.dll·License.txt 만) -------------
+Step '5/6 7-Zip (7z·rar 압축 안 파일 검사용, D-68)'
+if ((Test-Path "$SevenZ\7z.exe") -and (Test-Path "$SevenZ\7z.dll")) { Ok '이미 third_party\7zip 에 있습니다' }
+else {
+  $msi = Download $SZ_URL '7z2501-x64.msi'
+  $h = (Get-FileHash $msi -Algorithm SHA256).Hash
+  if ($h -ne $SZ_SHA) { Remove-Item $msi -Force; throw "7-Zip 설치본 SHA256 이 다릅니다: $h (기대 $SZ_SHA)" }
+  $ex = Join-Path $Dl '7zip_msi'
+  if (Test-Path $ex) { Remove-Item $ex -Recurse -Force }
+  # 설치하지 않고 관리용 풀기(msiexec /a)로 파일만 꺼냄
+  $p = Start-Process msiexec.exe -ArgumentList @('/a', "`"$msi`"", '/qn', "TARGETDIR=`"$ex`"") -Wait -PassThru
+  if ($p.ExitCode -ne 0) { throw "7-Zip 설치본을 풀지 못했습니다 (msiexec $($p.ExitCode))" }
+  New-Item -ItemType Directory -Force $SevenZ | Out-Null
+  foreach ($n in @('7z.exe', '7z.dll', 'License.txt')) {
+    $f = Get-ChildItem -Path $ex -Recurse -Filter $n | Select-Object -First 1
+    if (-not $f) { throw "7-Zip 설치본에 $n 이 없습니다" }
+    Copy-Item $f.FullName (Join-Path $SevenZ $n) -Force
+  }
+  Ok "7-Zip 25.01 → third_party\7zip (SHA256 확인)"
+}
+& "$SevenZ\7z.exe" i 2>&1 | Select-Object -First 3 | Out-Host
+
+# ---- 6. WebView2 오프라인 설치본 (설치 파일에 함께 넣음, 선택) --------------
+Step '6/6 WebView2 런타임 오프라인 설치본'
 $wv = Join-Path $Root 'installer\redist\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
 if (Test-Path $wv) { Ok '이미 있습니다' }
 else {

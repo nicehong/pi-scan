@@ -1,0 +1,172 @@
+"""7z·rar 압축 안의 파일 검사 (D-68) — 함께 넣은 7-Zip(7z.exe·7z.dll, LGPL + RAR 해제 코드의 unRAR 제한)을 부른다.
+
+zip(D-50)과 같은 규칙: 안의 파일 형식은 설정 › 파일 형식을 따르고, 크기 상한·압축 폭탄·파일 수·풀린 크기 합계를
+목록에서 먼저 검사한 뒤 고른 파일만 임시 폴더(권한 700)에 한 번에 풀고, 하나씩 읽은 직후 덮어써 지운다.
+암호가 걸린 압축은 암호를 묻지 않고(-p-) '암호가 걸린 압축 파일'로 남긴다. 위치는 '안의 경로 › 위치'.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+
+from .base import CannotScan
+
+TIMEOUT_LIST, TIMEOUT_EXTRACT = 300, 3600
+
+
+def find_7z() -> str:
+    """함께 넣은 7-Zip → 시스템의 7z(리눅스 7zip·p7zip). 7za 는 rar 를 못 열어 쓰지 않는다."""
+    from ..settings import app_dir
+    exe = "7z.exe" if os.name == "nt" else "7z"
+    p = os.path.join(app_dir(), "third_party", "7zip", exe)
+    if os.path.isfile(p):
+        return p
+    found = shutil.which("7z") or shutil.which("7zz")
+    if found:
+        return found
+    raise CannotScan("7-Zip 구성요소가 없어 7z·rar 압축을 열 수 없음")
+
+
+def _run(args, timeout):
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000          # CREATE_NO_WINDOW: 검은 창이 뜨지 않게
+    try:
+        return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        raise CannotScan("압축을 여는 데 너무 오래 걸려 중단함")
+    except OSError as e:
+        raise CannotScan(f"7-Zip 을 실행하지 못함 ({type(e).__name__})")
+
+
+def list_members(path: str) -> list:
+    """[{path, size, packed, dir, encrypted}]"""
+    r = _run([find_7z(), "l", "-slt", "-ba", "-sccUTF-8", "-p-", "--", path], TIMEOUT_LIST)
+    out = r.stdout.decode("utf-8", errors="replace")
+    err = (r.stderr.decode("utf-8", errors="replace") + out).lower()
+    if "encrypted" in err and ("wrong password" in err or "cannot open encrypted" in err):
+        raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+    if r.returncode >= 2 or "can not open the file as archive" in err or "cannot open the file as archive" in err:
+        raise CannotScan("압축 파일이 손상되었거나 열 수 없음")
+    items, cur = [], {}
+    for line in out.splitlines() + [""]:
+        if not line.strip():
+            if "Path" in cur:
+                items.append({"path": cur["Path"], "size": int(cur.get("Size") or 0),
+                              "packed": int(cur["Packed Size"]) if (cur.get("Packed Size") or "").isdigit() else None,
+                              "dir": cur.get("Attributes", "").startswith("D") or cur.get("Folder") == "+",
+                              "encrypted": cur.get("Encrypted") == "+"})
+            cur = {}
+            continue
+        k, sep, v = line.partition(" = ")
+        if sep:
+            cur[k.strip()] = v.strip()
+    return items
+
+
+def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
+    from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
+    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive
+    from .protect import check_protected
+    report = settings.get("_zip_report")
+    top = state is None
+    state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
+    allow = allowed_ext(settings.get("file_groups"))
+    limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
+
+    def note(inner, why):
+        if report is not None:
+            report.append((prefix + inner, why))
+
+    items = [i for i in list_members(path) if not i["dir"]]
+    if len(items) > MAX_MEMBERS:
+        raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(items):,}개, 상한 {MAX_MEMBERS:,}개)")
+    if items and all(i["encrypted"] for i in items):
+        raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+    chosen = []
+    for it in items:
+        inner = it["path"].replace("\\", "/")
+        ext = os.path.splitext(inner)[1].lower()
+        nested = ext in ARCHIVE_EXT
+        if ext not in EXTRACTORS and not nested:
+            if ext in VIDEO_EXT:
+                note(inner, "동영상 — 내용은 검사하지 않음")
+            continue
+        if ext not in allow:
+            note(inner, "설정 › 파일 형식에서 끈 형식")
+            continue
+        if it["encrypted"]:
+            note(inner, "암호가 걸린 파일")
+            continue
+        if it["size"] > limit:
+            note(inner, f"파일 크기 상한({settings.get('max_file_mb', 500)}MB) 초과")
+            continue
+        if it["packed"] and it["size"] > BOMB_MIN and it["size"] > BOMB_RATIO * max(1, it["packed"]):
+            note(inner, "압축률이 비정상적으로 높아 열지 않음 (압축 폭탄 의심)")
+            continue
+        if nested and depth >= MAX_DEPTH:
+            note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
+            continue
+        if state["total"] + it["size"] > MAX_TOTAL:
+            note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
+            break
+        state["total"] += it["size"]
+        chosen.append((it["path"], inner, ext, nested, it["size"]))
+    if not chosen:
+        if top:
+            raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
+        return
+    tmpdir = tempfile.mkdtemp(prefix="piscan_")
+    try:
+        os.chmod(tmpdir, 0o700)
+    except OSError:
+        pass
+    listfile = os.path.join(tmpdir, "_list.txt")
+    out = os.path.join(tmpdir, "x")
+    try:
+        with open(listfile, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(p for p, *_ in chosen) + "\n")
+        # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd 로 이름의 * ? 를 글자 그대로
+        r = _run([find_7z(), "x", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}", f"-i@{listfile}",
+                  "--", path], TIMEOUT_EXTRACT)
+        if r.returncode >= 2 and not os.path.isdir(out):
+            raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
+        root = os.path.realpath(out)
+        for raw, inner, ext, nested, size in chosen:
+            tmp = os.path.realpath(os.path.join(out, raw))
+            if not tmp.startswith(root + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
+                note(inner, "꺼내지 못함")
+                continue
+            try:
+                if nested:
+                    yield from extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state)
+                    continue
+                if size == 0:
+                    continue
+                why = check_protected(tmp, ext)
+                if why:
+                    note(inner, why)
+                    continue
+                state["scanned"] += 1
+                for seg in EXTRACTORS[ext](tmp, settings):
+                    state["rid"] += 1
+                    seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
+                    seg.record_id = state["rid"]
+                    seg.member = prefix + inner
+                    yield seg
+            except CannotScan as e:
+                note(inner, str(e))
+            except (OSError, RuntimeError, EOFError, ValueError) as e:
+                note(inner, f"읽지 못함 ({type(e).__name__})")
+            finally:
+                if os.path.exists(tmp):
+                    _shred(tmp)
+        if top and state["scanned"] == 0:
+            raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
+    finally:
+        for dirpath, _, names in os.walk(tmpdir):      # 남은 파일도 덮어써 지움
+            for n in names:
+                _shred(os.path.join(dirpath, n))
+        shutil.rmtree(tmpdir, ignore_errors=True)

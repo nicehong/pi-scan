@@ -155,6 +155,20 @@ def image_meta_lines(img):
     return out
 
 
+_HEIF = {}
+
+
+def _heif_opener():
+    """아이폰 사진(HEIC·HEIF) 읽기: pi-heif(읽기 전용, LGPLv3 — docs/RESEARCH_FORMATS.md) 를 처음 쓸 때 등록 (D-68)."""
+    if "ok" not in _HEIF:
+        try:
+            import pi_heif
+            pi_heif.register_heif_opener()
+            _HEIF["ok"] = True
+        except ImportError:
+            raise CannotScan("HEIC 구성요소(pi-heif)가 없음")
+
+
 def extract_image(path: str, settings: dict):
     """사진: ① 부가 정보(촬영 위치·만든 사람 등, image_meta) ② 이미지 속 글자(OCR, ocr_enabled)."""
     do_meta = settings.get("image_meta", True)
@@ -164,6 +178,8 @@ def extract_image(path: str, settings: dict):
     try:
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = 200_000_000
+        if path.lower().endswith((".heic", ".heif")):
+            _heif_opener()
         img = Image.open(path)
         img.load()
     except Exception as e:

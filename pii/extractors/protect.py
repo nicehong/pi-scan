@@ -22,7 +22,7 @@ MAGIC = {
     ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".bmp": (b"BM",),
     ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*"),
     ".odt": ZIP, ".ods": ZIP, ".odp": ZIP, ".msg": (OLE_MAGIC,), ".webp": (b"RIFF",), ".gif": (b"GIF8",),
-    ".rtf": (b"{\\rtf",),
+    ".rtf": (b"{\\rtf",), ".7z": (b"7z\xbc\xaf\x27\x1c",), ".rar": (b"Rar!\x1a\x07",),
 }
 TEXT_LIKE = {".txt", ".log", ".md", ".json", ".xml", ".html", ".htm", ".sql", ".ini", ".yaml", ".yml", ".csv", ".tsv", ".eml"}
 # 파일 앞부분에서 찾는 DRM 제품 표시 (사유 문구용 — 판정 자체는 1)·2) 로 한다)
@@ -60,6 +60,8 @@ def check_protected(path: str, ext: str) -> Optional[str]:
         return None
     hint = _hint(head[:8192])
     label = f"{hint} 등으로 암호화된 문서로 보임" if hint else "DRM 등으로 암호화되었거나 확장자와 내용이 다른 파일"
+    if ext in (".heic", ".heif"):            # ISO 미디어 형식: 앞 4바이트는 길이, 그 뒤 'ftyp'
+        return None if head[4:8] == b"ftyp" else label
     if ext in MAGIC:
         if not head.startswith(MAGIC[ext]):
             return label

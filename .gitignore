@@ -13,3 +13,4 @@ tests/raw_values.json
 tests/fixtures/manual/*
 !tests/fixtures/manual/README.md
 tests/perf_data/
+third_party/7zip/*
