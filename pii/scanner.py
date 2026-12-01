@@ -772,7 +772,9 @@ class Scanner:
         - 앞뒤 문맥 안의 다른 검출 값은 가린 값으로 바꿔 보여 준다."""
         from .actions import value_hash
         from .detectors import normalize as _norm
-        f = self.files[int(file_index)]
+        with self.lock:                       # 검사 중이면 목록이 늘어나므로 잠근 채 꺼냄 (D-75)
+            f = self.files[int(file_index)]
+            opts = dict(self.options)
         if f["status"] in ("removed", "excepted"):
             return {"error": "조치·예외 처리한 파일이라 보여 줄 수 없습니다."}
         x = f["findings"][int(seq)]
@@ -781,7 +783,6 @@ class Scanner:
         path = f["path"]
         if not os.path.exists(long_path(path)):
             return {"error": "파일을 찾을 수 없습니다."}
-        opts = dict(self.options)
         key = (opts.get("_exceptions") or {}).get("key", "")
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
         try:

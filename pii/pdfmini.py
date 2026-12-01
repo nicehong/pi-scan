@@ -269,6 +269,11 @@ class Canvas:
     def save(self, path: str):
         import pypdfium2 as pdfium
         import pypdfium2.raw as R
+        from .pdfium_lock import PDFIUM_LOCK
+        with PDFIUM_LOCK:                      # 검사 중 PDF 읽기와 겹치지 않게 (D-75)
+            self._save(path, pdfium, R)
+
+    def _save(self, path, pdfium, R):
         pdf = pdfium.PdfDocument.new()
         keep = []                     # PDFium 이 저장할 때까지 쓰는 메모리
         try:

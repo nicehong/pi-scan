@@ -517,8 +517,8 @@ class Api:
         저장·로그·조치 이력에 남기지 않는다(사용자 결정 2026-11-30). 화면은 15초 뒤 다시 가린다."""
         if not cfg.load().get("allow_reveal", True):
             return {"error": "검출 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
-        if self._scanner.running:
-            return {"error": "검사가 끝난 뒤 볼 수 있습니다."}
+        # 검사 중이어도 이미 검사가 끝난 파일이면 보여 준다(사용자 요청 2026-12-01, D-75). 화면 요청은 따로 스레드에서
+        # 처리되므로 새 스레드는 필요 없고, 같은 프로세스에서 겹칠 수 있는 PDFium 만 잠금으로 순서를 지킨다.
         try:
             fi, sq = int(file_index), int(seq)
             if not (0 <= fi < len(self._scanner.files)) or not (0 <= sq < len(self._scanner.files[fi]["findings"])):

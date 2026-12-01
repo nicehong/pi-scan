@@ -214,8 +214,10 @@ def extract_pdf(path: str, settings: dict):
         import pypdfium2 as pdfium
     except ImportError:
         raise CannotScan("PDF 구성요소(pypdfium2)가 없음")
+    from ..pdfium_lock import PDFIUM_LOCK          # PDFium 은 동시 호출 불가 → 부르는 짧은 구간만 잠금 (D-75)
     try:
-        pdf = pdfium.PdfDocument(path)
+        with PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(path)
     except pdfium.PdfiumError as e:
         msg = str(e).lower()
         if "password" in msg:
@@ -224,22 +226,27 @@ def extract_pdf(path: str, settings: dict):
     rid = 0
     ocr_failed = None
     try:
-        for pno in range(len(pdf)):
-            page = pdf[pno]
-            tp = page.get_textpage()
-            text = tp.get_text_range() or ""
-            tp.close()
+        with PDFIUM_LOCK:
+            n_pages = len(pdf)
+        for pno in range(n_pages):
+            with PDFIUM_LOCK:
+                page = pdf[pno]
+                tp = page.get_textpage()
+                text = tp.get_text_range() or ""
+                tp.close()
             lines = [ln for ln in re.split(r"\r\n|\r|\n", text)]
             ocr = False
             if not any(ln.strip() for ln in lines) and settings.get("ocr_enabled", True):
                 try:
-                    img = page.render(scale=2.5).to_pil()     # 메모리에서만 처리 (8장)
-                    lines = ocr_lines(img, settings)
+                    with PDFIUM_LOCK:
+                        img = page.render(scale=2.5).to_pil()     # 메모리에서만 처리 (8장)
+                    lines = ocr_lines(img, settings)          # 글자 인식은 잠금 밖에서
                     ocr = True
                 except CannotScan as e:
                     ocr_failed = str(e)
                     lines = []
-            page.close()
+            with PDFIUM_LOCK:
+                page.close()
             n = 0
             for ln in lines:
                 if not ln.strip():
@@ -251,7 +258,8 @@ def extract_pdf(path: str, settings: dict):
                     seg.notes.append((0, len(ln), OCR_NOTE))
                 yield seg
     finally:
-        pdf.close()
+        with PDFIUM_LOCK:
+            pdf.close()
     if rid == 0 and ocr_failed:
         raise CannotScan(f"글자 없는 PDF — {ocr_failed}")
 
