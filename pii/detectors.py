@@ -853,6 +853,9 @@ _GEO = re.compile(r"3[3-9]\.\d{4}")
 TYPE_NAMES = {t.id: t.name for t in TYPES}
 TYPE_NAMES["masked"] = "부분 마스킹된 값"
 
+_NAME_BEFORE = re.compile(r"(?<![가-힣])(?P<n>[가-힣]{2,4})[ \t]*[,(|/·:]?[ \t]*$")
+_NAME_AFTER = re.compile(r"[ \t]*[,)|/·]?[ \t]*(?P<n>[가-힣]{2,4})(?![가-힣])")
+
 # 이미 가려진 값 (2.6)
 MASKED_PATTERNS = [
     re.compile(NB + r"\d{6}\s?-\s?[0-9*]\*{5,6}" + r"(?![0-9A-Za-z*])"),
@@ -861,6 +864,34 @@ MASKED_PATTERNS = [
     re.compile(NB + r"\d{4}-(?=[\d*-]*\*)[\d*]{4}-[\d*]{4}-[\d*]{4}(?![0-9A-Za-z*])"),
     re.compile(r"(?<![\w.%+-])[A-Za-z0-9._%+-]*\*{2,}[A-Za-z0-9._%+-]*@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
 ]
+
+
+def masked_rrn_kind(raw: str, text: str = "", start: int = 0):
+    """가린 주민·외국인등록번호('790908-1******')의 남은 앞자리 검증 (사용자 지시 2026-12-01, D-82).
+    월 01~12·그 달에 있는 날(성별 숫자로 세기를 알면 윤년까지)·미래 날짜 아님·성별 1~4(내국인)·5~8(외국인).
+    9·0(1800년대 출생)·법인 문맥은 아님. 맞으면 'national'·'foreign'·'unknown'(성별까지 가림), 아니면 None."""
+    d = re.sub(r"\D", "", raw.split("-")[0])
+    tail = raw.split("-", 1)[1].strip() if "-" in raw else ""
+    if len(d) != 6 or not tail:
+        return None
+    if any(k in text[max(0, start - 20):start] for k in _CORP_KW):
+        return None
+    yy, mm, dd = int(d[:2]), int(d[2:4]), int(d[4:6])
+    g = tail[0]
+
+    def ok(century):
+        try:
+            b = date(century + yy, mm, dd)
+        except ValueError:
+            return False
+        return b <= date.today()
+    if g.isdigit():
+        if g in "90":
+            return None
+        if not ok(1900 if g in "1256" else 2000):
+            return None
+        return "foreign" if g in "5678" else "national"
+    return "unknown" if (ok(1900) or ok(2000)) else None
 
 
 def catalog() -> list[dict]:
@@ -974,11 +1005,27 @@ class Detector:
         near = [normalize(x) for x in (near or []) if x] if not cells else []
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]))
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
+        mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
         if has_star:
-            for p in MASKED_PATTERNS:
+            for i, p in enumerate(MASKED_PATTERNS):
                 for m in p.finditer(text):
+                    if i == 0:                           # 주민·외국인번호 모양: 남은 앞자리를 검증, 아니면 가린 값으로도 보지 않음
+                        kind = masked_rrn_kind(m.group(0), text, m.start())
+                        if kind is None:
+                            continue
+                        mrrn[(m.start(), m.end())] = kind
+                    shown = m.group(0)
+                    if i == 0:                           # 결과에는 월·일도 가려 적음 ('79****-1******') — 생년월일이 결과에 남지 않게
+                        shown = re.sub(r"^(\d{2})\d{4}", r"\1****", shown)
                     cands.append((9, 0, -(m.end() - m.start()), "masked", m.start(), m.end(), None,
-                                  ["일부가 이미 가려진 값"], m.group(0)))
+                                  ["일부가 이미 가려진 값"], shown))
+            if mrrn and "name" in self.enabled:          # 가린 번호 바로 앞뒤의 이름 ('홍길동 790908-1******')
+                for (ms, me) in mrrn:
+                    for mm_ in (_NAME_BEFORE.search(text, max(0, ms - 12), ms), _NAME_AFTER.match(text, me)):
+                        if mm_ and near_name_ok(mm_.group("n")):
+                            ns, ne = mm_.span("n")
+                            cands.append((GRADE_ORDER["likely"], -TYPE_MAP["name"].rank, -(ne - ns), "name", ns, ne, "likely",
+                                          ["가린 주민등록번호 바로 옆", "성씨·이름 글자 일치"], mask_name(mm_.group("n"))))
         if has_digit or "@" in text or _HANGUL.search(text):
             gate = self._gates(text, cells, has_digit)
             for t in self.types:
@@ -1044,4 +1091,32 @@ class Detector:
                     f.vh = value_hash(self.value_key, tid, text[s:e])
                 out.append(f)
         out.sort(key=lambda f: f.start)
+        if mrrn:
+            out = self._masked_rrn_with_partner(out, mrrn, text)
         return out
+
+    def _masked_rrn_with_partner(self, out: list, mrrn: dict, text: str) -> list:
+        """가린 주민·외국인번호라도 같은 줄·행에 성명·식별정보가 있으면 생년월일·성별로 사람을 알아볼 수 있으므로
+        '가려진 값(조치 완료)'이 아니라 생년월일·성별 검출로 센다 (개인정보 보호법 제2조제1호 가·나목, D-82)."""
+        if "birth" not in self.enabled:
+            return out
+        partners = [f for f in out if f.type_id not in ("masked", "birth") and (f.type_id == "name" or f.category in ("A", "B", "C"))]
+        if not partners:
+            return out
+        who = "성명" if any(f.type_id == "name" for f in partners) else partners[0].type_name
+        t = TYPE_MAP["birth"]
+        res = []
+        for f in out:
+            kind = mrrn.get((f.start, f.end)) if f.type_id == "masked" else None
+            if kind is None:
+                res.append(f)
+                continue
+            what = {"national": "주민등록번호", "foreign": "외국인등록번호"}.get(kind, "주민·외국인등록번호")
+            g = Finding("birth", t.name, t.category, "likely", f.masked,
+                        [f"{what} 뒷자리가 가려졌지만 생년월일" + ("" if kind == "unknown" else "·성별") + "이 남음",
+                         f"같은 줄·행에 {who} 함께 있음"], f.start, f.end, priority=t.rank)
+            if self.value_key:
+                from .actions import value_hash
+                g.vh = value_hash(self.value_key, "birth", text[f.start:f.end])
+            res.append(g)
+        return res
