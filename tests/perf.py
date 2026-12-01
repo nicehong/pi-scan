@@ -223,6 +223,23 @@ def main():
     print(f"CSV 생성 {time.time() - t:.1f}초 ({os.path.getsize(csv_path) / 1024 / 1024:.1f}MB)")
     el, sm, peak1, w = timed_scan([csv_path])
     print(f"CSV 10만×20: {el:.1f}초, 검출 {sm['findings_total']:,}건, 메모리 최대 {peak1 / 1024 / 1024:.0f}MB")
+    # CSV 20만 행: 큰 파일 나눠 검사(D-78) 끔/켬 — 결과가 같은지도 확인
+    csv2 = os.path.join(DATA, "csv_200k_x20.csv")
+    make_csv(csv2, rows=200_000)
+    from pii import partscan
+    real_plan = partscan.plan
+    big = {}
+    for label, fn in (("나누지 않음", lambda *a: None), ("나눠 검사", real_plan)):
+        partscan.plan = fn
+        try:
+            el_b, sm_b, peak_b, w_b = timed_scan([csv2])
+        finally:
+            partscan.plan = real_plan
+        f0 = _LAST["files"][0]
+        big[label] = (el_b, sm_b["findings_total"], peak_b, w_b,
+                      [(x["location"], x["masked"]) for x in f0["findings"]], f0["is_pii_file"])
+        print(f"CSV 20만×20 {label}: {el_b:.1f}초 (작업자 {w_b}개), 검출 {sm_b['findings_total']:,}건, 메모리 최대 {peak_b / 1024 / 1024:.0f}MB")
+    same_b = big["나누지 않음"][1:2] + big["나누지 않음"][4:] == big["나눠 검사"][1:2] + big["나눠 검사"][4:]
     docs = os.path.join(DATA, f"docs_{n_docs}")
     t = time.time()
     make_docs(docs, n=n_docs)
@@ -241,6 +258,10 @@ def main():
               f"| CSV 10만 행 × 20열 ({os.path.getsize(csv_path) / 1024 / 1024:.0f}MB) | 30초 이내 | {el:.1f}초 (검출 {sm['findings_total']:,}건) | {'통과' if el <= 30 else '미달'} |",
               f"| 문서 {n_docs:,}개 (txt·csv·docx·xlsx·pdf·pptx·hwpx 혼합, 평균 {mb / n_docs:.2f}MB) | {limit_docs:.0f}초 이내{' (1,000개 5분 비례)' if n_docs != 1000 else ''} | {el2:.1f}초, 작업자 {w2}개 (검출 {sm2['findings_total']:,}건) | {'통과' if el2 <= limit_docs else '미달'} |",
               f"| 최대 메모리 (주 프로세스+작업자 합계) | 2GB 이하 | CSV {peak1 / 1024 / 1024:.0f}MB / 문서 폴더 {peak2 / 1024 / 1024:.0f}MB | {'통과' if max(peak1, peak2) <= 2 * 1024 ** 3 else '미달'} |",
+              "", f"CSV 20만 행 × 20열 ({os.path.getsize(csv2) / 1024 / 1024:.0f}MB) — 큰 파일 나눠 검사(D-78):", "",
+              "| 방식 | 시간 | 검출 | 메모리 최대 |", "|---|---|---|---|"] + [
+              f"| {k} | {v[0]:.1f}초 (작업자 {v[3]}개) | {v[1]:,}건 | {v[2] / 1024 / 1024:.0f}MB |" for k, v in big.items()] + [
+              "", f"두 방식의 검출 건수·목록·개인정보파일 판단: {'같음' if same_b else '**다름**'}",
               "", "형식별 파일 1개당 평균 처리 시간(작업자 1개 기준 CPU 시간):", "",
               "| 형식 | 파일 수 | 평균(초) |", "|---|---|---|"] + [
               f"| {k} | {v[0]} | {v[1] / v[0]:.2f} |" for k, v in sorted(per.items())] + [
