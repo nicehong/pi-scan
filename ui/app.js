@@ -551,7 +551,24 @@ async function showReveal(box) {
   tick(); box._t = setInterval(tick, 1000);
   r.value = r.before = r.after = "";
 }
+// 압축·메일 안 위치 '안의 경로 › 3번째 줄' → [안의 경로, 3번째 줄] (화면에서 두 줄로 나눠 보여 줌)
+const LOC_SEP = " › ";
+function splitLoc(loc) {
+  const s = String(loc || ""), i = s.lastIndexOf(LOC_SEP);
+  return i < 0 ? ["", s] : [s.slice(0, i), s.slice(i + LOC_SEP.length)];
+}
+// 긴 안의 경로는 앞쪽 폴더를 줄여 끝의 파일 이름이 보이게: '…/workflows/deploy.yml' (전체는 마우스를 올리면)
+function shortPath(p, max) {
+  if (p.length <= max) return p;
+  const parts = p.split("/");
+  let out = parts.pop();
+  while (parts.length && out.length + parts[parts.length - 1].length + 1 <= max) out = parts.pop() + "/" + out;
+  return "…/" + out;
+}
 function locSummary(locs, n) {
+  // 안의 경로가 모두 같으면 경로는 한 번만: 'a.zip 안/명단.txt › 13·16번째 줄 (2곳)'
+  const parts = locs.map(splitLoc), pre = parts[0][0];
+  if (pre && parts.every((p) => p[0] === pre)) return pre + LOC_SEP + locSummary(parts.map((p) => p[1]), n);
   // '13번째 줄' · '16번째 줄' → '13·16번째 줄' 처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
   const m = locs.map((l) => /^(\d+)(번째 [^,]+)/.exec(l));
   if (m.every((x) => x && x[2] === m[0][2])) {
@@ -569,6 +586,10 @@ function rowHtml(x, all) {
         <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.value)}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
   const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
+  const [locPre, locPos] = splitLoc(loc);
+  const preShort = shortPath(locPre, all ? 34 : 48);
+  const locHtml = (cls) => (locPre ? `<span class="${cls} inner" title="${esc(locPre)}">${esc(preShort)} ›</span>` : "") +
+    `<span class="${cls}${locPre ? " pos" : ""}" title="${esc(loc)}">${esc(locPos)}</span>`;
   const badges = (rep > 1 && !grp ? `<span class="rep" title="이 파일 안에 같은 값이 ${fmt(rep)}곳 있습니다">같은 값 ${fmt(rep)}곳</span>` : "") +
     (x.other_files ? `<span class="rep other" title="같은 값이 다른 파일 ${fmt(x.other_files)}개에도 있습니다">다른 파일 ${fmt(x.other_files)}개</span>` : "");
   const sameLocs = grp ? `<br><b>이 파일의 같은 값 위치 (${fmt(x.group_count)}곳)</b> ${x.group_locations.map((l) => esc(l)).join(" · ")}${x.group_count > x.group_locations.length ? ` 외 ${fmt(x.group_count - x.group_locations.length)}곳` : ""}`
@@ -578,8 +599,8 @@ function rowHtml(x, all) {
   return `<div class="tr${x.fp ? " fp" : ""}${grp ? " grp" : ""}" data-row="${i}" aria-expanded="false">
       <span>${x.fp ? `<span class="fpmark" title="${esc(x.fp)}">오탐 처리</span>` : gradeCell(x.grade)}</span>
       <span><button class="link" data-expand="${i}" aria-expanded="false" style="text-decoration:none;color:inherit;font-weight:600">${esc(x.type_name)}</button></span>
-      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span><span class="l" title="${esc(loc)}">${esc(loc)}</span>` : `<span class="f" title="${esc(loc)}">${esc(loc)}</span>`}</span>
-      <span class="v" title="${esc(x.masked)}"><span class="vv">${esc(x.masked)}</span>${badges}</span>
+      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span>${locHtml("l")}` : locHtml("f")}</span>
+      <span class="v" title="${esc(x.masked)}"><span class="vv">${esc(x.masked)}</span>${badges ? `<span class="badges">${badges}</span>` : ""}</span>
       <span class="ev" title="${esc(x.evidence.join(", "))}">${esc(x.evidence.join(", "))}</span>
       ${all ? `<span><button class="btn sm loc" data-folder="${esc(x.path)}">파일 위치</button></span>` : ""}
     </div>

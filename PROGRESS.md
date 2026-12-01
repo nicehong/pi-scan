@@ -182,3 +182,7 @@
 - 11 엑셀(xlsx) 속도: 원인 측정 후 개선
 - 12 형식 추가: 새 구성요소 없이 되는 것(.eml·.msg·.odt/.ods/.odp·.rtf·.webp/.gif)부터. heic·7z/rar/alz/egg 는 구성요소 승인 필요
 - 완료: ⑨ 한 장 요약 보고서 PDF(D-62, pii/report.py·pdfmini.py, tests/test_report.py) · ⑩ 화면 자동 시험(D-63, tools/ui_test.py, 빌드 작업 단계 추가 — Windows 는 다음 빌드에서 첫 확인) · 11 속도(D-64: 엑셀 약 18%·다른 문서 약 25% 빨라짐, 결과 같음 확인) · 12 형식 추가(D-65: eml·msg 첨부까지, odt·ods·odp, rtf, webp·gif — heic·7z·rar·alz·egg 는 구성요소 승인 대기)
+
+## 개선 묶음 4 (2026-12-01 사용자 지시)
+- ① 위치: 압축·메일 안 경로 다음 줄바꿈해 '어디서'를 따로 표시 ② 가린 값 다음 줄바꿈해 같은 값·다른 파일 배지(글자 조금 작게) ③ DRM 걸린 hwp 가 오래 걸리는 원인 확인·수정 ④ heic·7z·rar·alz·egg 구성요소 조사(라이선스·크기, 기억 말고 출처 확인)
+- 완료: (단계마다 추가)

@@ -208,6 +208,7 @@ button.kpi:hover { border-color: var(--accent); }
 .tbl .tr .ev { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc { min-width: 0; } .tbl .tr .loc .f { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tbl .tr .loc .l { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tbl .tr .loc .pos { color: var(--text); }                    /* 어디서 검출됐는지(줄·행·쪽) */
 .tbl .more { padding: 10px 14px 12px 126px; border-bottom: 1px solid var(--line); background: var(--sel); line-height: 1.75; color: var(--text); overflow-wrap: anywhere; }
 .tbl .more b { color: var(--accent); font-weight: 600; }
 .tbl .foot { display: flex; align-items: center; gap: 10px; padding: 10px 14px; color: var(--muted); font-size: 12px; }
@@ -277,9 +278,10 @@ table.plain th { color: var(--muted); }
 .enc-file { margin: 8px 0 0; word-break: break-all; min-height: 1.4em; }
 
 /* 같은 값 묶기 (BACKLOG B-01) */
-.tr .v { display: flex; align-items: center; gap: 4px; row-gap: 3px; flex-wrap: wrap; }
+.tr .v { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }   /* 가린 값 아래 줄에 같은 값·다른 파일 */
+.tr .v .badges { display: flex; gap: 4px; flex-wrap: wrap; }
 .tr .v .vv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.rep { flex: none; font-family: var(--font); font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line2); color: var(--muted); white-space: nowrap; }
+.rep { flex: none; font-family: var(--font); font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line2); color: var(--muted); white-space: nowrap; }
 .rep.other { border-color: var(--warn-line); color: var(--warn); }
 .tr.grp .loc .l, .tr.grp .loc .f { font-weight: 500; }
 .kpi b small { font-size: 13px; font-weight: 500; color: var(--muted); }
