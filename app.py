@@ -322,9 +322,11 @@ class Api:
     def get_top_findings(self, n=20):
         return self._scanner.top_findings(int(n))
 
-    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False, risk=""):
+    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False, risk="",
+                     review=""):
         return self._scanner.get_findings(file_index, type_id or "", grade or "", int(offset or 0),
-                                          int(limit or 60), text or "", group=bool(group), risk=risk or "")
+                                          int(limit or 60), text or "", group=bool(group), risk=risk or "",
+                                          review=review or "")
 
     def poll_events(self):
         """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js 로 바로 부름)."""
@@ -561,6 +563,38 @@ class Api:
         self._persist()
         return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
 
+    def confirm_finding(self, file_index, seq, scope, reason=""):
+        """사람 검토 '개인정보 맞음' (D-84): scope = location(이 위치) / file_value(이 파일의 같은 값 모두) /
+        value(이 값은 어디서나) / file(이 파일 전체). 등급은 그대로 두고 검토 결과만 적는다. 같은 대상의 오탐 처리는 지운다."""
+        from pii import actions as A
+        if self._scanner.running:
+            return {"error": "검사 중에는 처리할 수 없습니다."}
+        fi, sq = int(file_index), int(seq or 0)
+        f = self._scanner.files[fi]
+        try:
+            if scope == "file":
+                A.confirm_file(f["path"], reason)
+                targets = [fi]
+            else:
+                x = f["findings"][sq]
+                if scope == "value":
+                    A.confirm_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
+                    targets = [g["index"] for g in self._scanner.files
+                               if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
+                elif scope == "file_value":
+                    for j in self._scanner.same_value_seqs(fi, sq, include_fp=True):
+                        y = f["findings"][j]
+                        A.confirm_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                    targets = [fi]
+                else:
+                    A.confirm_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
+                    targets = [fi]
+        except (OSError, ValueError, IndexError) as e:
+            return {"error": f"처리하지 못했습니다 ({type(e).__name__})"}
+        self._scanner.rescan(targets)
+        self._persist()
+        return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
+
     def list_exceptions(self):
         from pii import actions as A
         d = A.list_exceptions()
@@ -570,7 +604,7 @@ class Api:
 
     def remove_exception(self, kind, ident):
         from pii import actions as A
-        if kind not in ("files", "locations", "values"):
+        if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values"):
             return {"error": "알 수 없는 예외 종류"}
         r = A.remove_exception(kind, ident)
         if not self._scanner.running and self._scanner.files:

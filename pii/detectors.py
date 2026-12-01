@@ -87,6 +87,7 @@ class Finding:
     priority: int = 99
     vh: str = ""                   # 값 지문(HMAC) — 원문 대신 오탐 허용 목록 대조에 쓴다 (D-31)
     fp: str = ""                   # 오탐 처리 사유 (있으면 검출 건수에서 뺀다)
+    ok: str = ""                   # 사람 검토 '개인정보 맞음' (D-84) — 등급은 그대로 두고 따로 적는다
 
     def to_dict(self) -> dict:
         return {
@@ -95,7 +96,7 @@ class Finding:
             "location": self.location, "column": self.column, "record_id": self.record_id,
             "start": self.start, "end": self.end,          # 레코드 안 글자 위치(값 아님) — [검출 값 보기]가 파일에서 다시 찾을 때 씀
             "sensitive_tags": list(self.sensitive_tags), "combo": self.combo, "risk": self.risk,
-            "vh": self.vh, "fp": self.fp,
+            "vh": self.vh, "fp": self.fp, **({"ok": self.ok} if self.ok else {}),
         }
 
 

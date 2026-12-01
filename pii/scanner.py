@@ -70,7 +70,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     res = {"path": path, "name": name, "ext": ext, "format": FORMAT_NAME.get(ext, ext), "size": 0,
            "status": "clean", "message": "", "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
            "findings": [], "truncated": False, "record_combos": 0, "is_pii_file": False, "elapsed": 0.0,
-           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0}
+           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0, "ok_count": 0}
     exc = settings.get("_exceptions") or {}
     sha = _Sha(long_path(path))
     try:
@@ -109,6 +109,19 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         det, sens = _detector(settings)
         fp_values = exc.get("values", {})
         fp_locs = [x for x in exc.get("locations", []) if x["size"] == st.st_size]
+        ok_values = exc.get("ok_values") or {}
+        ok_locs = [x for x in exc.get("ok_locations", []) if x["size"] == st.st_size]
+        ok_files = [x for x in exc.get("ok_files", []) if x["size"] == st.st_size]
+        _okf: list = []
+
+        def ok_file_hit():
+            """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA 를 계산."""
+            if not ok_files:
+                return None
+            if not _okf:
+                hit = next((x for x in ok_files if x["sha"] == sha.get()), None)
+                _okf.append((hit.get("reason") or True) if hit else None)
+            return _okf[0]
         min_order = GRADE_ORDER[settings["min_grade"]]
         cap = int(settings.get("max_findings_per_file", 2000))
         table = ext in TABLE_EXT
@@ -178,6 +191,18 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     if len(res["findings"]) < cap:
                         res["findings"].append(_fdict(f, seg, segs if blocks else 0))
                     continue
+                # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
+                if ok_values and f.vh and f.vh in ok_values:
+                    f.ok = "개인정보 맞음(어디서나)" + (f" — {ok_values[f.vh]}" if ok_values[f.vh] else "")
+                elif ok_file_hit():
+                    f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
+                elif ok_locs:
+                    hit = next((x for x in ok_locs if x["type_id"] == f.type_id and x["location"] == f.location
+                                and x["sha"] == sha.get()), None)
+                    if hit:
+                        f.ok = "개인정보 맞음(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                if f.ok:
+                    res["ok_count"] += 1
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
                 if f.category == "A":
@@ -248,7 +273,8 @@ def _finish(res: dict, t0: float) -> dict:
         if g["sure"] or g["likely"]:
             res["status"] = "detected"
         elif g["suspect"]:
-            res["status"] = "need_check"
+            # '의심'뿐이어도 사람이 '개인정보 맞음'으로 확인했으면 검출 (D-84)
+            res["status"] = "detected" if res.get("ok_count") else "need_check"
         else:
             res["status"] = "clean"
     res["status_label"] = STATUS_LABEL[res["status"]]
@@ -661,6 +687,7 @@ class Scanner:
             "files_excepted": sum(1 for f in files if f["status"] == "excepted"),
             "files_removed": sum(1 for f in files if f["status"] == "removed"),
             "fp_total": sum(f.get("fp_count", 0) for f in files),
+            "ok_total": sum(f.get("ok_count", 0) for f in files),            # 사람 검토 '개인정보 맞음' (D-84)
             "distinct_values": len(self._value_index()),
             "findings_recorded": sum(1 for f in files for x in f["findings"] if not x.get("fp")),
             "skipped_by_type": [{"group": g, "name": GROUP_NAME.get(g, g), "count": n}
@@ -732,7 +759,7 @@ class Scanner:
             f = self.files[index] = dict(self.files[index])     # 고치지 않고 바꿔 넣음 (뒤에서 보관 중일 수 있음, D-79)
             f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
-                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0})
+                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0})
             self._gen += 1
 
     def file_rows(self) -> list[dict]:
@@ -790,7 +817,17 @@ class Scanner:
             return {v >> 32: v & 0xFFFFFFFF}
         return v
 
-    def _match(self, f: dict, x, type_id, cats, grade, tl, order) -> bool:
+    @staticmethod
+    def _review_ok(x, review: str) -> bool:
+        """검토 거름 (D-84): ok(개인정보 맞음) / fp(오탐) / todo(검토 안 함)."""
+        if not review:
+            return True
+        fp, ok = is_fp(x), bool(x.get("ok"))
+        return (review == "ok" and ok) or (review == "fp" and fp) or (review == "todo" and not fp and not ok)
+
+    def _match(self, f: dict, x, type_id, cats, grade, tl, order, review: str = "") -> bool:
+        if review and not self._review_ok(x, review):
+            return False
         if type_id and x.type_id != type_id:
             return False
         if cats and x.category not in cats:
@@ -811,26 +848,26 @@ class Scanner:
             fx = f["findings"]
         return fx
 
-    def _refs(self, files, type_id, cats, grade, tl, order, group) -> list:
+    def _refs(self, files, type_id, cats, grade, tl, order, group, review: str = "") -> list:
         """거르고 정렬(·묶기)한 검출 목록 — 정수 (파일 번호 << 32 | 검출 번호) 로만 (D-79).
         같은 조건으로 쪽만 넘기면 다시 계산하지 않는다(결과가 바뀌면 새로 만듦)."""
         key = (self._gen, tuple(f["index"] for f in files) if len(files) == 1 else None,
-               type_id, tuple(sorted(cats)), grade, tl, order, group)
+               type_id, tuple(sorted(cats)), grade, tl, order, group, review)
         c = self._refs_cache
         if c is not None and c[0] == key:
             return c[1]
-        plain = not (type_id or cats or grade or tl or order == "risk")
+        plain = not (type_id or cats or grade or tl or review or order == "risk")
         if order == "risk":
             # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐이라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
             buckets: dict = {}
             kc: dict = {}                              # (위험도, 등급) → 칸 (열쇠 계산을 줄임)
-            other = type_id or cats or grade or tl
+            other = type_id or cats or grade or tl or review
             for f in files:
                 fx = self._compact_findings(f)
                 fi = f["index"]
                 base = fi << 32
                 for i, x in enumerate(fx):
-                    if other and not self._match(f, x, type_id, cats, grade, tl, order):
+                    if other and not self._match(f, x, type_id, cats, grade, tl, order, review):
                         continue
                     fpv = x.fp
                     if fpv and type(fpv) is str:       # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
@@ -865,7 +902,7 @@ class Scanner:
                 base = f["index"] << 32
                 seen = set() if group else None        # 묶음 열쇠에 파일이 들어 있어 파일마다 따로 봐도 같음
                 for i, x in enumerate(fx):
-                    if not plain and not self._match(f, x, type_id, cats, grade, tl, order):
+                    if not plain and not self._match(f, x, type_id, cats, grade, tl, order, review):
                         continue
                     fp = is_fp(x)
                     if group:
@@ -879,7 +916,7 @@ class Scanner:
         return refs
 
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
-                     text: str = "", order: str = "file", group: bool = False, risk: str = "") -> dict:
+                     text: str = "", order: str = "file", group: bool = False, risk: str = "", review: str = "") -> dict:
         """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
         모든 줄에 '이 파일 안 같은 값 N곳', '같은 값이 있는 다른 파일'을 붙인다 (B-01 ②).
         거르기·정렬·묶기는 (파일, 번호)만으로 하고, 화면에 보낼 쪽의 줄만 사전으로 만든다 (D-79)."""
@@ -889,7 +926,7 @@ class Scanner:
             files = [files[int(file_index)]]
         cats = set(RISK_LEVELS.get(risk, ""))         # 위험도 거름: "A" / "AB" / "ABC" (빈 값이면 모두)
         tl = text.lower() if text else ""
-        refs = self._refs(files, type_id, cats, grade, tl, order, group)
+        refs = self._refs(files, type_id, cats, grade, tl, order, group, review)
         total = len(refs)
         page = []
         for r in refs[offset: offset + limit]:
@@ -900,7 +937,7 @@ class Scanner:
             if group:                                  # 같은 묶음(같은 거름 조건을 통과한 같은 항목·같은 값)
                 k = (x.type_id, is_fp(x), gkey(x))
                 seqs = [j for j, y in enumerate(f["findings"])
-                        if (y.type_id, is_fp(y), gkey(y)) == k and self._match(f, y, type_id, cats, grade, tl, order)]
+                        if (y.type_id, is_fp(y), gkey(y)) == k and self._match(f, y, type_id, cats, grade, tl, order, review)]
                 item["group_seqs"] = seqs
                 item["group_locations"] = [f["findings"][j]["location"] for j in seqs[:200]]
                 item["group_count"] = len(seqs)
@@ -994,13 +1031,13 @@ class Scanner:
             return {"error": f"파일을 다시 읽지 못했습니다 ({type(err).__name__})"}
         return changed
 
-    def same_value_seqs(self, file_index: int, seq: int) -> list:
+    def same_value_seqs(self, file_index: int, seq: int, include_fp: bool = False) -> list:
         """이 파일에서 seq 검출과 같은 값(같은 항목)인 검출 번호들 — '이 파일의 같은 값 모두 오탐'용 (B-01 ④)."""
         f = self.files[int(file_index)]
         x = f["findings"][int(seq)]
         k = gkey(x)
         return [i for i, y in enumerate(f["findings"])
-                if y["type_id"] == x["type_id"] and gkey(y) == k and not is_fp(y)]
+                if y["type_id"] == x["type_id"] and gkey(y) == k and (include_fp or not is_fp(y))]
 
     def top_findings(self, n: int = 20) -> list[dict]:
         """요약 표: 파일 1개면 앞 20건, 여러 개면 위험도 높은 순 20건 (6.3)."""

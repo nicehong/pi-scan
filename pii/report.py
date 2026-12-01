@@ -93,6 +93,10 @@ def export_pdf(scanner, path: str):
     y += 13
     c.text(L, y, f"조치 현황: 조치 완료 {_n(s.get('files_removed'))}개 · 예외 {_n(s.get('files_excepted'))}개 · "
                  f"오탐 처리 {_n(s.get('fp_total'))}건 (자세한 내용은 엑셀 '조치 이력' 시트)", 8.5, False, MUTED)
+    if s.get("ok_total"):                  # 사람 검토 결과 (D-84)
+        y += 13
+        c.text(L, y, f"사람 검토: 개인정보 맞음으로 확인 {_n(s.get('ok_total'))}건 (등급은 프로그램 판정 그대로, "
+                     f"엑셀 '상세' 시트의 '검토 결과' 열)", 8.5, False, MUTED)
     y += 20
 
     # 분류별 · 항목별 (두 칸)

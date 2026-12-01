@@ -41,7 +41,8 @@ def fingerprint(options: dict) -> str:
     """검사 조건 지문: 프로그램 판·결과에 영향을 주는 설정·이 PC 비밀키·'항상 제외' 값 목록."""
     exc = options.get("_exceptions") or {}
     opts = {k: v for k, v in options.items() if not k.startswith("_") and k not in NO_EFFECT}
-    return _h({"v": VERSION, "o": opts, "k": _h(exc.get("key", "")), "vals": sorted(exc.get("values", {}))})
+    return _h({"v": VERSION, "o": opts, "k": _h(exc.get("key", "")), "vals": sorted(exc.get("values", {})),
+               "okv": sorted(exc.get("ok_values", {}))})
 
 
 def exc_sig(exc: dict, size: int) -> str:
@@ -49,6 +50,10 @@ def exc_sig(exc: dict, size: int) -> str:
     exc = exc or {}
     locs = [x for x in exc.get("locations", []) if x.get("size") == size]
     files = [x for x in exc.get("files", []) if x.get("size") == size]
+    okl = [x for x in exc.get("ok_locations", []) if x.get("size") == size]
+    okf = [x for x in exc.get("ok_files", []) if x.get("size") == size]
+    if okl or okf:                      # 검토 '맞음'이 없으면 지문이 예전과 같게 (D-84)
+        return _h({"l": locs, "f": files, "okl": okl, "okf": okf})
     return _h({"l": locs, "f": files})
 
 

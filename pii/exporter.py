@@ -14,7 +14,7 @@ from .legal_basis import CATEGORIES, LAW_BASE_DATE, LAW_TABLE, LAW_VERSIONS, typ
 from .settings import GRADE_LABEL, GRADE_SYMBOL
 
 DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "위치", "가린 값", "같은 값 반복 수(이 파일)",
-               "같은 값이 있는 다른 파일 수", "근거", "민감정보 표지", "결합 판단", "근거 조문", "처리 상태"]
+               "같은 값이 있는 다른 파일 수", "근거", "민감정보 표지", "결합 판단", "근거 조문", "처리 상태", "검토 결과"]
 
 
 def _safe(v):
@@ -41,7 +41,8 @@ def detail_rows(scanner):
                    f"{GRADE_SYMBOL[x['grade']]} {GRADE_LABEL[x['grade']]}", x["location"], x["masked"],
                    per.get(f["index"], 0) or "", sum(1 for i in per if i != f["index"]) or "",
                    ", ".join(x["evidence"]), ", ".join(x["sensitive_tags"]),
-                   "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"]), x.get("fp", "")]
+                   "결합 식별 가능" if x["combo"] else "", type_basis(x["type_id"]), x.get("fp", ""),
+                   x.get("ok") or ("오탐" if x.get("fp") else "검토 전")]       # 사람 검토 결과 (D-84)
 
 
 def file_rows(scanner, type_ids):
@@ -77,7 +78,8 @@ def summary_rows(scanner):
              if not s.get("skipped_by_type") else f"{s['skipped_by_type_total']} (" + ", ".join(f"{x['name']} {x['count']}" for x in s["skipped_by_type"]) + ")"],
             ["조치 완료 파일 (삭제·휴지통·암호화 보관)", s.get("files_removed", 0)],
             ["예외 파일 (보관 근거·파일 전체 오탐)", s.get("files_excepted", 0)],
-            ["오탐 처리 건수 (검출 건수에서 뺌)", s.get("fp_total", 0)], [], ["분류별 건수", ""]]
+            ["오탐 처리 건수 (검출 건수에서 뺌)", s.get("fp_total", 0)],
+            ["사람 검토 '개인정보 맞음' 건수", s.get("ok_total", 0)], [], ["분류별 건수", ""]]
     for c in ("A", "B", "C", "D", "E", "X"):
         if s["by_category"].get(c):
             rows.append([f"  {c} {CATEGORIES[c]['name']} (위험도 {CATEGORIES[c]['risk']})", s["by_category"][c]])
@@ -122,7 +124,7 @@ def export_xlsx(scanner, path: str):
           ["확실", "가능성 높음", "의심", "가려진 값", "결합 식별 레코드", "개인정보파일 가능성", "민감정보 동반",
            "최고 위험도", "검사 못한 사유", "비고", "크기(바이트)", "처리 시간(초)"],
           file_rows(scanner, type_ids), [60, 28, 10, 10, 10] + [12] * len(type_ids) + [8, 10, 8, 10, 14, 30, 16, 10, 30, 30, 14, 12])
-    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 12, 12, 60, 16, 14, 50, 30])
+    sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 12, 12, 60, 16, 14, 50, 30, 24])
     try:
         from .actions import history
         hist = list(reversed(history()))

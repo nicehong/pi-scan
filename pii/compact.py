@@ -11,9 +11,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 KEYS = ("type_id", "type_name", "category", "grade", "masked", "evidence", "location", "column", "record_id",
-        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi")
+        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi", "ok")
 _KEYSET = frozenset(KEYS)
-_SHARED = frozenset(("type_id", "type_name", "category", "grade", "column", "risk", "fp"))
+_SHARED = frozenset(("type_id", "type_name", "category", "grade", "column", "risk", "fp", "ok"))
 _LISTS = frozenset(("evidence", "sensitive_tags"))
 _MISSING = object()
 _POOL: dict = {}            # 함께 쓰는 글자·튜플 (프로세스 하나에 하나)
@@ -64,6 +64,7 @@ class CFinding(Mapping):
         self.vh = _vh(g("vh", M))
         self.fp = sh(g("fp", M))
         self.zi = g("zi", M)
+        self.ok = sh(g("ok", M))
 
     @classmethod
     def from_row(cls, r: list):
@@ -88,6 +89,7 @@ class CFinding(Mapping):
         self.vh = M if r[14] is n else _vh(r[14])
         self.fp = M if r[15] is n else sh(r[15])
         self.zi = M if r[16] is n else r[16]
+        self.ok = M if len(r) < 18 or r[17] is n else sh(r[17])
         return self
 
     def to_row(self) -> list:
@@ -160,7 +162,7 @@ def compact_file(res: dict) -> dict:
     return res
 
 
-_TABLED = (0, 1, 2, 3, 5, 7, 11, 13, 15)     # 되풀이되는 칸(항목·등급·근거·열 제목·위험도·오탐 사유)은 표 번호로
+_TABLED = (0, 1, 2, 3, 5, 7, 11, 13, 15, 17)     # 되풀이되는 칸(항목·등급·근거·열 제목·위험도·오탐 사유)은 표 번호로
 
 
 def rows_file(f: dict) -> dict:
@@ -192,7 +194,7 @@ def unrows_file(f: dict, compact: bool) -> dict:
         if kind == 2:
             for r in rows:
                 for c in _TABLED:
-                    if r[c] is not None:
+                    if c < len(r) and r[c] is not None:
                         r[c] = table[r[c]]
         fs = [CFinding.from_row(r) for r in rows]
         f["findings"] = fs if compact else [x.to_dict() for x in fs]

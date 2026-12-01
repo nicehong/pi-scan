@@ -192,6 +192,10 @@ def run(out, exe):
             rv = page.evaluate(f"call('reveal_value', {fi}, 0)")
             check("검출 값 보기(파일에서 다시 읽기)", bool(rv.get("value")) and "error" not in rv,
                   "값 길이 %d" % len(rv.get("value") or ""))
+            # 위험도 높은 항목(A·B)은 항목 이름을 색 알약으로 (사용자 요청 2026-12-01)
+            check("A 항목 색 표시(주민등록번호 등)", page.locator("#rows .riskpill.risk-a").count() > 0,
+                  page.locator("#rows .riskpill.risk-a").count())
+            check("검토 결과 거름 상자", page.is_visible("#fReview"))
             app.shot("2_file")
 
             # 3) 조치: 한 파일을 '예외(업무상 보관)'로

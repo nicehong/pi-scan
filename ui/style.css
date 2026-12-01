@@ -70,6 +70,9 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--accent); color: var(--on-accent); }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .b-detected { background: var(--danger-soft); color: var(--danger); }
+.riskpill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 700; line-height: 18px; }   /* 위험도 높은 항목 (A·B) */
+.riskpill.risk-a { background: var(--danger-soft); color: var(--danger); }
+.riskpill.risk-b { background: var(--warn-soft); color: var(--warn); }
 .b-need_check { background: var(--warn-soft); color: var(--warn); }
 .b-cannot { background: var(--info-soft); color: var(--info); }
 .b-clean { background: var(--ok-soft); color: var(--ok); }
@@ -284,8 +287,10 @@ table.plain th { color: var(--muted); }
 .tr .v .vv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .rep { flex: none; font-family: var(--font); font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--surface2); border: 1px solid var(--line2); color: var(--muted); white-space: nowrap; }
 .rep.other { border-color: var(--warn-line); color: var(--warn); }
+.rep.okmark { border-color: var(--accent); color: var(--accent); font-weight: 600; }   /* 사람 검토 '개인정보 맞음' (D-84) */
 .tr.grp .loc .l, .tr.grp .loc .f { font-weight: 500; }
 .kpi b small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.kpi .kpi-sub { display: block; font-style: normal; font-size: 11px; color: var(--muted); white-space: nowrap; margin-top: -2px; }   /* 사람 검토 결과 (D-84) */
 .filters .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 
 /* 암호화 보관: 압축 방식 선택 */

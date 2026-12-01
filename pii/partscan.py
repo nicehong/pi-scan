@@ -215,7 +215,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res = {k: v for k, v in parts[0].items() if k != "_part"}
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
-               a_count=0, fp_count=0, is_pii_file=False)
+               a_count=0, fp_count=0, ok_count=0, is_pii_file=False)
     res.pop("zip_skipped", None)
     res.pop("pii_file_reason", None)
     cap = int(settings.get("max_findings_per_file", 2000))
@@ -236,8 +236,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             res["counts"][t] = res["counts"].get(t, 0) + c
         for g, c in r["grade_counts"].items():
             res["grade_counts"][g] = res["grade_counts"].get(g, 0) + c
-        for key in ("record_combos", "masked_count", "a_count", "fp_count"):
-            res[key] += r[key]
+        for key in ("record_combos", "masked_count", "a_count", "fp_count", "ok_count"):
+            res[key] += r.get(key, 0)
         sens.update(r["sensitive"])
         if r["max_risk"] and (not res["max_risk"] or RISK_ORDER[r["max_risk"]] > RISK_ORDER[res["max_risk"]]):
             res["max_risk"] = r["max_risk"]
