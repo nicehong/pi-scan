@@ -12,7 +12,7 @@ def is_person(text,s,e):
     return any(a<e and s<b for a,b in persons(text))      # 후보 자리와 겹치는 인명이 있으면 이름
 SP=sys.argv[1]
 # 1) 합성 이름
-src=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "final.py"),encoding="utf-8").read()+open("/home/user/pi-scan/tools/name_eval/heldout.py"),encoding="utf-8").read()
+src=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "final.py"),encoding="utf-8").read()+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "heldout.py"),encoding="utf-8").read()
 names=[]
 for m in re.finditer(r'(?:NAMES|N)\s*=\s*"""(.*?)"""',src,re.S): names+=m.group(1).split()
 names+=["이하은","김대중","박은중","이순","김나은","설은영","강서윤","정다은","남궁민수","김빛나","홍길동","김철수","우하늘","가은별","한결","김새봄","박솔잎"]
