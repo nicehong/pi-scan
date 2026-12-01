@@ -387,6 +387,9 @@ def check_tel(m, ctx):
     code = "02" if d.startswith("02") else d[:3]
     if code not in AREA or len(d) not in (9, 10, 11):
         return None
+    if d[len(code)] in "01":
+        # 국번 첫 자리 0·1 은 일반 전화 국번이 아님(전기통신번호관리세칙 제7조: 0·1 은 0N0 공통서비스 국번에만 예외로 허용, D-87)
+        return None
     ev = [f"지역번호 {code}({AREA[code]})"]
     personal = ctx.keyword("tel", ("자택", "집", "연락처"), m.start(), m.end())
     if not personal and ctx.near:
@@ -405,10 +408,18 @@ def check_tel(m, ctx):
 ACCOUNT_KW = ("계좌", "은행", "입금", "예금주", "송금", "환불", "account", "bank")
 
 
+# 일반전화 모양: 지역번호(02·031~064·070) - 국번 3~4자리(첫 자리 2~9) - 번호 4자리 (D-87)
+_TEL_SHAPE = re.compile(r"\(?0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?[-.\s)]\s?[2-9]\d{2,3}[-.\s]\d{4}")
+
+
 def check_account(m, ctx):
     raw = m.group(0)
     d = digits(raw)
     if not 10 <= len(d) <= 14 or len(set(d)) < 3 or _neg(ctx, m):
+        return None
+    if _TEL_SHAPE.fullmatch(raw.strip()):
+        # 043-931-5499 처럼 지역번호-국번-번호 모양이면 계좌가 아니라 전화번호로 본다
+        # (사용자 제보 2026-12-01: 근처에 '계좌'·은행명이 있어도 전화번호, D-87)
         return None
     if re.match(r"(19|20)\d{2}-\d{1,2}-\d{1,2}", raw):
         return None

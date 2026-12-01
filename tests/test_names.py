@@ -112,5 +112,28 @@ class UserReport20261201Test(unittest.TestCase):
             self.assertEqual([x[0] for x in self.types(t)], ["mobile"], t)
 
 
+class TelVsAccountTest(unittest.TestCase):
+    """사용자 제보 (2026-12-01): 043-931-5499 를 계좌번호로 검출 — 전화번호 모양이면 전화번호 (D-87)."""
+
+    def setUp(self):
+        self.d = Detector()
+
+    def types(self, t):
+        return [x.type_id for x in self.d.scan(t)]
+
+    def test_tel_shape_is_not_account(self):
+        for t in ["계좌 043-931-5499", "국민은행 043-931-5499", "환불 계좌 02-523-4567", "입금 031-2345-5678"]:
+            self.assertEqual(self.types(t), ["tel"], t)
+
+    def test_real_accounts_still_found(self):
+        for t in ["계좌 110-123-456789", "국민은행 123456-01-234567", "농협 302-1234-5678-91"]:
+            self.assertEqual(self.types(t), ["account"], t)
+
+    def test_exchange_first_digit(self):
+        self.assertEqual(self.types("전화 043-031-5499"), [])          # 국번 첫 자리 0 → 전화번호 아님
+        self.assertEqual(self.types("전화 02-123-4567"), [])           # 국번 첫 자리 1 → 특수번호(112·119 등)와 겹쳐 쓰지 않음
+        self.assertEqual(self.types("전화 02-523-4567"), ["tel"])
+
+
 if __name__ == "__main__":
     unittest.main()

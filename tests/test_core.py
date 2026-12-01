@@ -106,8 +106,8 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("01052345678"), [("mobile", "likely")])
         self.assertEqual(kinds("016-234-5678"), [("mobile", "likely")])
         self.assertEqual(kinds("+82 10-5234-5678"), [("mobile", "sure")])
-        self.assertEqual(kinds("자택 031-123-4567"), [("tel", "likely")])
-        self.assertEqual(kinds("02-1234-5678"), [("tel", "suspect")])
+        self.assertEqual(kinds("자택 031-523-4567"), [("tel", "likely")])
+        self.assertEqual(kinds("02-5234-5678"), [("tel", "suspect")])
         self.assertEqual(kinds("021234 5678"), [])
         self.assertEqual(kinds("대표번호 1588-1234"), [])
 
@@ -436,7 +436,7 @@ class HtmlAndNearContext(unittest.TestCase):
 
     def test_page_location_and_near_name(self):
         r = self._html('<div class="pf w0">' + "".join(f"<div>{t}</div>" for t in
-                       ["담당자", "사무관", "홍길동", "(02-1234-5678)", "배포"]) + "</div>")
+                       ["담당자", "사무관", "홍길동", "(02-5234-5678)", "배포"]) + "</div>")
         got = {(x["type_id"], x["location"], x["grade"]) for x in r["findings"]}
         self.assertEqual(got, {("name", "1쪽 3번째 줄", "likely"), ("tel", "1쪽 4번째 줄", "likely")})
 
