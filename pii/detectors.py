@@ -32,7 +32,7 @@ def _load_words(name: str) -> list[str]:
 SURNAMES = set(_load_words("surnames_ko.txt"))
 GIVEN_SYL = set(_load_words("given_syllables_ko.txt"))     # 문장 속 이름 규칙용 (D-61)
 COMMON2 = set(_load_words("common_nouns2_ko.txt"))           # 흔한 두 글자 명사 (D-61)
-NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처화")
+NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처화란")
 BANKS = [w for w in _load_words("banks_ko.txt")]
 
 # ------------------------------------------------------------------ 정규화 (3.1): 길이를 바꾸지 않는 1:1 치환 → 오프셋 유지
@@ -482,17 +482,22 @@ _JOSA1 = set("는가을를의에도와과로")      # '은'·'이'는 뺌 — �
 _STATUS_END = ("중", "됨", "함", "음", "에", "에서", "으로", "께")
 
 
+_VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "죠", "습", "는", "던", "던가")
+
+
 def plain_word(v: str) -> bool:
     """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
     흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
     if v in NAME_STOP or v in SENT_STOP or v in COMMON2:
         return True
+    if v.endswith(_VERB_END):          # 한다·합니다·하고 — 동사·형용사 어미로 끝나는 말 (이름 끝으로는 드묾)
+        return True
     for suf in _STATUS_END:          # 진행+중·반려+됨·정보+에: 앞부분이 흔한 낱말일 때만 (김대중 같은 이름은 그대로)
         stem = v[:-len(suf)]
         if v.endswith(suf) and len(stem) >= 2 and (stem in COMMON2 or stem in SENT_STOP or stem in NAME_STOP):
             return True
-    if len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1):
-        return True
+    if len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1 or v[2] in "은이"):
+        return True                    # 목록+은·공간+이·서명+란 ('은'·'이'는 앞부분이 흔한 명사일 때만 — 하은·지은은 그대로)
     return False
 
 
@@ -512,8 +517,7 @@ def near_name_ok(v: str) -> bool:
     '추진내용'·'기관명' 같은 머리글 칸을 이름으로 보지 않도록 문장 속 이름(D-61)과 같은 엄격한 판정을 쓴다.
     두 글자는 성 + 흔한 이름 글자이고 흔한 낱말이 아닐 때만."""
     if len(v) == 2:
-        return (v[0] in SURNAMES and v[1] in GIVEN_SYL and v not in NAME_STOP and v not in SENT_STOP
-                and v not in COMMON2)
+        return v[0] in SURNAMES and v[1] in GIVEN_SYL and not plain_word(v)
     return _sent_name_ok(v)
 
 
@@ -628,10 +632,23 @@ def sentence_names(text: str) -> list:
 
 
 def check_name(m, ctx):
+    """'성명: 홍길동'(쌍점) → 성씨로 시작하는 이름 모양이면 인정(흔한 낱말은 뺌).
+    '성명 홍길동'(띄어쓰기만) → 이름 글자까지 보는 엄격한 판정. '이름이나'처럼 붙어 있으면 조사·낱말로 보고
+    세 글자 이상만 엄격하게 (사용자 제보 2026-12-01: 이름이나·성명 추천·이름 한다, D-71)."""
     v = m.group("val")
-    if not is_korean_name(v):
+    sep = ctx.text[m.end("kw"):m.start("val")]
+    if ":" in sep or "：" in sep:
+        ok = is_korean_name(v)
+        why = "성씨 목록 일치"
+    elif sep:                          # 띄어쓰기만: 두 글자는 낱말과 구분이 어려워 세 글자 이상만 ('이름 모양'·'성명 표지')
+        ok = len(v) >= 3 and near_name_ok(v)
+        why = "성씨·이름 글자 일치"
+    else:
+        ok = len(v) >= 3 and near_name_ok(v)
+        why = "성씨·이름 글자 일치"
+    if not ok:
         return None
-    return "likely", [f"표지어 '{m.group('kw')}' 뒤", "성씨 목록 일치"], mask_name(v)
+    return "likely", [f"표지어 '{m.group('kw')}' 뒤", why], mask_name(v)
 
 
 def check_password(m, ctx):

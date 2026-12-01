@@ -49,5 +49,24 @@ class SentenceNameTest(unittest.TestCase):
         self.assertEqual([(x.masked, x.grade) for x in f], [("홍*동", "likely")])
 
 
+class PlainWordTest(unittest.TestCase):
+    """사용자 제보 오탐(D-70·D-71)이 다시 생기지 않게."""
+
+    def test_reported_words_not_names(self):
+        d = Detector()
+        for t in ["이름이나 소속을 PPTX에서", "성명 추천", "이름 한다", "성명: 위임인", "성명: 동기화", "성명: 승인",
+                  "성명: 반려", "성명: 정보에", "성명: 진행중", "이름 모양", "성명 표지"]:
+            self.assertEqual([f.masked for f in d.scan(t) if f.type_id == "name"], [], t)
+        for w in ["추진내용", "동기화", "반려", "승인"]:
+            self.assertEqual([f.masked for f in d.scan(w, near=["담당자"])], [], w)
+
+    def test_real_names_kept(self):
+        d = Detector()
+        for t, want in [("성명: 홍길동", "홍*동"), ("성명 홍길동", "홍*동"), ("성명: 이하은", "이*은"), ("성명: 김대중", "김*중"),
+                        ("성명: 남궁민수", "남**수"), ("성명: 이순", "이*"), ("신청인: 박은중", "박*중")]:
+            self.assertEqual([f.masked for f in d.scan(t) if f.type_id == "name"], [want], t)
+        self.assertEqual([f.masked for f in d.scan("홍길동", near=["담당자"])], ["홍*동"])
+
+
 if __name__ == "__main__":
     unittest.main()
