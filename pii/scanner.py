@@ -259,6 +259,8 @@ class Scanner:
         self.options: dict = {}
         self.state = "idle"          # idle / listing / scanning / done / cancelled
         self.current = ""
+        self.current_since = 0.0      # 지금 보여 주는 파일을 검사하기 시작한 시각
+        self.in_progress = 0          # 동시에 검사 중인 파일 수(작업자 여러 개)
         self.total = 0
         self.started_at = self.finished_at = 0.0
         self.listed = 0
@@ -456,7 +458,7 @@ class Scanner:
                         time.sleep(0.1)
                     if self.cancel_event.is_set():
                         break
-                    self.current = p
+                    self.current, self.current_since, self.in_progress = p, time.time(), 1
                     tick()
                     self._add(self._reuse(p) or scan_file(p, opts, control=self))
                     tick()
@@ -466,6 +468,7 @@ class Scanner:
                 with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
                     remaining = deque(paths)       # 아직 맡기지 않은 파일
                     pending: dict = {}             # 작업자에게 맡긴 파일
+                    started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
                     # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
                     queue_limit = workers * 2
                     while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
@@ -490,6 +493,18 @@ class Scanner:
                             time.sleep(0.1)
                             continue
                         done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                        # 화면의 '현재'는 끝난 파일이 아니라 지금 가장 오래 검사 중인 파일 (전에는 마지막으로 끝난 파일이
+                        # 남아, 금방 끝난 DRM 파일이 오래 걸리는 것처럼 보였음)
+                        now = time.time()
+                        for fut in pending:
+                            if fut not in started and fut.running():
+                                started[fut] = now
+                        for fut in done:
+                            started.pop(fut, None)
+                        live = [(t0, pending[f]) for f, t0 in started.items() if f in pending and f not in done]
+                        self.in_progress = len(live)
+                        if live:
+                            self.current_since, self.current = min(live)
                         for fut in done:
                             p = pending.pop(fut)
                             try:
@@ -501,7 +516,6 @@ class Scanner:
                                                    "findings": [], "truncated": False, "record_combos": 0,
                                                    "is_pii_file": False, "masked_count": 0, "sensitive": [],
                                                    "max_risk": "", "a_count": 0, "protected": False}, time.time()))
-                            self.current = p
                         tick()
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
@@ -531,7 +545,9 @@ class Scanner:
             done = len(self.files)
             found = sum(f["total"] for f in self.files)
         state = "paused" if (self.pause_event.is_set() and self.running) else self.state
-        return {"state": state, "current": self.current, "done": done, "total": self.total,
+        cur_secs = round(time.time() - self.current_since) if self.current_since and state in ("scanning", "paused") else 0
+        return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
+                "done": done, "total": self.total,
                 "listed": self.listed, "findings": found, "unreadable_dirs": len(self.unreadable_dirs),
                 "elapsed": round(self._elapsed(), 1)}
 

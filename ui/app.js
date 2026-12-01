@@ -338,7 +338,11 @@ const App = (window.App = {
       $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
     if (p.state === "paused" && !S.paused) setPausedUi(true);
-    if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) $("pNote").textContent = "현재: " + p.current;
+    if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) {
+      // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
+      $("pNote").textContent = (p.state === "listing" ? "찾는 중: " : "검사 중: ") + p.current +
+        (p.current_secs >= 3 ? ` (${secText(p.current_secs)}째)` : "") + (p.in_progress > 1 ? ` 외 ${fmt(p.in_progress - 1)}개 함께 검사 중` : "");
+    }
     if (p.unreadable_dirs) $("pNote").textContent += ` · 열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
     if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },

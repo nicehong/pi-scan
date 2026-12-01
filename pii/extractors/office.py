@@ -219,8 +219,12 @@ def hwpx_page_spans(xmls: list[str]):
                     cur = None
                 depth = max(0, depth - 1)
             elif depth == 1 and cur is not None:     # 본문 문단의 줄
-                paged = True
                 a = dict(_ATTR_NUM.findall(m.group(2) or ""))
+                if not seen:     # 문서 첫 줄에 '쪽의 첫 줄' 표시가 없으면 쪽 정보가 없는 파일 → '약 N쪽' (한글 HWP 실물 확인, D-66)
+                    paged = bool(int(a.get("flags", 0)) & PAGE_FIRST_LINE)
+                if not paged:
+                    seen = True
+                    continue
                 if int(a.get("flags", 0)) & PAGE_FIRST_LINE:
                     if seen:
                         page += 1

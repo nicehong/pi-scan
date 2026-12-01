@@ -302,13 +302,10 @@ def hwp_flags(file_header: bytes) -> dict:
 
 
 def _map_pos(idx, textpos: int) -> int:
-    out = 0
-    for wi, o in idx:
-        if wi <= textpos:
-            out = o
-        else:
-            break
-    return out
+    """idx 는 원래 칸 번호 순으로 정렬돼 있으므로 이분 탐색 (전에는 줄마다 처음부터 훑어 큰 문단에서 느렸음)."""
+    import bisect
+    k = bisect.bisect_right(idx, (textpos, float("inf"))) - 1
+    return idx[k][1] if k >= 0 else 0
 
 
 def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
@@ -317,6 +314,7 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
     줄 배치 정보는 문단 글자 뒤에 오므로, 문단 하나를 다음 문단 머리가 나올 때까지 잡아 두었다가 내보낸다."""
     pno = rid = 0
     page, seen, paged = 1, False, False
+    decided = False             # 문서 첫 줄에 '쪽의 첫 줄' 표시가 있어야 쪽 정보가 있는 파일 (실제 한글 2005 등은 없음)
     top_page = 1
     pending = None              # [문단 번호, 글자, 칸 번호 표, 쪽 표시, 본문 문단인지]
 
@@ -336,13 +334,20 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
             return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks)
         return Segment(f"{n}번째 문단", t, rid, "문단", pages=approx, pages_approx=True)
 
+    total = sum(len(x) for x in sections)
     for raw in sections:
         if compressed:
             try:
                 raw = zlib.decompress(raw, -15)
             except zlib.error:
-                raise CannotScan("파일이 손상되었거나 열 수 없음")
+                raise CannotScan("본문을 풀 수 없음 — DRM 등으로 암호화되었거나 손상된 문서")
+        first = True
         for tag, level, body in hwp_records(raw):
+            if first:
+                first = False
+                # 정상 본문 구역은 늘 문단 머리 레코드(레벨 0)로 시작한다 → 아니면 뒤섞인 내용(DRM 등)
+                if tag != HWPTAG_PARA_HEADER or level != 0:
+                    raise CannotScan("본문을 해석할 수 없음 — DRM 등으로 암호화되었거나 손상된 문서")
             if tag == HWPTAG_PARA_HEADER:
                 seg = flush()
                 if seg is not None:
@@ -355,7 +360,11 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
             elif tag == HWPTAG_PARA_TEXT and pending is not None:
                 pending[1], pending[2] = hwp_para_text_map(body)
             elif tag == HWPTAG_PARA_LINE_SEG and pending is not None and pending[4]:
-                paged = True
+                if not decided:
+                    decided = True
+                    paged = len(body) >= 36 and bool(struct.unpack_from("<I", body, 32)[0] & PAGE_FIRST_LINE)
+                if not paged:
+                    continue
                 for k in range(len(body) // 36):
                     textpos = struct.unpack_from("<I", body, k * 36)[0]
                     flags = struct.unpack_from("<I", body, k * 36 + 32)[0]
@@ -372,6 +381,8 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
     seg = flush()
     if seg is not None:
         yield seg
+    if pno == 0 and total > 1024:     # 본문은 있는데 문단을 하나도 못 찾음 → 뒤섞인 내용(DRM 등)
+        raise CannotScan("본문을 해석할 수 없음 — DRM 등으로 암호화되었거나 손상된 문서")
 
 
 def extract_hwp(path: str, settings: dict):
@@ -379,9 +390,10 @@ def extract_hwp(path: str, settings: dict):
         import olefile
     except ImportError:
         raise CannotScan("HWP 구성요소(olefile)가 없음")
-    if not olefile.isOleFile(path):
+    try:          # 파일을 한 번만 연다(DRM 프로그램은 파일을 열 때마다 끼어들어 느릴 수 있음)
+        ole = olefile.OleFileIO(path)
+    except Exception:                      # 올레 형식이 아니거나 손상(olefile 은 판마다 예외 종류가 다름)
         raise CannotScan("파일이 손상되었거나 한글(HWP) 문서가 아님")
-    ole = olefile.OleFileIO(path)
     try:
         if not ole.exists("FileHeader"):
             raise CannotScan("한글(HWP) 문서 구조가 아님")
