@@ -514,6 +514,11 @@ VEHICLE_CHARS = "가나다라마거너더러머버서어저고노도로모보소
 
 def check_vehicle(m, ctx):
     raw = m.group(0)
+    head = re.match(r"\d+", raw).group(0)
+    if len(head) == 2 and head == "00":
+        # 두 자리 차종 분류기호는 승용 01-69·승합 70-79·화물 80-97·특수 98-99
+        # (「자동차 등록번호판 등의 기준에 관한 고시」 제5조제1항 단서) → '00' 은 번호판이 아님 (D-89)
+        return None
     kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
     ev = ["번호판 형식"]
     if kw:
