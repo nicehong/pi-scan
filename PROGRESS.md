@@ -165,3 +165,7 @@
 - 완료: ③ 명령줄 결과 코드(D-57, tests/test_cli.py) · ⑥ 작은 설치판 PI-Scan_Setup_<버전>_slim.exe(D-58, Windows 빌드로 확인 필요) · ① 지난 결과 보관·[지난 결과 열기]·닫기 확인(D-59, pii/session_store.py) · ② 바뀐 파일만 다시 검사(D-60) — tests/test_session.py 5건, 브라우저 화면 확인(Playwright)
 - 버전 0.5.10 으로 올림. 시험 121건 통과. 빌드는 사용자 지시 때(아직 안 함)
 - 다음: 사용자 지시 시 0.5.10 Windows 빌드 → 설치 확인(T-13) → 릴리스
+
+## 개선 묶음 2 (2026-12-01 사용자 지시: 4·9·10번) — 진행 기록
+- 순서: ④ 문장 속 이름(직위·역할어 앞뒤) → ⑨ 보고용 한 장 요약(PDF) → ⑩ Windows 실제 화면 자동 시험(빌드 작업에 추가). 빌드는 지시 때
+- 완료: ④ 문장 속 이름(D-61, tests/test_names.py, tools/name_eval·name_rule_check.py, 사전 given_syllables_ko·common_nouns2_ko) — 정확도 시험 변화 없음, 성능 차이 없음

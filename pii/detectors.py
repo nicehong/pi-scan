@@ -30,6 +30,9 @@ def _load_words(name: str) -> list[str]:
 
 
 SURNAMES = set(_load_words("surnames_ko.txt"))
+GIVEN_SYL = set(_load_words("given_syllables_ko.txt"))     # 문장 속 이름 규칙용 (D-61)
+COMMON2 = set(_load_words("common_nouns2_ko.txt"))           # 흔한 두 글자 명사 (D-61)
+NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처")
 BANKS = [w for w in _load_words("banks_ko.txt")]
 
 # ------------------------------------------------------------------ 정규화 (3.1): 길이를 바꾸지 않는 1:1 치환 → 오프셋 유지
@@ -477,6 +480,116 @@ def is_korean_name(v: str) -> bool:
     return v[0] in SURNAMES
 
 
+# ------------------------------------------------------------------ 문장 속 이름 (D-61)
+# "홍길동 주무관", "담당 홍길동", "홍길동님" 처럼 표지어("성명:")나 표 열 제목 없이 문장에 쓴 이름.
+# 성씨 목록이 넓어(126개) 흔한 낱말도 성씨로 시작하므로 '의심'으로 두고, 같은 줄에 연락처가 있거나
+# 앞뒤 모두 직위·역할어가 있을 때만 '가능성 높음'으로 올린다. 오탐 측정: tools/name_rule_check.py
+PERSON_TITLES = ("주무관", "사무관", "서기관", "부이사관", "이사관", "연구관", "연구사", "행정관", "조사관", "감사관", "전문관",
+                 "주사보", "주사", "과장", "팀장", "국장", "실장", "부장", "차장", "대리", "주임", "사원", "연구원", "선임연구원",
+                 "책임연구원", "수석연구원", "전임연구원", "교수", "부교수", "조교수", "박사", "위원장", "부위원장", "원장",
+                 "부원장", "단장", "센터장", "본부장", "소장", "대표이사", "이사장", "기자", "변호사", "노무사", "세무사",
+                 "회계사", "법무사", "간호사", "선생님", "강사", "씨")
+ROLE_BEFORE = ("담당", "작성자", "작성", "문의", "연구책임자", "책임자", "발표자", "보고자", "기안자", "검토자",
+               "결재자", "승인자", "확인자", "수신자", "발신자", "참석자", "신청자", "제출자", "대리인", "강사")
+_JOSA = r"(?:님)?(?:께서|에게|한테|께|은|는|이|가|을|를|의|과|와|도|으로|로|이며|이고|입니다|이다|만)?(?=[^가-힣]|$)"
+# 직위어를 먼저 찾고(빠름) 그 바로 앞 낱말만 본다
+SENT_TITLE = re.compile(r"(?<=[가-힣])[ \t]+(?P<kw>" + "|".join(sorted(map(re.escape, PERSON_TITLES), key=len, reverse=True)) + r")" + _JOSA)
+_PREV_WORD = re.compile(r"(?<![가-힣])[가-힣]{3,4}$")
+SENT_NIM = re.compile(r"(?<=[가-힣])님" + _JOSA[len("(?:님)?"):])
+SENT_ROLE = re.compile(r"(?P<kw>" + "|".join(sorted(map(re.escape, ROLE_BEFORE), key=len, reverse=True)) +
+                       r")(?:[ \t]*[:：][ \t]*|[ \t]+)(?P<word>[가-힣]{2,6})(?P<tail>[ \t]+(?:" +
+                       "|".join(sorted(map(re.escape, PERSON_TITLES), key=len, reverse=True)) + r")" + _JOSA + r")?(?=[^가-힣]|$)")
+_JOSA_WORDS = ("께서", "에게", "한테", "으로", "이며", "이고", "입니다", "이다", "께", "은", "는", "이", "가", "을", "를", "의",
+               "과", "와", "도", "로", "만", "님")
+SENT_GATE = re.compile("|".join(sorted(map(re.escape, PERSON_TITLES + ROLE_BEFORE + ("님",)), key=len, reverse=True)))
+# 성씨로 시작하지만 이름이 아닌 흔한 낱말 (문장 규칙에만 적용; 측정으로 보탬)
+SENT_STOP = NAME_STOP | {
+    "공무원", "연구원", "관리자", "사용자", "담당자", "책임자", "신청자", "부서장", "기관장", "작성자", "실무자", "대상자", "이용자",
+    "고객", "가장", "전체", "전부", "모든", "모두", "각각", "해당", "다른", "같은", "이번", "지난", "다음", "향후", "기존", "신규",
+    "우리", "저희", "본인", "상기", "하기", "위의", "아래", "이상", "이하", "이전", "이후", "현재", "최근", "당시", "당일", "금일",
+    "사항", "방법", "내용", "결과", "자료", "문서", "파일", "양식", "서식", "업무", "부서", "기관", "회사", "센터", "본부", "사무",
+    "인사", "총무", "홍보", "감사", "예산", "회계", "법무", "기술", "개발", "연구", "교육", "행정", "민원", "시설", "안전", "보안",
+    "정보", "전산", "통계", "경영", "재무", "구매", "계약", "영업", "마케팅", "고객지원", "기획조정", "정보화", "디지털", "인공지능",
+    "시장", "국회", "정부", "부처", "공공", "민간", "외부", "내부", "현장", "본사", "지사", "지점", "학교", "병원", "대학",
+    "공동", "주관", "주무", "소관", "관계", "관련", "유관", "상위", "하위", "선임", "후임", "전임", "신임", "명예", "객원", "초빙",
+    "수석", "책임", "선임", "전문", "일반", "임시", "기간제", "정규", "계약직", "파견", "외국", "한국", "국내", "해외", "세계",
+    "사업", "과제", "회의", "보고", "보고서", "검토", "확인", "결재", "승인", "요청", "제출", "작성", "수정", "배포", "공지",
+    "문의", "연락", "전화", "메일", "번호", "주소", "부탁", "감사합니다", "안녕", "고맙", "수고", "축하", "환영", "소개",
+    "모집", "채용", "선발", "임명", "위촉", "발령", "승진", "전보", "퇴직", "휴직", "복직", "신청", "접수", "처리", "완료",
+    "방문", "참석", "참여", "출장", "회신", "답변", "질문", "의견", "검사", "점검", "조사", "분석", "평가", "심사", "관리",
+    "운영", "지원", "협력", "협조", "조정", "총괄", "기획", "전략", "정책", "제도", "법령", "규정", "지침", "기준", "원칙",
+    "시스템", "프로그램", "서비스", "플랫폼", "데이터", "설정", "화면", "결정", "구현", "시험", "기록", "변경", "추가",
+    "연구소", "위원회", "사무국", "사무처", "비서실", "대변인", "대표", "이사", "위원", "부장", "과장", "팀장", "국장", "실장",
+    "원장", "단장", "소장", "사장", "회장", "의장", "총장", "학장", "교장", "장관", "차관", "청장", "시장님", "구청장", "군수",
+    "도지사", "선생", "기자", "강사", "교수", "박사", "석사", "학사", "변호사", "의사", "간호사", "약사", "주임", "대리", "사원",
+    "주사", "주무관", "사무관", "서기관", "연구관", "연구사", "행정관", "조사관", "감사관", "전문관", "어머", "아버", "할머",
+    "할아버", "고객님", "회원", "회원님", "문화재", "최우수", "우수상", "최우선", "주민", "시민", "국민", "학생", "학부모", "보호자", "환자", "직원", "임원", "구성원",
+}
+
+
+# 이름 끝으로는 드문 어미·명사형 끝 글자 ("하세요", "합니다", "알림" 등)
+_SENT_END = ("들", "요", "다", "고", "며", "면", "게", "까", "데", "죠", "음", "함", "됨", "습", "니다")
+
+
+def _sent_name_ok(v: str) -> bool:
+    """문장 속 이름: 성(1자) + 이름 2자, 또는 두 글자 성 + 이름 2자. 이름 두 글자가 모두 흔한 이름 글자여야 한다.
+    두 글자 이름(성+1자)은 흔한 낱말과 가를 수 없어 문장 속 규칙으로는 찾지 않는다."""
+    if v in SENT_STOP or v.endswith(_SENT_END) or not re.fullmatch(r"[가-힣]{3,4}", v):
+        return False
+    if len(v) == 4:
+        sur, given = v[:2], v[2:]
+    else:
+        sur, given = v[0], v[1:]
+    if len(v) == 3 and v[:2] in COMMON2 and v[2] in NOUN_SUFFIX:   # 정보원·신청인·소비자·공정성 …
+        return False
+    return sur in SURNAMES and given[0] in GIVEN_SYL and given[1] in GIVEN_SYL
+
+
+def sentence_names(text: str) -> list:
+    """문장 속 이름 후보 → [(start, end, grade, evidence, masked)]."""
+    if not SENT_GATE.search(text):
+        return []
+    found: dict = {}
+
+    def add(s, e, v, ev, strong):
+        old = found.get((s, e))
+        if old:
+            old[1].extend(x for x in ev if x not in old[1])
+            old[2] = old[2] or strong
+        else:
+            found[(s, e)] = [v, list(ev), strong]
+
+    for m in SENT_TITLE.finditer(text):
+        lo = max(0, m.start() - 5)
+        pw = _PREV_WORD.search(text, lo, m.start())
+        if pw and _sent_name_ok(pw.group()):
+            add(pw.start(), pw.end(), pw.group(), [f"뒤에 직위·호칭 '{m.group('kw')}'"], False)
+    for m in SENT_NIM.finditer(text):
+        pw = _PREV_WORD.search(text, max(0, m.start() - 4), m.start())
+        if pw and _sent_name_ok(pw.group()):
+            add(pw.start(), pw.end(), pw.group(), ["뒤에 호칭 '님'"], False)
+    for m in SENT_ROLE.finditer(text):
+        if m.start() and "가" <= text[m.start() - 1] <= "힣":     # 낱말 가운데(정보화담당관실 등)는 역할어가 아님
+            continue
+        w, tail = m.group("word"), m.group("tail")
+        # 낱말 끝이 조사일 수 있음: '방법은'(방법+은)은 버리고 '정다은'은 이름으로. 조사를 뗀 형태가 흔한 낱말이면 버림.
+        if any(w.endswith(j) and w[:-len(j)] in SENT_STOP for j in _JOSA_WORDS):
+            continue
+        stripped = [w[:-len(j)] for j in _JOSA_WORDS if w.endswith(j) and len(w) - len(j) >= 2]
+        # 이름 끝 글자로 흔한 조사 모양은 '은'(다은·지은)뿐 — 그 밖의 조사로 끝나면 조사를 뗀 형태만 본다
+        opts = ([w] if not stripped or w.endswith("은") else []) + stripped
+        v = next((o for o in opts if _sent_name_ok(o)), None)
+        if not v:
+            continue
+        s0 = m.start("word")
+        # 뒤에 직위가 있으면 직위 근거는 위 규칙(SENT_TITLE)이 이미 적었으므로 역할어만 보태고 '가능성 높음'으로
+        add(s0, s0 + len(v), v, [f"앞에 역할어 '{m.group('kw')}'"], bool(tail))
+    out = []
+    for (s, e), (v, ev, strong) in found.items():
+        out.append((s, e, "likely" if strong else "suspect", ev + ["성씨 목록 일치", "문장 속 이름 (오탐일 수 있음)"], mask_name(v)))
+    return out
+
+
 def check_name(m, ctx):
     v = m.group("val")
     if not is_korean_name(v):
@@ -768,6 +881,15 @@ class Detector:
                                       "likely", [f"{'바로 ' if dist == 1 else ''}앞 줄 표지어 '{kw}'", "성씨 목록 일치"],
                                       mask_name(val)))
                         break
+        # 문장 속 이름 (D-61): 같은 줄에 연락처(휴대전화·전화·이메일)가 있으면 '가능성 높음'
+        if "name" in self.enabled:
+            sn = sentence_names(text)
+            if sn:
+                contact = any(c[3] in ("mobile", "tel", "email") for c in cands)
+                for s, e, grade, ev, masked in sn:
+                    if contact and grade == "suspect":
+                        grade, ev = "likely", ev[:-1] + ["같은 줄에 연락처"]
+                    cands.append((GRADE_ORDER[grade], -TYPE_MAP["name"].rank, -(e - s), "name", s, e, grade, ev, masked))
         if cells:
             for tid, s, e, grade, ev, masked in header_cells(text, cells):
                 if tid in self.enabled:

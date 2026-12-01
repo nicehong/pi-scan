@@ -1,0 +1,53 @@
+"""문장 속 이름 (D-61). 합성 이름·합성 문장만."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pii.detectors import Detector, sentence_names  # noqa: E402
+
+
+def names(text):
+    return [(text[s:e], g) for s, e, g, *_ in sentence_names(text)]
+
+
+class SentenceNameTest(unittest.TestCase):
+    def test_found(self):
+        cases = {
+            "정보화담당관실 최지훈 사무관이 발표했다.": [("최지훈", "suspect")],
+            "담당 김철수가 처리합니다": [("김철수", "suspect")],
+            "작성자: 정다은": [("정다은", "suspect")],          # 이름 끝 '은'은 조사로 떼지 않음
+            "박민수님께서 오셨습니다": [("박민수", "suspect")],
+            "홍길동 씨는 참석했다": [("홍길동", "suspect")],
+            "남궁현우 과장님께": [("남궁현우", "suspect")],      # 두 글자 성
+            "담당: 이영희 과장": [("이영희", "likely")],         # 앞 역할어 + 뒤 직위
+        }
+        for text, want in cases.items():
+            self.assertEqual(names(text), want, text)
+
+    def test_not_found(self):
+        for text in ["작성 방법은 아래와 같습니다", "문의 사항이 있으면", "가장 대표적인 사례", "인사 팀장이 결정",
+                     "담당 부서는", "문의하세요", "선생님께 드림", "정보원 과장이 보고", "신청인 씨는", "소비자님께",
+                     "담당 차량을 확인", "가나다라홍길동 과장", "정보화담당관실 최지훈", "보고 홍길동",
+                     "공정성 팀장이", "문화재 과장이"]:
+            self.assertEqual(names(text), [], text)
+
+    def test_grade_with_contact(self):
+        f = [x for x in Detector().scan("회의 결과는 홍길동 주무관(010-2345-6789)에게 문의") if x.type_id == "name"]
+        self.assertEqual([(x.masked, x.grade) for x in f], [("홍*동", "likely")])
+        self.assertIn("같은 줄에 연락처", f[0].evidence)
+
+    def test_off_when_name_disabled(self):
+        f = Detector(enabled=["mobile"]).scan("홍길동 주무관(010-2345-6789)")
+        self.assertEqual([x.type_id for x in f], ["mobile"])
+
+    def test_marker_rule_unchanged(self):
+        f = [x for x in Detector().scan("성명: 홍길동") if x.type_id == "name"]
+        self.assertEqual([(x.masked, x.grade) for x in f], [("홍*동", "likely")])
+
+
+if __name__ == "__main__":
+    unittest.main()
