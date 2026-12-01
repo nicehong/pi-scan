@@ -69,9 +69,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
-          $setup = Get-ChildItem installer/Output/*.exe | Select-Object -First 1
+          $setups = @(Get-ChildItem installer/Output/*.exe | ForEach-Object { $_.FullName })   # 일반판·작은판(slim)
           $zip = "PI-Scan_$($env:TAG.TrimStart('v'))_portable.zip"
           Compress-Archive -Path dist/PI-SCAN/* -DestinationPath $zip -CompressionLevel Optimal
-          $lines = foreach ($f in @($setup.FullName, (Resolve-Path $zip).Path)) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
+          $all = $setups + @((Resolve-Path $zip).Path)
+          $lines = foreach ($f in $all) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
           $lines | Set-Content -Encoding utf8 SHA256SUMS.txt
-          gh release upload $env:TAG $setup.FullName $zip SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
+          gh release upload $env:TAG @all SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY

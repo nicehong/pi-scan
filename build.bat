@@ -72,12 +72,14 @@ if not exist "%ISCC%" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not exist "%ISCC%" set "ISCC=%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe"
 if exist "%ISCC%" (
   "%ISCC%" /DAppVersion=%VERSION% installer\pi-scan.iss || goto :err
+  rem 작은 설치판: WebView2 설치본 제외 (Windows 11 등 WebView2 가 이미 있는 PC 용, D-58)
+  "%ISCC%" /DAppVersion=%VERSION% /DNoWebView2 installer\pi-scan.iss || goto :err
 ) else (
   echo   ! Inno Setup 6 이 없어 설치 파일 단계를 건너뜁니다. dist\PI-SCAN 폴더는 그대로 쓸 수 있습니다.
 )
 
 rem 크기 기록 (설계서 11장: 설치 파일 크기와 설치 후 용량)
-powershell -NoProfile -Command "$d=(Get-ChildItem -Recurse '%DIST%' | Measure-Object Length -Sum).Sum/1MB; $s=0; if (Test-Path 'installer\Output\PI-Scan_Setup_%VERSION%.exe') { $s=(Get-Item 'installer\Output\PI-Scan_Setup_%VERSION%.exe').Length/1MB }; ('설치 후 용량(dist): {0:N1} MB, 설치 파일: {1:N1} MB' -f $d,$s) | Tee-Object build\build_report.txt"
+powershell -NoProfile -Command "$d=(Get-ChildItem -Recurse '%DIST%' | Measure-Object Length -Sum).Sum/1MB; $f='installer\Output\PI-Scan_Setup_%VERSION%.exe'; $g='installer\Output\PI-Scan_Setup_%VERSION%_slim.exe'; $s=0; $t=0; if (Test-Path $f) { $s=(Get-Item $f).Length/1MB }; if (Test-Path $g) { $t=(Get-Item $g).Length/1MB }; ('설치 후 용량(dist): {0:N1} MB, 설치 파일: {1:N1} MB, 작은 설치판(WebView2 제외): {2:N1} MB' -f $d,$s,$t) | Tee-Object build\build_report.txt"
 echo.
 echo 완료: %DIST%\PI-SCAN.exe
 exit /b 0

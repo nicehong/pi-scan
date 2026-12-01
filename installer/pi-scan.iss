@@ -17,7 +17,12 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
+#ifdef NoWebView2
+; 작은 설치판(D-58): WebView2 오프라인 설치본을 넣지 않는다 — Windows 11·WebView2 가 이미 있는 PC 용
+OutputBaseFilename=PI-Scan_Setup_{#AppVersion}_slim
+#else
 OutputBaseFilename=PI-Scan_Setup_{#AppVersion}
+#endif
 SetupIconFile=pi-scan.ico
 UninstallDisplayIcon={app}\PI-SCAN.exe
 Compression=lzma2/max
@@ -39,7 +44,9 @@ Name: "desktopicon"; Description: "바탕 화면에 바로가기 만들기"; Gro
 
 [Files]
 Source: "..\dist\PI-SCAN\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifndef NoWebView2
 Source: "redist\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Check: NeedsWebView2
+#endif
 
 [Icons]
 Name: "{group}\PI-Scan"; Filename: "{app}\PI-SCAN.exe"
@@ -70,5 +77,9 @@ function WebView2InstallerExists(): Boolean;
 begin
   Result := FileExists(ExpandConstant('{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe'));
   if NeedsWebView2() and (not Result) then
+#ifdef NoWebView2
+    MsgBox('이 PC에는 WebView2 런타임이 없습니다. 이 작은 설치판에는 WebView2가 들어 있지 않아 PI-Scan 화면이 열리지 않을 수 있습니다.' + #13#10 + 'WebView2가 들어 있는 일반 설치판(PI-Scan_Setup_{#AppVersion}.exe)으로 설치하거나, Microsoft Edge WebView2 런타임을 설치해 주세요.', mbInformation, MB_OK);
+#else
     MsgBox('WebView2 런타임이 없어 PI-Scan 화면이 열리지 않을 수 있습니다. Microsoft Edge WebView2 런타임을 설치해 주세요.', mbInformation, MB_OK);
+#endif
 end;

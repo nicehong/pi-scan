@@ -11,6 +11,7 @@ PC에 저장된 문서·데이터 파일에서 개인정보를 찾아 **어느 �
 | 방법 | 설명 |
 |---|---|
 | 설치 파일 | `PI-Scan_Setup_<버전>.exe` 실행 → 관리자 권한 없이 `%LOCALAPPDATA%\Programs\PI-SCAN` 에 설치, 시작 메뉴·바탕화면 바로가기와 제거 프로그램 제공. WebView2 런타임이 없으면 함께 들어 있는 설치본을 실행 |
+| 작은 설치 파일 | `PI-Scan_Setup_<버전>_slim.exe` — WebView2 런타임 설치본을 뺀 판(줄어든 크기는 빌드 기록에 표시). Windows 11 처럼 WebView2 가 이미 있는 PC 용. 없으면 설치 중 안내하고 일반 설치 파일을 쓰도록 알림 |
 | 폴더 그대로 | 빌드 결과 `dist\PI-SCAN` 폴더를 복사해 `PI-SCAN.exe` 실행 |
 | 소스 실행 | Python 3.12 → `pip install -r requirements.txt` → `python app.py` (개발용 브라우저 화면: `python app.py --browser`) |
 
@@ -68,6 +69,8 @@ python cli.py ~/문서 -o 결과.xlsx  # 명령줄 검사
 ```
 python cli.py D:\업무자료 -o 결과.xlsx [--min-grade likely] [--workers 4] [--types rrn,mobile]
 ```
+
+결과 코드(배치 파일·점검 스크립트에서 `%ERRORLEVEL%`·`$?` 로 확인): **0** 개인정보 없음, **1** 개인정보 있음(검출 또는 확인 필요 파일이 1개 이상), **2** 오류(경로 없음·잘못된 옵션·검사 실패·취소).
 
 ## 3. 탐지 항목과 분류 (위험도)
 
