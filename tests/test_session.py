@@ -163,6 +163,25 @@ class SessionTest(unittest.TestCase):
             shutil.rmtree(empty, ignore_errors=True)
         self.assertEqual(len(session_store.load()["files"]), 3)     # 빈 결과로 덮어쓰지 않음
 
+    def test_close_right_after_scan_waits_for_save(self):
+        """검사가 끝나자마자 닫으면, 뒤에서 하던 보관이 끝날 때까지 기다리고 묻지 않는다."""
+        api = app.Api("browser")
+        real = session_store.save
+
+        def slow(snapshot):
+            time.sleep(1.0)
+            return real(snapshot)
+        session_store.save = slow
+        try:
+            r = api.start_scan([self.d], dict(cfg.load(), workers=1))
+            self.assertTrue(r.get("ok"), r)
+            while api._scanner.state not in ("done", "cancelled") or api._scanner.running and not api._save_thread:
+                time.sleep(0.01)
+            self.assertEqual(api.close_warning(), "")
+            self.assertTrue(os.path.exists(session_store.path()))
+        finally:
+            session_store.save = real
+
     def test_close_warning(self):
         api = app.Api("browser")
         self.assertEqual(api.close_warning(), "")

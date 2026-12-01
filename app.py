@@ -162,8 +162,12 @@ class Api:
         if self._enc_running():
             return ("암호화 보관이 진행 중입니다. 지금 닫으면 만들던 압축 파일이 덜 만들어진 채 남거나, "
                     "원본 삭제 단계라면 일부 파일만 지워질 수 있습니다.\n\n그래도 닫을까요?")
+        if self._scanner.running and self._scanner.state in ("done", "cancelled"):
+            self._scanner.wait(5)          # 검사는 끝났고 마무리(결과 알림·보관 시작) 중 — 잠깐 기다림
         if self._scanner.running:
             return "검사가 진행 중입니다. 닫으면 검사를 멈추며, 지금까지의 결과는 보관되지 않을 수 있습니다.\n\n그래도 닫을까요?"
+        if self._unsaved and cfg.load().get("keep_last_result", True):
+            self._flush_save(15)           # 뒤에서 보관 중이면 끝날 때까지 (끝나자마자 닫을 때 잘못 묻던 문제, 0.5.14 화면 시험)
         if self._unsaved:
             return ("검사 결과를 보관하지 않도록 설정되어 있고 엑셀 등으로 저장하지도 않았습니다. "
                     "닫으면 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
