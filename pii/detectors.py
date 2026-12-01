@@ -292,15 +292,41 @@ def _luhn(d: str) -> bool:
     return s % 10 == 0
 
 
+def card_brand(d: str):
+    """카드 발급사 식별번호(IIN, ISO/IEC 7812 앞자리)와 자리 수로 본 카드 종류. 맞는 것이 없으면 None (D-88).
+    국내 전용 카드는 9 로 시작하는 16자리(ISO/IEC 7812 의 국가 배정 9 계열)."""
+    n = len(d)
+    p2, p3, p4 = int(d[:2]), int(d[:3]), int(d[:4])
+    if d[0] == "4" and n in (13, 16, 19):
+        return "비자(VISA)"
+    if (51 <= p2 <= 55 or 2221 <= p4 <= 2720) and n == 16:
+        return "마스터카드"
+    if p2 in (34, 37) and n == 15:
+        return "아메리칸 익스프레스"
+    if 3528 <= p4 <= 3589 and 16 <= n <= 19:
+        return "JCB"
+    if (300 <= p3 <= 305 or p2 in (36, 38, 39)) and 14 <= n <= 19:
+        return "다이너스"
+    if (d.startswith("6011") or 644 <= p3 <= 649 or p2 == 65) and 16 <= n <= 19:
+        return "디스커버"
+    if p2 == 62 and 16 <= n <= 19:
+        return "은련(UnionPay)"
+    if d[0] == "9" and n == 16:
+        return "국내 전용"
+    return None
+
+
 def check_card(m, ctx):
     raw = m.group(0)
     d = digits(raw)
     if not 13 <= len(d) <= 19 or not _luhn(d) or len(set(d)) < 4 or _neg(ctx, m):
         return None
-    has_sep = not raw.isdigit()
-    if not has_sep and (d[0] not in "3456" and not d.startswith("9")):
+    brand = card_brand(d)
+    if brand is None:
+        # Luhn 은 아무 숫자나 10분의 1 은 통과하므로, 카드 종류별 앞자리·자리 수가 맞아야 카드번호로 본다 (사용자 지시 2026-12-01, D-88)
         return None
-    ev = ["카드번호 형식", "Luhn 검증 통과"]
+    has_sep = not raw.isdigit()
+    ev = ["카드번호 형식", "Luhn 검증 통과", f"카드 종류 {brand} (앞자리·자리 수 일치)"]
     kw = ctx.keyword("card", ("카드", "결제", "card"), m.start(), m.end())
     if kw:
         ev.append(kw)

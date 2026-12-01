@@ -135,5 +135,24 @@ class TelVsAccountTest(unittest.TestCase):
         self.assertEqual(self.types("전화 02-523-4567"), ["tel"])
 
 
+class CardBrandTest(unittest.TestCase):
+    """신용카드: Luhn 에 더해 카드 종류별 앞자리(IIN)·자리 수가 맞아야 함 (사용자 지시 2026-12-01, D-88)."""
+
+    def setUp(self):
+        self.d = Detector()
+
+    def test_brands(self):
+        from pii.detectors import card_brand
+        for n, b in [("5409123456789011", "마스터카드"), ("4123456789012349", "비자(VISA)"), ("378282246310005", "아메리칸 익스프레스"),
+                     ("3569123456789012", "JCB"), ("6212345678901232", "은련(UnionPay)"), ("9410123456789010", "국내 전용"),
+                     ("2221001234567896", "마스터카드")]:
+            self.assertEqual(card_brand(n), b, n)
+            self.assertEqual([x.type_id for x in self.d.scan("카드 " + n)], ["card"], n)
+
+    def test_luhn_only_is_not_card(self):
+        for n in ["1234-5678-9012-3452", "8123-4567-8901-2340", "7012-3456-7890-1232", "3712-3456-7890-1234"]:   # 마지막: 37 인데 16자리
+            self.assertNotIn("card", [x.type_id for x in self.d.scan("카드 " + n)], n)
+
+
 if __name__ == "__main__":
     unittest.main()
