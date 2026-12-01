@@ -22,7 +22,7 @@ _POOL_MAX = 200_000         # 지나치게 커지지 않게 (열 제목 등은 �
 
 def _share(v):
     if isinstance(v, list):
-        v = tuple(_share(a) for a in v)
+        v = tuple(_POOL.get(a, a) if isinstance(a, str) else a for a in v)
     elif not isinstance(v, (str, tuple)):
         return v
     got = _POOL.get(v)
@@ -33,21 +33,77 @@ def _share(v):
     return v
 
 
+def _vh(v):
+    if v and isinstance(v, str) and len(v) % 2 == 0:
+        try:
+            return bytes.fromhex(v)
+        except ValueError:
+            pass
+    return v
+
+
 class CFinding(Mapping):
     __slots__ = KEYS
 
     def __init__(self, d: dict):
+        g, M, sh = d.get, _MISSING, _share
+        self.type_id = sh(g("type_id", M))
+        self.type_name = sh(g("type_name", M))
+        self.category = sh(g("category", M))
+        self.grade = sh(g("grade", M))
+        self.masked = g("masked", M)
+        self.evidence = sh(g("evidence", M))
+        self.location = g("location", M)
+        self.column = sh(g("column", M))
+        self.record_id = g("record_id", M)
+        self.start = g("start", M)
+        self.end = g("end", M)
+        self.sensitive_tags = sh(g("sensitive_tags", M))
+        self.combo = g("combo", M)
+        self.risk = sh(g("risk", M))
+        self.vh = _vh(g("vh", M))
+        self.fp = sh(g("fp", M))
+        self.zi = g("zi", M)
+
+    @classmethod
+    def from_row(cls, r: list):
+        """보관본의 한 줄(칸 이름 없이 KEYS 순서의 값, 없는 칸은 null) → 검출 (D-79)."""
+        self = cls.__new__(cls)
+        M, sh = _MISSING, _share
+        n = None
+        self.type_id = sh(r[0])
+        self.type_name = sh(r[1])
+        self.category = sh(r[2])
+        self.grade = sh(r[3])
+        self.masked = r[4]
+        self.evidence = M if r[5] is n else sh(r[5])
+        self.location = r[6]
+        self.column = M if r[7] is n else sh(r[7])
+        self.record_id = M if r[8] is n else r[8]
+        self.start = M if r[9] is n else r[9]
+        self.end = M if r[10] is n else r[10]
+        self.sensitive_tags = M if r[11] is n else sh(r[11])
+        self.combo = M if r[12] is n else r[12]
+        self.risk = M if r[13] is n else sh(r[13])
+        self.vh = M if r[14] is n else _vh(r[14])
+        self.fp = M if r[15] is n else sh(r[15])
+        self.zi = M if r[16] is n else r[16]
+        return self
+
+    def to_row(self) -> list:
+        """보관용: KEYS 순서의 값 목록(없는 칸은 None). 값 지문은 16진 글자로."""
+        M = _MISSING
+        out = []
         for k in KEYS:
-            v = d.get(k, _MISSING)
-            if v is not _MISSING:
-                if k in _SHARED or k in _LISTS:
-                    v = _share(v)
-                elif k == "vh" and v and len(v) % 2 == 0:
-                    try:
-                        v = bytes.fromhex(v)
-                    except ValueError:
-                        pass
-            setattr(self, k, v)
+            v = getattr(self, k)
+            if v is M:
+                v = None
+            elif type(v) is tuple:
+                v = list(v)
+            elif type(v) is bytes:
+                v = v.hex()
+            out.append(v)
+        return out
 
     def __getitem__(self, k):
         if k not in _KEYSET:
@@ -93,15 +149,31 @@ class CFinding(Mapping):
 
 
 def compact_findings(findings) -> list:
-    return [x if isinstance(x, CFinding) else CFinding(x) for x in findings]
+    return [x if type(x) is CFinding else CFinding(x) for x in findings]
 
 
 def compact_file(res: dict) -> dict:
     """파일 결과 하나의 검출을 작게 바꾼다(제자리). 이미 바꾼 것은 그대로."""
     fs = res.get("findings")
-    if fs and not isinstance(fs[0], CFinding):
+    if fs and (type(fs[0]) is not CFinding or type(fs[-1]) is not CFinding):
         res["findings"] = compact_findings(fs)
     return res
+
+
+def rows_file(f: dict) -> dict:
+    """보관용 파일 결과: 검출을 칸 이름 없는 줄로 (파일이 작아지고 읽기·쓰기가 빠름)."""
+    fs = f.get("findings") or []
+    return dict(f, findings=[(x if type(x) is CFinding else CFinding(x)).to_row() for x in fs], _rows=1)
+
+
+def unrows_file(f: dict, compact: bool) -> dict:
+    """rows_file 의 반대. compact=False 면 사전으로."""
+    if f.pop("_rows", None):
+        fs = [CFinding.from_row(r) for r in f.get("findings") or []]
+        f["findings"] = fs if compact else [x.to_dict() for x in fs]
+    elif compact:
+        compact_file(f)
+    return f
 
 
 def jsonable(obj):

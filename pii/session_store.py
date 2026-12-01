@@ -65,7 +65,8 @@ def _dumps(obj) -> str:
 
 
 def save(snapshot: dict) -> bool:
-    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게)."""
+    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79)."""
+    from .compact import rows_file
     try:
         os.makedirs(data_dir(), exist_ok=True)
         data = dict(snapshot, format=FORMAT, app_version=VERSION, saved_at=time.time())
@@ -79,7 +80,7 @@ def save(snapshot: dict) -> bool:
         with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=1, mtime=0) as gz:
             gz.write((_dumps(data) + "\n").encode("utf-8"))
             for i in range(0, len(files), _BATCH):
-                gz.write(("\n".join(_dumps(f) for f in files[i:i + _BATCH]) + "\n").encode("utf-8"))
+                gz.write(("\n".join(_dumps(rows_file(f)) for f in files[i:i + _BATCH]) + "\n").encode("utf-8"))
         try:
             os.chmod(tmp, 0o600)
         except OSError:
@@ -92,7 +93,7 @@ def save(snapshot: dict) -> bool:
 
 
 def _read(header_only: bool, compact: bool, fingerprint_: str = None):
-    from .compact import compact_file
+    from .compact import compact_file, unrows_file
     try:
         with gzip.open(path(), "rt", encoding="utf-8") as fh:
             first = fh.readline()
@@ -118,8 +119,7 @@ def _read(header_only: bool, compact: bool, fingerprint_: str = None):
             files = []
             for line in fh:
                 if line.strip():
-                    f = json.loads(line)
-                    files.append(compact_file(f) if compact else f)
+                    files.append(unrows_file(json.loads(line), compact))
             if len(files) != data.get("files_total", len(files)):
                 log.warning("지난 결과 파일 수가 맞지 않음 (잘린 보관본)")
                 return None

@@ -21,7 +21,7 @@ from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
 from . import session_store
 from .session_store import exc_sig, fingerprint
-from .compact import compact_file, gkey, is_fp
+from .compact import CFinding, compact_file, gkey, is_fp
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
 log = logging.getLogger("pi-scan")
@@ -284,6 +284,7 @@ class Scanner:
 
     def _reset(self):
         self.files: list[dict] = []
+        self._refs_cache = None                  # 검출 목록 거른 결과 (D-79)
         self.targets: list[str] = []
         self.options: dict = {}
         self.state = "idle"          # idle / listing / scanning / done / cancelled
@@ -789,6 +790,61 @@ class Scanner:
             return {v >> 32: v & 0xFFFFFFFF}
         return v
 
+    def _match(self, f: dict, x, type_id, cats, grade, tl, order) -> bool:
+        if type_id and x.type_id != type_id:
+            return False
+        if cats and x.category not in cats:
+            return False
+        if grade and x.grade != grade:
+            return False
+        if tl and tl not in (f["path"] + " " + x.location + " " + x.type_name).lower():
+            return False
+        if order == "risk" and is_fp(x):
+            return False                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
+        return True
+
+    def _refs(self, files, type_id, cats, grade, tl, order, group) -> list:
+        """거르고 정렬(·묶기)한 검출 목록 — 정수 (파일 번호 << 32 | 검출 번호) 로만 (D-79).
+        같은 조건으로 쪽만 넘기면 다시 계산하지 않는다(결과가 바뀌면 새로 만듦)."""
+        key = (self._gen, tuple(f["index"] for f in files) if len(files) == 1 else None,
+               type_id, tuple(sorted(cats)), grade, tl, order, group)
+        c = self._refs_cache
+        if c is not None and c[0] == key:
+            return c[1]
+        plain = not (type_id or cats or grade or tl or order == "risk")
+        keep, fps = [], []                                 # 오탐 처리 건은 뒤로 (순서는 그대로)
+        for f in files:
+            fx = f["findings"]
+            if fx and (type(fx[0]) is not CFinding or type(fx[-1]) is not CFinding):
+                compact_file(f)
+                fx = f["findings"]
+            base = f["index"] << 32
+            for i, x in enumerate(fx):
+                if not plain and not self._match(f, x, type_id, cats, grade, tl, order):
+                    continue
+                (fps if is_fp(x) else keep).append(base | i)
+        if order == "risk":
+            fl = self.files
+
+            def rk(r):
+                x = fl[r >> 32]["findings"][r & 0xFFFFFFFF]
+                return -RISK_ORDER.get(x.risk, 0), -GRADE_ORDER[x.grade]
+            refs = sorted(keep, key=rk)                     # 안정 정렬: 같은 위험도·등급은 파일 순서
+        else:
+            refs = keep + fps
+        if group:
+            seen, out = set(), []
+            fl = self.files
+            for r in refs:
+                x = fl[r >> 32]["findings"][r & 0xFFFFFFFF]
+                k = (r >> 32, x.type_id, is_fp(x), gkey(x))
+                if k not in seen:
+                    seen.add(k)
+                    out.append(r)
+            refs = out
+        self._refs_cache = (key, refs)
+        return refs
+
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
                      text: str = "", order: str = "file", group: bool = False, risk: str = "") -> dict:
         """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
@@ -800,49 +856,18 @@ class Scanner:
             files = [files[int(file_index)]]
         cats = set(RISK_LEVELS.get(risk, ""))         # 위험도 거름: "A" / "AB" / "ABC" (빈 값이면 모두)
         tl = text.lower() if text else ""
-        refs = []                                      # (파일, 번호, 검출)
-        for f in files:
-            fx = f["findings"]
-            if not (type_id or cats or grade or tl or order == "risk"):
-                refs.extend((f, i, x) for i, x in enumerate(fx))
-                continue
-            for i, x in enumerate(fx):
-                if type_id and x["type_id"] != type_id:
-                    continue
-                if cats and x["category"] not in cats:
-                    continue
-                if grade and x["grade"] != grade:
-                    continue
-                if tl and tl not in (f["path"] + " " + x["location"] + " " + x["type_name"]).lower():
-                    continue
-                if order == "risk" and is_fp(x):
-                    continue                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
-                refs.append((f, i, x))
-        if order == "risk":
-            refs.sort(key=lambda r: (-RISK_ORDER.get(r[2]["risk"], 0), -GRADE_ORDER[r[2]["grade"]]))
-        else:
-            refs.sort(key=lambda r: is_fp(r[2]))                # 오탐 처리 건은 뒤로
-        groups = None
-        if group:
-            groups = {}
-            for r in refs:
-                k = (r[0]["index"], r[2]["type_id"], is_fp(r[2]), gkey(r[2]))
-                g = groups.get(k)
-                if g is None:
-                    groups[k] = [r, [r[1]]]
-                else:
-                    g[1].append(r[1])
-            refs = list(groups.values())                       # [첫 줄, 번호들] — 처음 나온 순서
+        refs = self._refs(files, type_id, cats, grade, tl, order, group)
         total = len(refs)
         page = []
         for r in refs[offset: offset + limit]:
-            seqs = None
-            if group:
-                r, seqs = r
-            f, i, x = r
+            f = self.files[r >> 32]
+            i = r & 0xFFFFFFFF
+            x = f["findings"][i]
             item = dict(x, file_index=f["index"], path=f["path"], file_name=f["name"], seq=i)
-            if group:
-                seqs = sorted(seqs)
+            if group:                                  # 같은 묶음(같은 거름 조건을 통과한 같은 항목·같은 값)
+                k = (x.type_id, is_fp(x), gkey(x))
+                seqs = [j for j, y in enumerate(f["findings"])
+                        if (y.type_id, is_fp(y), gkey(y)) == k and self._match(f, y, type_id, cats, grade, tl, order)]
                 item["group_seqs"] = seqs
                 item["group_locations"] = [f["findings"][j]["location"] for j in seqs[:200]]
                 item["group_count"] = len(seqs)
