@@ -44,12 +44,18 @@ _FW.update({ord("＠"): ord("@"), ord("．"): ord("."), ord("："): ord(":"), or
             ord("　"): ord(" "), ord("\xa0"): ord(" ")})
 
 
+_FW_ANY = re.compile("[" + "".join(re.escape(chr(k)) for k in sorted(_FW)) + "]")
+
+
 def normalize(text: str) -> str:
-    return text.translate(_FW)
+    """전각 숫자·영문·기호를 반각으로. 바꿀 글자가 없으면 그대로(대부분의 줄 — 행마다 5µs → 0.4µs, 11번 속도)."""
+    return text.translate(_FW) if _FW_ANY.search(text) else text
 
 
 NB = r"(?<![0-9A-Za-z])"
 NA = r"(?![0-9A-Za-z])"
+# 숫자로 시작하는 형식: NB + \d 대신 '숫자 하나 + 그 앞 글자 확인'으로 써서 정규식 엔진이 숫자 위치로 바로 건너뛰게 함 (11번 속도, 뜻은 같음)
+D1 = r"\d(?<![0-9A-Za-z]\d)"
 SEP = r"[-\s.]?"
 
 
@@ -680,11 +686,11 @@ def _kwpat(words):
 
 TYPES: list[TypeDef] = [
     TypeDef("rrn", "주민등록번호", "A", 1, ("주민", "등록번호"),
-            re.compile(NB + r"\d{6}\s?-?\s?[0-49]\d{6}" + NA), _id13(False)),
+            re.compile(D1 + r"\d{5}\s?-?\s?[0-49]\d{6}" + NA), _id13(False)),
     TypeDef("frn", "외국인등록번호", "A", 2, ("외국인",),
-            re.compile(NB + r"\d{6}\s?-?\s?[5-8]\d{6}" + NA), _id13(True)),
+            re.compile(D1 + r"\d{5}\s?-?\s?[5-8]\d{6}" + NA), _id13(True)),
     TypeDef("card", "신용카드번호", "B", 3, ("카드",),
-            re.compile(NB + r"\d{4}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15})" + NA),
+            re.compile(D1 + r"\d{3}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15})" + NA),
             check_card),
     TypeDef("driver", "운전면허번호", "A", 4, ("면허",),
             re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s]?)\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA),
@@ -698,7 +704,7 @@ TYPES: list[TypeDef] = [
             re.compile(NB + r"\(?0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:[-.\s]|\)\s?)\d{3,4}[-.\s]\d{4}" + NA),
             check_tel),
     TypeDef("account", "계좌번호", "B", 8, ACCOUNT_KW,
-            re.compile(NB + r"\d{2,6}(?:-\d{2,7}){1,3}" + NA), check_account),
+            re.compile(D1 + r"\d{1,5}(?:-\d{2,7}){1,3}" + NA), check_account),
     TypeDef("email", "이메일", "C", 9, ("메일",),
             re.compile(r"(?<![\w.%+\-*])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![\w])"), check_email,
             needs_digit=False),
@@ -731,7 +737,7 @@ TYPES: list[TypeDef] = [
             re.compile(r"(?<![\d.])(?P<lat>3[3-9]\.\d{4,})(?![\d.])\D{1,12}?(?<![\d.])(?P<lon>1(?:2[4-9]|3[0-2])\.\d{4,})(?![\d.])"),
             check_geo),
     TypeDef("bizno", "사업자등록번호", "X", 19, ("사업자",),
-            re.compile(NB + r"\d{3}-\d{2}-\d{5}" + NA), check_bizno),
+            re.compile(D1 + r"\d{2}-\d{2}-\d{5}" + NA), check_bizno),
 ]
 TYPE_MAP = {t.id: t for t in TYPES}
 IPV6 = re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f:]*::?[0-9A-Fa-f])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
@@ -786,6 +792,14 @@ _D4 = re.compile(r"\d{4}")
 _DIGIT = re.compile(r"\d")
 _HANGUL = re.compile(r"[가-힣]")
 _D5 = re.compile(r"\d{5}")
+_D6 = re.compile(r"\d{6}")
+_REGION_ANY = re.compile("|".join(map(re.escape, REGIONS)))          # 거름망: 낱말 여러 개를 한 번에 찾음
+_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS)))
+_OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
+_PASSPORT_ANY = re.compile("[MSRGDO]")
+_PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
+# 지역 이름이 없는 글에서는 운전면허번호를 숫자 형식으로만 찾는다(지역 이름 17개를 모든 위치에서 시도하지 않음 — 11번 속도)
+DRIVER_DIGITS = re.compile(r"(?P<rcode>" + D1 + r"\d)[-\s]?\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA + r"(?P<rname>(?!x)x)?")
 
 
 class Detector:
@@ -818,19 +832,20 @@ class Detector:
     def _gates(self, text: str, cells, has_digit: bool) -> dict:
         """사전 필터 (설계서 5.5): 항목별 필수 조건이 없으면 그 항목의 정규식을 돌리지 않는다."""
         low = text.lower()
-        hdr = " ".join(h for _, _, h in cells).lower() if cells else ""
         d4 = has_digit and _D4.search(text) is not None
+        hdr = " ".join(h for _, _, h in cells).lower() if cells and d4 else ""     # 계좌·생년월일 열 제목 (d4 일 때만 씀)
         d5 = d4 and _D5.search(text) is not None
+        d6 = d5 and _D6.search(text) is not None     # 주민·외국인·운전면허번호는 숫자 6자리가 이어진 부분이 꼭 있음
         return {
-            "rrn": d5, "frn": d5, "driver": d5, "bizno": d5, "card": d4, "mobile": d4, "tel": d4, "vehicle": d4,
-            "passport": d4 and any(c in text for c in "MSRGDO"),
+            "rrn": d6, "frn": d6, "driver": d6, "bizno": d5, "card": d4, "mobile": d4, "tel": d4, "vehicle": d4,
+            "passport": d4 and _PASSPORT_ANY.search(text) is not None,
             "account": d4 and self._kw("account", ACCOUNT_KW + tuple(BANKS), low, hdr),
             "birth": d4 and self._kw("birth", BIRTH_KW, low, hdr),
             "email": "@" in text,
-            "address": any(r in text for r in REGIONS),
-            "name": any(k in text for k in NAME_MARKERS),
-            "password": any(k in low for k in ("비밀번호", "패스워드", "password", "passwd", "pwd")) or "PW" in text,
-            "other_id": any(k in text for k in OTHER_ID_KW),
+            "address": _REGION_ANY.search(text) is not None,
+            "name": _NAME_ANY.search(text) is not None,
+            "password": _PW_ANY.search(low) is not None or "PW" in text,
+            "other_id": _OTHER_ANY.search(text) is not None,
             "ip": (has_digit and text.count(".") >= 3) or text.count(":") >= 2,
             "mac": text.count(":") >= 5 or text.count("-") >= 5,
             "geo": d4 and _GEO.search(text) is not None,
@@ -857,7 +872,10 @@ class Detector:
             for t in self.types:
                 if (t.needs_digit and not has_digit) or not gate.get(t.id, True):
                     continue
-                it = t.pattern.finditer(text)
+                pat = t.pattern
+                if t.id == "driver" and not gate["address"]:      # 지역 이름이 없으면 숫자 형식만
+                    pat = DRIVER_DIGITS
+                it = pat.finditer(text)
                 if t.id == "ip" and text.count(":") >= 2:
                     it = list(it) + list(IPV6.finditer(text))
                 for m in it:

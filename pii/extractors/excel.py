@@ -159,6 +159,27 @@ def _xml_text(s: str) -> str:
     return _ENT.sub(_ent_sub, s)
 
 
+_NUMREF = re.compile(r"&#(x[0-9A-Fa-f]+|X[0-9A-Fa-f]+|\d+);")
+# 구조에 쓰이는 글자와 \r(줄바꿈 정규화 대상이 아님)은 그대로 두고 _xml_text 가 칸마다 푼다
+_KEEP_REF = {"<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;", "\r": "&#13;"}
+
+
+def _decode_numrefs(s: str) -> str:
+    """숫자 문자 참조(&#50629; 등 — openpyxl 등으로 만든 파일은 한글을 모두 이렇게 씀)를 조각 단위로 한 번에 푼다.
+    칸마다 풀던 것보다 빠름(11번 속도). 결과는 칸마다 푸는 것과 같다."""
+    if "&#" not in s:
+        return s
+    parts = _NUMREF.split(s)
+    for i in range(1, len(parts), 2):
+        p = parts[i]
+        try:
+            ch = chr(int(p[1:], 16) if p[0] in "xX" else int(p))
+        except (ValueError, OverflowError):
+            ch = "&#" + p + ";"
+        parts[i] = _KEEP_REF.get(ch, ch)
+    return "".join(parts)
+
+
 def _ent_sub(m):
     k = m.group(1)
     v = _ENT_MAP.get(k)
@@ -233,7 +254,7 @@ class _Book:
         self.strings = []
         ss = next((p for t, p in rels.values() if t == "sharedStrings"), None)
         if ss and ss in z.namelist():
-            data = z.read(ss).decode("utf-8")
+            data = _decode_numrefs(z.read(ss).decode("utf-8"))
             self.strings = [(_rich_text(m) if m else "").replace("x005F_", "") for m in _SI.findall(data)]
         self.date_styles, self.td_styles = set(), set()
         st = next((p for t, p in rels.values() if t == "styles"), None)
@@ -316,6 +337,7 @@ def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
                 work, buf = buf[:last.end()], buf[last.end():]
             else:
                 work, buf = buf, ""
+            work = _decode_numrefs(work)
             for rm in _ROW.finditer(work):
                 ra = _attrs(rm.group(1))
                 try:
