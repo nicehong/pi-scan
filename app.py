@@ -58,6 +58,9 @@ class Api:
         self._lock = threading.Lock()
         self._enc = None                 # 암호화 보관 작업 상태 (BACKLOG B-02)
         self._unsaved = False            # 보관·엑셀 저장 어느 쪽으로도 남기지 않은 결과가 있음 (닫기 확인, D-59)
+        self._save_lock = threading.Lock()   # 지난 결과 보관은 뒤에서, 연달은 요청은 한 번으로 묶음
+        self._save_pending = False
+        self._save_thread = None
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):
@@ -96,6 +99,7 @@ class Api:
     def save_settings(self, s):
         out = cfg.save(s)
         if not out.get("keep_last_result", True):
+            self._flush_save()
             session_store.delete()       # 보관을 끄면 이미 보관한 결과도 지운다 (D-59)
         return out
 
@@ -105,9 +109,29 @@ class Api:
         from_scan: 검사 스레드가 끝나며 부름(아직 스레드가 살아 있어 running 이 참)."""
         if (self._scanner.running and not from_scan) or (not self._scanner.files and self._scanner.state == "idle"):
             return
-        if cfg.load().get("keep_last_result", True):
+        if not cfg.load().get("keep_last_result", True):
+            return
+        with self._save_lock:
+            self._save_pending = True
+            if self._save_thread and self._save_thread.is_alive():
+                return                      # 저장 중이면 끝난 뒤 최신 상태로 한 번 더
+            self._save_thread = threading.Thread(target=self._save_loop, daemon=True, name="pi-scan-keep")
+            self._save_thread.start()
+
+    def _save_loop(self):
+        while True:
+            with self._save_lock:
+                if not self._save_pending:
+                    return
+                self._save_pending = False
             if session_store.save(self._scanner.snapshot()):
                 self._unsaved = False
+
+    def _flush_save(self, timeout=30.0):
+        """보관이 끝날 때까지 기다린다(창을 닫을 때·시험)."""
+        t = self._save_thread
+        if t and t.is_alive():
+            t.join(timeout)
 
     def last_result_info(self):
         if not cfg.load().get("keep_last_result", True):
@@ -119,6 +143,7 @@ class Api:
             return {"error": "검사 중에는 지난 결과를 열 수 없습니다."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 열 수 있습니다."}
+        self._flush_save()
         data = session_store.load()
         if not data:
             return {"error": "보관해 둔 지난 결과가 없습니다."}
@@ -127,6 +152,7 @@ class Api:
         return {"ok": True, "summary": self._scanner.summary()}
 
     def forget_last_result(self):
+        self._flush_save()
         session_store.delete()
         return {"ok": True}
 
@@ -148,6 +174,7 @@ class Api:
             self._scanner.cancel()
             if self._enc_running():
                 self.cancel_encrypt()
+            self._flush_save(10.0)       # 하던 보관은 마치고 닫음(원자적 저장이라 멈춰도 앞 보관본은 그대로)
         except Exception:
             pass
 
@@ -258,7 +285,8 @@ class Api:
             if self._scanner.files and self._scanner.fingerprint:
                 previous = {"fingerprint": self._scanner.fingerprint, "files": self._scanner.files}
             elif s.get("keep_last_result", True):
-                previous = session_store.load()
+                self._flush_save()
+                previous = session_store.load      # 크면 수 초 → 검사 스레드에서 읽음
         self._events.clear()
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous)
         return {"ok": True}

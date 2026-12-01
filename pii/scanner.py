@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import multiprocessing
 import os
@@ -19,6 +20,7 @@ from .extractors import (ARCHIVE_EXT, FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
 from .legal_basis import CATEGORIES, RISK_ORDER
+from . import session_store
 from .session_store import exc_sig, fingerprint
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
@@ -283,8 +285,7 @@ class Scanner:
         self.options = normalize(settings)
         self.options["_exceptions"] = _load_exceptions()
         self.fingerprint = fingerprint(self.options)
-        if previous and self.options.get("reuse_unchanged", True) and previous.get("fingerprint") == self.fingerprint:
-            self._prev = {f["path"]: f for f in previous.get("files") or [] if isinstance(f, dict) and f.get("path")}
+        self._previous = previous if self.options.get("reuse_unchanged", True) else None
         self.targets = list(paths)
         self.cancel_event.clear()
         self.pause_event.clear()
@@ -417,11 +418,23 @@ class Scanner:
         return res
 
     # ---- 실행
+    def _load_previous(self):
+        """지난 결과(dict 또는 그것을 돌려주는 함수 — 보관본은 크면 읽는 데 수 초라 검사 스레드에서 읽음)."""
+        prev, self._previous = getattr(self, "_previous", None), None
+        try:
+            prev = prev() if callable(prev) else prev
+        except Exception:
+            log.exception("지난 결과를 읽지 못함")
+            prev = None
+        if prev and prev.get("fingerprint") == self.fingerprint:
+            self._prev = {f["path"]: f for f in prev.get("files") or [] if isinstance(f, dict) and f.get("path")}
+
     def _run(self, on_progress, on_done, on_error):
         self.started_at = time.time()
         last_tick = 0.0
         try:
             self.state = "listing"
+            self._load_previous()
             paths = self._list()
             self.total = len(paths)
             self.state = "scanning"
@@ -576,9 +589,10 @@ class Scanner:
 
     # ------------------------------------------------------------ 지난 결과 보관 (D-59)
     def snapshot(self) -> dict:
-        """보관할 결과. 원래 값은 결과에 처음부터 없고, 비밀키가 든 _exceptions 는 넣지 않는다."""
+        """보관할 결과. 원래 값은 결과에 처음부터 없고, 비밀키가 든 _exceptions 는 넣지 않는다.
+        files 는 잠근 채 JSON 글자열로 바로 바꾼다(깊은 복사보다 4배쯤 빠름, 검출 100만 건 약 2초)."""
         with self.lock:
-            files = copy.deepcopy(self.files)
+            files = session_store.RawJSON(json.dumps(self.files, ensure_ascii=False, separators=(",", ":")))
         return {"state": self.state, "targets": list(self.targets), "fingerprint": self.fingerprint,
                 "options": {k: v for k, v in self.options.items() if not k.startswith("_")},
                 "files": files, "skipped_by_type": dict(self.skipped_by_type),

@@ -28,6 +28,7 @@ def wait_done(api, timeout=120):
         time.sleep(0.05)
     api._scanner.wait(5)
     time.sleep(0.05)
+    api._flush_save()          # 보관은 뒤에서 함 (D-59)
 
 
 class SessionTest(unittest.TestCase):
@@ -83,6 +84,7 @@ class SessionTest(unittest.TestCase):
         self.assertIn(rv.get("value"), RAW)
         # 조치 뒤 보관본도 바뀜
         api2.act_files([fi], "keep", "업무상 보관")
+        api2._flush_save()
         self.assertEqual(session_store.load()["files"][fi]["status"], "excepted")
 
     def test_turning_off_deletes(self):
@@ -139,6 +141,15 @@ class SessionTest(unittest.TestCase):
         api.mark_finding(fi, next(i for i, x in enumerate(f["findings"]) if not x.get("fp")), "value", "시험")
         s = self.scan(api)
         self.assertEqual(s["files_reused"], 0)
+
+    def test_background_save_coalesces(self):
+        api = app.Api("browser")
+        self.scan(api)
+        for _ in range(5):                                 # 연달은 요청은 뒤에서 묶어 저장
+            api._persist()
+        api._flush_save()
+        self.assertEqual(len(session_store.load()["files"]), 3)
+        self.assertFalse(api._save_pending)
 
     def test_close_warning(self):
         api = app.Api("browser")

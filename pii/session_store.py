@@ -50,15 +50,24 @@ def exc_sig(exc: dict, size: int) -> str:
     return _h({"l": locs, "f": files})
 
 
+class RawJSON(str):
+    """이미 JSON 글자열로 바꾼 값 (Scanner.snapshot 의 files)."""
+
+
 def save(snapshot: dict) -> bool:
-    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게)."""
+    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 한 번에 글자열로 만들어 빠르게 압축한다
+    (조금씩 써 넣으면 검출 100만 건에 13초, 한 번에 하면 약 1초)."""
     try:
         os.makedirs(data_dir(), exist_ok=True)
         data = dict(snapshot, format=FORMAT, app_version=VERSION, saved_at=time.time())
         data["options"] = {k: v for k, v in (data.get("options") or {}).items() if not k.startswith("_")}
+        files = data.pop("files", [])
+        files_json = files if isinstance(files, RawJSON) else json.dumps(files, ensure_ascii=False, separators=(",", ":"))
+        head = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        text = head[:-1] + ("," if len(head) > 2 else "") + '"files":' + files_json + "}"
         tmp = path() + ".tmp"
-        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=5) as fh:
-            json.dump(data, fh, ensure_ascii=False, separators=(",", ":"))
+        with open(tmp, "wb") as fh:
+            fh.write(gzip.compress(text.encode("utf-8"), compresslevel=1))
         try:
             os.chmod(tmp, 0o600)
         except OSError:
