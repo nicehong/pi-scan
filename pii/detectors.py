@@ -447,6 +447,8 @@ def check_account(m, ctx):
         # 043-931-5499 처럼 지역번호-국번-번호 모양이면 계좌가 아니라 전화번호로 본다
         # (사용자 제보 2026-12-01: 근처에 '계좌'·은행명이 있어도 전화번호, D-87)
         return None
+    if re.fullmatch(r"\d{3}-\d{2}-\d{5}", raw) and bizno_ok(d) and "사업자" in ctx.text[max(0, m.start() - 20):m.start()]:
+        return None                    # '사업자등록번호 123-45-67891' — 검증번호가 맞는 사업자등록번호 (D-89)
     if re.match(r"(19|20)\d{2}-\d{1,2}-\d{1,2}", raw):
         return None
     kw = ctx.keyword("account", ACCOUNT_KW + tuple(BANKS), m.start(), m.end())
@@ -819,11 +821,18 @@ def check_geo(m, ctx):
     return "suspect", ev, f"{mk(lat)}, {mk(lon)}"
 
 
-def check_bizno(m, ctx):
-    d = digits(m.group(0))
+def bizno_ok(d: str) -> bool:
+    """사업자등록번호 10자리 검증번호."""
+    if len(d) != 10:
+        return False
     w = [1, 3, 7, 1, 3, 7, 1, 3, 5]
     s = sum(int(a) * b for a, b in zip(d[:9], w)) + (int(d[8]) * 5) // 10
-    if (10 - s % 10) % 10 != int(d[9]):
+    return (10 - s % 10) % 10 == int(d[9])
+
+
+def check_bizno(m, ctx):
+    d = digits(m.group(0))
+    if not bizno_ok(d):
         return None
     return "suspect", ["사업자등록번호 검증번호 일치"], f"{d[:3]}-{d[3:5]}-*****"
 

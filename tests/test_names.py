@@ -129,6 +129,10 @@ class TelVsAccountTest(unittest.TestCase):
         for t in ["계좌 110-123-456789", "국민은행 123456-01-234567", "농협 302-1234-5678-91"]:
             self.assertEqual(self.types(t), ["account"], t)
 
+    def test_bizno_with_context_is_not_account(self):
+        self.assertEqual(self.types("사업자등록번호 123-45-67891 계좌 입금"), [])   # 검증번호 맞는 사업자등록번호 (D-89)
+        self.assertEqual(self.types("입금 계좌 123-45-67891"), ["account"])          # '사업자' 문맥이 없으면 계좌 그대로
+
     def test_exchange_first_digit(self):
         self.assertEqual(self.types("전화 043-031-5499"), [])          # 국번 첫 자리 0 → 전화번호 아님
         self.assertEqual(self.types("전화 02-123-4567"), [])           # 국번 첫 자리 1 → 특수번호(112·119 등)와 겹쳐 쓰지 않음
