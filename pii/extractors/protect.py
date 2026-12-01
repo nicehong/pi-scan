@@ -21,8 +21,10 @@ MAGIC = {
     ".hwpx": ZIP, ".zip": ZIP, ".hwp": (OLE_MAGIC,), ".xls": (OLE_MAGIC,), ".doc": (OLE_MAGIC,), ".ppt": (OLE_MAGIC,),
     ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".bmp": (b"BM",),
     ".tif": (b"II*\x00", b"MM\x00*"), ".tiff": (b"II*\x00", b"MM\x00*"),
+    ".odt": ZIP, ".ods": ZIP, ".odp": ZIP, ".msg": (OLE_MAGIC,), ".webp": (b"RIFF",), ".gif": (b"GIF8",),
+    ".rtf": (b"{\\rtf",),
 }
-TEXT_LIKE = {".txt", ".log", ".md", ".json", ".xml", ".html", ".htm", ".sql", ".ini", ".yaml", ".yml", ".csv", ".tsv"}
+TEXT_LIKE = {".txt", ".log", ".md", ".json", ".xml", ".html", ".htm", ".sql", ".ini", ".yaml", ".yml", ".csv", ".tsv", ".eml"}
 # 파일 앞부분에서 찾는 DRM 제품 표시 (사유 문구용 — 판정 자체는 1)·2) 로 한다)
 DRM_HINTS = {b"fasoo": "Fasoo DRM", b"markany": "MarkAny DRM", b"softcamp": "SoftCamp DRM",
              b"documentsafer": "Document SAFER"}

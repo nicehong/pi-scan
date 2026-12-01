@@ -15,7 +15,7 @@ from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES
-from .extractors import (ARCHIVE_EXT, FORMAT_NAME, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
+from .extractors import (ARCHIVE_EXT, FORMAT_NAME, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import check_protected
@@ -115,7 +115,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         recent: list[str] = []
         zip_report: list = []
         video_report: list = []
-        src_settings = dict(settings, _zip_report=zip_report) if ext in ARCHIVE_EXT else settings
+        has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
+        src_settings = dict(settings, _zip_report=zip_report) if has_inner else settings
         if video:
             src_settings = dict(settings, _video_report=video_report)
         member = None
@@ -191,10 +192,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["video_report"] = video_report
             if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
                 res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
-        if ext in ARCHIVE_EXT:
+        if has_inner:
             res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
             if zip_report:
-                res["message"] = (f"압축 안 파일 중 {len(zip_report)}개는 검사하지 못함 — "
+                res["message"] = (f"{'압축' if ext in ARCHIVE_EXT else '메일 첨부'} 안 파일 중 {len(zip_report)}개는 검사하지 못함 — "
                                   + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"

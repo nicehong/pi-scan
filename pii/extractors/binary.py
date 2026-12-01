@@ -168,22 +168,25 @@ def extract_image(path: str, settings: dict):
         img.load()
     except Exception as e:
         raise CannotScan(f"이미지를 열 수 없음 ({type(e).__name__})")
-    rid = 0
-    if do_meta:
-        for name, text in image_meta_lines(img):
+    try:          # 여러 장면 GIF·WebP 는 파일을 열어 둔 채라, 끝나면 꼭 닫는다(Windows 에서 열린 파일은 지우지 못함)
+        rid = 0
+        if do_meta:
+            for name, text in image_meta_lines(img):
+                rid += 1
+                yield Segment(f"부가 정보 '{name}'", text, rid, "항목")
+        if not do_ocr:
+            if rid == 0:
+                raise CannotScan("이미지 속 글자 읽기가 꺼져 있음 (부가 정보는 검사했으나 없음)")
+            return
+        n = 0
+        for line in ocr_lines(img, settings):
+            if not line.strip():
+                continue
+            n += 1
             rid += 1
-            yield Segment(f"부가 정보 '{name}'", text, rid, "항목")
-    if not do_ocr:
-        if rid == 0:
-            raise CannotScan("이미지 속 글자 읽기가 꺼져 있음 (부가 정보는 검사했으나 없음)")
-        return
-    n = 0
-    for line in ocr_lines(img, settings):
-        if not line.strip():
-            continue
-        n += 1
-        rid += 1
-        yield Segment(f"이미지 글자 {n}번째 줄", line, rid, "줄", notes=[(0, len(line), OCR_NOTE)])
+            yield Segment(f"이미지 글자 {n}번째 줄", line, rid, "줄", notes=[(0, len(line), OCR_NOTE)])
+    finally:
+        img.close()
 
 
 # ------------------------------------------------------------------ PDF

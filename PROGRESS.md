@@ -181,4 +181,4 @@
 - ⑩ Windows 실제 화면 자동 시험: 빌드 작업에서 설치본(dist)을 브라우저 모드/창으로 띄워 검사→결과→조치 흐름 확인
 - 11 엑셀(xlsx) 속도: 원인 측정 후 개선
 - 12 형식 추가: 새 구성요소 없이 되는 것(.eml·.msg·.odt/.ods/.odp·.rtf·.webp/.gif)부터. heic·7z/rar/alz/egg 는 구성요소 승인 필요
-- 완료: ⑨ 한 장 요약 보고서 PDF(D-62, pii/report.py·pdfmini.py, tests/test_report.py) · ⑩ 화면 자동 시험(D-63, tools/ui_test.py, 빌드 작업 단계 추가 — Windows 는 다음 빌드에서 첫 확인) · 11 속도(D-64: 엑셀 약 18%·다른 문서 약 25% 빨라짐, 결과 같음 확인)
+- 완료: ⑨ 한 장 요약 보고서 PDF(D-62, pii/report.py·pdfmini.py, tests/test_report.py) · ⑩ 화면 자동 시험(D-63, tools/ui_test.py, 빌드 작업 단계 추가 — Windows 는 다음 빌드에서 첫 확인) · 11 속도(D-64: 엑셀 약 18%·다른 문서 약 25% 빨라짐, 결과 같음 확인) · 12 형식 추가(D-65: eml·msg 첨부까지, odt·ods·odp, rtf, webp·gif — heic·7z·rar·alz·egg 는 구성요소 승인 대기)
