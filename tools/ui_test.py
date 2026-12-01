@@ -182,6 +182,11 @@ def run(out, exe):
             check("결과 저장 메뉴(엑셀·CSV·JSON)", fmts == "xlsx,csv,json", fmts)
             page.keyboard.press("Escape")
             check("요약 보고서 버튼 보임", page.is_visible("#btnPdf"), page.text_content("#btnPdf"))
+            # 요약 칸을 누르면 그 조건의 목록으로 (D-86): 고유식별정보 → 위험도 A 로 거른 전체 검출 목록
+            page.click('#kpis [data-go="riskA"]')
+            wait_js(page, "S.sel === 'all' && S.pane.risk === 'A'", 10)
+            check("고유식별정보 칸 → 위험도 A 목록", page.evaluate("S.sel === 'all' && S.pane.risk === 'A'"))
+            page.click('#kpis [data-kpi="detected"]')
             app.shot("1_result")
 
             # 2) 파일 상세 + 검출 값 보기(화면→Python 연결)

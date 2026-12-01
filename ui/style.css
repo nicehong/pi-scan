@@ -128,7 +128,12 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 .kpi { min-width: 92px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; }
 .kpi span { display: block; font-size: 12px; color: var(--muted); } .kpi b { display: block; font-size: 18px; }
 .kpi.danger b { color: var(--danger); } .kpi.warn b { color: var(--warn); } .kpi.info b { color: var(--info); } .kpi.muted b { color: var(--muted); }
-button.kpi:hover { border-color: var(--accent); }
+button.kpi:hover, .kpi.ksplit:hover { border-color: var(--accent); }
+.kpi.go, .kpi .kgo { cursor: pointer; }                                  /* 누르면 목록으로 (D-86) */
+.kpi .kgo { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; }
+.kpi .kgo:hover, .kpi .kgo:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+.kpi.static { border-color: transparent; background: transparent; cursor: default; }   /* 누를 수 없는 칸은 버튼처럼 보이지 않게 */
+.kpi.ksplit > span .kgo { color: var(--muted); font-size: 12px; }
 
 /* 시작 화면 */
 .start { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; padding: 32px 20px; outline: none; }

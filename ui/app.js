@@ -369,13 +369,28 @@ function renderSummaryBar() {
     : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
     ["cannot", "검사 못함", s.files_skipped, "info"]];
-  $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi ${c}" data-kpi="${tab}" title="${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
-    `<div class="kpi" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준)"><span>검출 / 서로 다른 값</span><b>${fmt(s.findings_total)}<small> / ${fmt(s.distinct_values || 0)}</small></b></div>` +
-    `<div class="kpi danger"><span>고유식별정보</span><b>${fmt(s.a_total)}</b></div>` +
-    `<div class="kpi muted"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
+  // 칸을 누르면: 파일 상태 칸 → 왼쪽 파일 목록을 그 상태로, 건수 칸 → 전체 검출 목록을 그 조건으로 (사용자 요청 2026-12-01, D-86).
+  // '가려진 값'은 검출 목록에 따로 남기지 않아 보여 줄 목록이 없으므로 누를 수 없는 모양(테두리 없음)으로 둔다.
+  const go = (to, label, inner, cls = "") => `<button class="kpi go ${cls}" data-go="${to}" title="누르면 ${label}">${inner}</button>`;
+  const review = s.fp_total || s.ok_total;
+  $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi go ${c}" data-kpi="${tab}" title="누르면 ${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
+    `<div class="kpi go ksplit"><span>검출 / 서로 다른 값</span><b><button class="kgo" data-go="all" title="누르면 전체 검출 목록">${fmt(s.findings_total)}</button><small> / <button class="kgo" data-go="distinct" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준) — 누르면 같은 값 묶어 보기">${fmt(s.distinct_values || 0)}</button></small></b></div>` +
+    go("riskA", "고유식별정보(위험도 A)만 검출 목록으로 보기", `<span>고유식별정보</span><b>${fmt(s.a_total)}</b>`, "danger") +
+    `<div class="kpi static muted" title="문서에 이미 가려져 있던 값의 수 — 조치 완료로 보고 검출 건수에서 뺌 (목록은 따로 없음)"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
     // 사람 검토 결과(맞음·오탐, D-84)는 조치·예외 칸 안에 작은 줄로 (칸이 늘면 저장 버튼이 아래로 내려감)
-    `<button class="kpi" data-kpi="done" title="조치·예외 파일만 보기${s.fp_total || s.ok_total ? ` — 사람 검토: 개인정보 맞음 ${fmt(s.ok_total || 0)}건 · 오탐 ${fmt(s.fp_total || 0)}건` : ""}"><span>조치·예외</span><b>${fmt((s.files_removed || 0) + (s.files_excepted || 0))}</b>${s.fp_total || s.ok_total ? `<em class="kpi-sub">검토 맞음 ${fmt(s.ok_total || 0)} · 오탐 ${fmt(s.fp_total || 0)}</em>` : ""}</button>`;
-  document.querySelectorAll("[data-kpi]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.kpi; renderFileList(); }));
+    `<div class="kpi go ksplit"><span><button class="kgo" data-kpi="done" title="누르면 조치·예외 파일만 보기">조치·예외</button></span><b><button class="kgo" data-kpi="done" title="누르면 조치·예외 파일만 보기">${fmt((s.files_removed || 0) + (s.files_excepted || 0))}</button></b>` +
+    (review ? `<em class="kpi-sub">검토 <button class="kgo" data-go="ok" title="누르면 '개인정보 맞음'으로 확인한 검출만 보기">맞음 ${fmt(s.ok_total || 0)}</button> · <button class="kgo" data-go="fp" title="누르면 오탐 처리한 검출만 보기">오탐 ${fmt(s.fp_total || 0)}</button></em>` : "") + `</div>`;
+  document.querySelectorAll("#kpis [data-kpi]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); S.tab = b.dataset.kpi; renderFileList(); }));
+  document.querySelectorAll("#kpis [data-go]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openFindingsBy(b.dataset.go); }));
+  // 나뉜 칸의 빈 곳을 누르면 그 칸의 첫 동작 (검출 → 전체 목록, 조치·예외 → 조치·예외 파일)
+  document.querySelectorAll("#kpis .kpi.ksplit").forEach((d) => (d.onclick = () => { const f = d.querySelector("[data-go], [data-kpi]"); if (f) f.click(); }));
+}
+// 요약 칸에서 전체 검출 목록을 조건과 함께 연다 (D-86)
+function openFindingsBy(to) {
+  S.sel = "all";
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: to === "distinct", risk: to === "riskA" ? "A" : "",
+             review: to === "ok" ? "ok" : to === "fp" ? "fp" : "" };
+  renderFileList(); renderPane();
 }
 
 // ------------------------------------------------------------------ 파일 목록
