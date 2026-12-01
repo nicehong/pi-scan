@@ -26,6 +26,9 @@ from .settings import GRADE_ORDER, normalize, resolve_workers
 
 log = logging.getLogger("pi-scan")
 
+# 화면의 위험도 거름 (매우 높음=A, 높음 이상=A·B, 보통 이상=A·B·C)
+RISK_LEVELS = {"A": "A", "AB": "AB", "ABC": "ABC"}
+
 STATUS_LABEL = {"detected": "검출", "need_check": "확인 필요", "clean": "미검출", "cannot": "검사 못함",
                 "excepted": "예외", "removed": "조치 완료"}
 
@@ -697,17 +700,20 @@ class Scanner:
         return idx
 
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
-                     text: str = "", order: str = "file", group: bool = False) -> dict:
+                     text: str = "", order: str = "file", group: bool = False, risk: str = "") -> dict:
         """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
         모든 줄에 '이 파일 안 같은 값 N곳', '같은 값이 있는 다른 파일'을 붙인다 (B-01 ②)."""
         with self.lock:
             files = list(self.files)
         if file_index not in (None, "", -1):
             files = [files[int(file_index)]]
+        cats = set(RISK_LEVELS.get(risk, ""))         # 위험도 거름: "A" / "AB" / "ABC" (빈 값이면 모두)
         items = []
         for f in files:
             for i, x in enumerate(f["findings"]):
                 if type_id and x["type_id"] != type_id:
+                    continue
+                if cats and x["category"] not in cats:
                     continue
                 if grade and x["grade"] != grade:
                     continue

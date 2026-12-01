@@ -447,7 +447,7 @@ $("fileList").onclick = (e) => {
   if (e.target.closest(".pick")) return;
   const b = e.target.closest("[data-sel]"); if (!b) return;
   S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
-  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!(S.pane && S.pane.group) };
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!(S.pane && S.pane.group), risk: (S.pane && S.pane.risk) || "" };
   document.querySelectorAll("#fileList .fitem").forEach((x) => x.setAttribute("aria-current", String(x === b)));
   renderPane();
 };
@@ -507,7 +507,7 @@ async function renderSummaryPane() {
       ${tableHead(true)}<div id="rows">${top.map((x) => rowHtml(x, true)).join("") || `<div class="empty">표시할 검출이 없습니다</div>`}</div></div>`;
   S.rows = top;
   bindPane();
-  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group }; renderPane(); };
+  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group, risk: S.pane.risk || "" }; renderPane(); };
 }
 function tableHead(all) {
   return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
@@ -636,7 +636,7 @@ function bindPane() {
     if (urv) { e.stopPropagation(); return hideReveal(urv.closest(".reveal")); }
     if (e.target.closest(".reveal")) return;
     const gf = e.target.closest("[data-gofile]");
-    if (gf) { e.stopPropagation(); S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group }; renderFileList(); return renderPane(); }
+    if (gf) { e.stopPropagation(); S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group, risk: S.pane.risk || "" }; renderFileList(); return renderPane(); }
     const fpb = e.target.closest("[data-fp]");
     if (fpb) { e.stopPropagation(); return confirmFp(fpb.dataset.fp, +fpb.dataset.fi, +fpb.dataset.seq, fpb.closest(".more")); }
     const am = e.target.closest("[data-act]");
@@ -648,7 +648,9 @@ function bindPane() {
     if (ty) {
       const cur = S.pane.type === ty.dataset.type ? "" : ty.dataset.type;
       if (S.sel === "summary") { S.sel = "all"; }
-      S.pane = Object.assign({}, S.pane, { type: cur, offset: 0 });
+      // 고른 항목이 위험도 거름 범위 밖이면 위험도 거름을 풂 (빈 결과가 되지 않게)
+      const risk = cur && S.pane.risk && !S.pane.risk.includes(typeCat(cur)) ? "" : S.pane.risk;
+      S.pane = Object.assign({}, S.pane, { type: cur, offset: 0, risk });
       return renderPane();
     }
     const row = e.target.closest("[data-row]");
@@ -661,9 +663,14 @@ function bindPane() {
   };
 }
 
+// 위험도 거름: 분류 기호만으로는 뜻이 잘 안 보여 위험도 말과 분류를 함께 적는다
+const RISK_OPTS = [["A", "매우 높음 (A 고유식별)"], ["AB", "높음 이상 (A·B)"], ["ABC", "보통 이상 (A·B·C)"]];
+const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).category || "");
 function filtersHtml(typesForSelect) {
+  if (S.pane.risk) typesForSelect = typesForSelect.filter((t) => S.pane.risk.includes(typeCat(t.id)));
   return `<div class="filters">
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
+    <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
     <label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>
@@ -672,12 +679,17 @@ function filtersHtml(typesForSelect) {
 function bindFilters(reload) {
   $("fType").onchange = () => { S.pane.type = $("fType").value; reload(); };
   $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
+  $("fRisk").onchange = () => {
+    S.pane.risk = $("fRisk").value;
+    if (S.pane.type && S.pane.risk && !S.pane.risk.includes(typeCat(S.pane.type))) S.pane.type = "";   // 범위 밖 항목은 풂
+    renderPane();                         // 항목 상자도 위험도 범위에 맞게 다시 그림
+  };
   $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
 }
 async function loadRows(fileIndex, all, reset) {
   if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; }
-  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group);
+  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group, S.pane.risk || "");
   S.pane.offset += r.items.length; S.pane.total = r.total;
   $("rows").insertAdjacentHTML("beforeend", r.items.map((x) => rowHtml(x, all)).join("") || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
   $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}${r.grouped ? "줄(묶음)" : "건"}`;

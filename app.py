@@ -316,9 +316,9 @@ class Api:
     def get_top_findings(self, n=20):
         return self._scanner.top_findings(int(n))
 
-    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False):
+    def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False, risk=""):
         return self._scanner.get_findings(file_index, type_id or "", grade or "", int(offset or 0),
-                                          int(limit or 60), text or "", group=bool(group))
+                                          int(limit or 60), text or "", group=bool(group), risk=risk or "")
 
     def poll_events(self):
         """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js 로 바로 부름)."""
