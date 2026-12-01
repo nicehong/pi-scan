@@ -172,7 +172,13 @@ def export_json(scanner, path: str):
         json.dump(data, fh, ensure_ascii=False, indent=1)
 
 
-EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json}
+def export_pdf(scanner, path: str):
+    """한 장 요약 보고서 (D-62)."""
+    from .report import export_pdf as _pdf
+    _pdf(scanner, path)
+
+
+EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json, "pdf": export_pdf}
 
 
 def export(scanner, path: str, fmt: str | None = None) -> str:

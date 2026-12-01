@@ -41,7 +41,7 @@ def _main(argv=None) -> int:
 
     ap = argparse.ArgumentParser(prog="cli.py", description=f"{APP_NAME} {VERSION} 개인정보 탐지 (명령줄)")
     ap.add_argument("paths", nargs="+", help="검사할 파일 또는 폴더")
-    ap.add_argument("-o", "--output", help="결과 저장 파일 (.xlsx / .csv / .json)")
+    ap.add_argument("-o", "--output", help="결과 저장 파일 (.xlsx / .csv / .json / .pdf 한 장 요약)")
     ap.add_argument("--min-grade", choices=["suspect", "likely", "sure"], help="결과에 남길 최소 등급")
     ap.add_argument("--workers", type=int, help="작업자 수 (기본: 자동)")
     ap.add_argument("--types", help="검사할 항목 ID (쉼표 구분). 예: rrn,mobile,email")

@@ -44,7 +44,8 @@ def _dialog_type(kind: str):
     if fd is not None:
         return {"open": fd.OPEN, "folder": fd.FOLDER, "save": fd.SAVE}[kind]
     return {"open": webview.OPEN_DIALOG, "folder": webview.FOLDER_DIALOG, "save": webview.SAVE_DIALOG}[kind]
-EXPORT_TYPES = {"xlsx": "엑셀 파일 (*.xlsx)", "csv": "CSV 파일 (*.csv)", "json": "JSON 파일 (*.json)"}
+EXPORT_TYPES = {"xlsx": "엑셀 파일 (*.xlsx)", "csv": "CSV 파일 (*.csv)", "json": "JSON 파일 (*.json)",
+                "pdf": "PDF 파일 (*.pdf)"}
 
 
 class Api:
@@ -354,7 +355,7 @@ class Api:
             return {"error": "지원하지 않는 형식입니다."}
         if not self._scanner.files:
             return {"error": "저장할 검사 결과가 없습니다."}
-        name = time.strftime(f"PI-Scan_검사결과_%Y%m%d_%H%M.{fmt}")
+        name = time.strftime(f"PI-Scan_{'요약보고서' if fmt == 'pdf' else '검사결과'}_%Y%m%d_%H%M.{fmt}")
         if self._window is not None:
             r = self._window.create_file_dialog(_dialog_type("save"), save_filename=name, file_types=(EXPORT_TYPES[fmt],))
             path = (r[0] if isinstance(r, (list, tuple)) and r else r) or None
@@ -362,10 +363,13 @@ class Api:
             path = self._tk("save", name, fmt)
         if not path or isinstance(path, dict):
             return {"cancelled": True}
+        from pii.pdfmini import FontError
         try:
             out = do_export(self._scanner, path, fmt)
         except OSError as e:
             return {"error": f"저장하지 못했습니다 ({e.strerror or e})"}
+        except FontError as e:
+            return {"error": str(e)}
         self._unsaved = False
         return {"ok": True, "path": out}
 
