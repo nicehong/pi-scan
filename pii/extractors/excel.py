@@ -146,6 +146,11 @@ _T = re.compile(rf"<{_P}t(?:\s[^>]*)?>(.*?)</{_P}t>", re.S)
 _ENT = re.compile(r"&(lt|gt|amp|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
 _ENT_MAP = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}
 _REF = re.compile(r"([A-Za-z]{1,3})(\d+)")
+# 빠른 길 (B-25 ②): 행은 행 번호만, 칸은 엑셀·LibreOffice 가 쓰는 흔한 모양 r="D3" s="1" t="s" 을 한 번에.
+# 모양이 다르면(순서가 다르거나 다른 속성·이름공간이 있으면) 원래 방식으로 읽는다 → 결과는 같다.
+_SI_FAST = re.compile(r'<si><t(?: xml:space="preserve")?>([^<]*)</t></si>|<si/>|<si>(.*?)</si>', re.S)
+_ROW_R = re.compile(r"""(?<![\w:.-])(?:[\w.-]+:)?r\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_CELL_FAST = re.compile(r'\s+r="([A-Za-z]{1,3})(\d+)"(?:\s+s="([^"]*)")?(?:\s+t="([^"]*)")?\s*')
 _NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 CHUNK = 1 << 20
 
@@ -255,7 +260,11 @@ class _Book:
         ss = next((p for t, p in rels.values() if t == "sharedStrings"), None)
         if ss and ss in z.namelist():
             data = _decode_numrefs(z.read(ss).decode("utf-8"))
-            self.strings = [(_rich_text(m) if m else "").replace("x005F_", "") for m in _SI.findall(data)]
+            if "<si " in data or ":si>" in data or ":si/>" in data:     # 속성·이름공간이 있는 드문 파일: 원래 방식
+                self.strings = [(_rich_text(m) if m else "").replace("x005F_", "") for m in _SI.findall(data)]
+            else:                                                        # 엑셀·LibreOffice 의 흔한 모양: 빠른 길 (B-25 ②)
+                self.strings = [(_xml_text(a) if a is not None else (_rich_text(b) if b else "")).replace("x005F_", "")
+                                for a, b in ((m.group(1), m.group(2)) for m in _SI_FAST.finditer(data))]
         self.date_styles, self.td_styles = set(), set()
         st = next((p for t, p in rels.values() if t == "styles"), None)
         if st and st in z.namelist():
@@ -339,9 +348,10 @@ def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
                 work, buf = buf, ""
             work = _decode_numrefs(work)
             for rm in _ROW.finditer(work):
-                ra = _attrs(rm.group(1))
+                rr = _ROW_R.search(rm.group(1))           # 행 속성 중 행 번호(r)만 (나머지는 쓰지 않음)
+                rv = (rr.group(1) if rr.group(1) or rr.group(2) is None else rr.group(2)) if rr else None
                 try:
-                    rnum = int(ra["r"]) if "r" in ra else row_counter + 1
+                    rnum = int(rv) if rv is not None else row_counter + 1
                 except ValueError:
                     rnum = row_counter + 1
                 row_counter = rnum
@@ -351,9 +361,18 @@ def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
                 cells: dict[int, tuple] = {}
                 col = 0
                 for cm in _CELL.finditer(inner):
-                    ca = {k: (v1 if v1 or not v2 else v2) for k, v1, v2 in _CATTR.findall(cm.group(1))}
-                    ref = _REF.fullmatch(ca.get("r", "")) if ca.get("r") else None
-                    col = _col_index(ref.group(1)) if ref else col + 1
+                    fast = _CELL_FAST.fullmatch(cm.group(1))
+                    if fast:
+                        ca = {"r": fast.group(1) + fast.group(2)}
+                        if fast.group(3) is not None:
+                            ca["s"] = fast.group(3)
+                        if fast.group(4) is not None:
+                            ca["t"] = fast.group(4)
+                        col = _col_index(fast.group(1))
+                    else:
+                        ca = {k: (v1 if v1 or not v2 else v2) for k, v1, v2 in _CATTR.findall(cm.group(1))}
+                        ref = _REF.fullmatch(ca.get("r", "")) if ca.get("r") else None
+                        col = _col_index(ref.group(1)) if ref else col + 1
                     val = book.cell_value(ca, cm.group(2))
                     if val[0] is not None:
                         cells[col] = val

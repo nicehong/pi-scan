@@ -245,6 +245,28 @@ def main():
               "| 형식 | 파일 수 | 평균(초) |", "|---|---|---|"] + [
               f"| {k} | {v[0]} | {v[1] / v[0]:.2f} |" for k, v in sorted(per.items())] + [
               "", f"※ 측정 환경: {platform.system()} — 개발 환경·GitHub 빌드 서버 값은 실제 업무 PC 와 다를 수 있습니다."]
+    # 이미지 글자 인식 동시 처리 (B-25): Tesseract 스레드 제한 없음(예전) / 1개(지금) — 결과가 같은지도 확인
+    src_img = os.path.join(ROOT, "tests", "samples", "08_신청서_스캔.png")
+    if os.path.isfile(src_img):
+        imgs = os.path.join(DATA, "images")
+        os.makedirs(imgs, exist_ok=True)
+        for i in range(6):
+            shutil.copy(src_img, os.path.join(imgs, f"scan{i}.png"))
+        res = {}
+        for label, lim in (("제한 없음(예전)", "64"), ("1개(지금)", "1")):
+            old = os.environ.get("OMP_THREAD_LIMIT")
+            os.environ["OMP_THREAD_LIMIT"] = lim
+            try:
+                el3, sm3, _, w3 = timed_scan([imgs])
+            finally:
+                if old is None:
+                    os.environ.pop("OMP_THREAD_LIMIT", None)
+                else:
+                    os.environ["OMP_THREAD_LIMIT"] = old
+            res[label] = (el3, sm3["findings_total"], w3)
+            print(f"이미지 6장 글자 인식, Tesseract 스레드 {label}: {el3:.1f}초 (작업자 {w3}개), 검출 {sm3['findings_total']}건")
+        lines += ["", "이미지 글자 인식 동시 처리 (같은 이미지 6장, B-25):", "", "| Tesseract 스레드 | 시간 | 검출 |", "|---|---|---|"] + [
+            f"| {k} | {v[0]:.1f}초 (작업자 {v[2]}개) | {v[1]}건 |" for k, v in res.items()]
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")

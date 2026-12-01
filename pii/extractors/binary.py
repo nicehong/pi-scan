@@ -45,6 +45,9 @@ def ocr_lines(img, settings: dict) -> list[str]:
         img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
     # 학습 데이터 폴더는 환경 변수로 넘기고 끝나면 되돌린다. pytesseract 는 Windows 에서 설정 문자열의
     # 따옴표를 벗기지 않아(shlex posix=False) '--tessdata-dir "경로"' 가 깨진다 (DECISIONS D-26)
+    # Tesseract 가 한 장마다 여러 스레드(OpenMP)를 띄우면, 작업자 여러 개가 동시에 인식할 때 스레드끼리 CPU 를 두고
+    # 기다리며 크게 느려진다(측정: 3장 동시 20~30초 → 0.3초, 결과 같음). 한 장 단독은 차이 없음 → 1개로 (B-25)
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     old_prefix = os.environ.get("TESSDATA_PREFIX")
     if os.path.isdir(tessdata):
         os.environ["TESSDATA_PREFIX"] = tessdata
