@@ -119,7 +119,8 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 @keyframes ind { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
 
 .summarybar { flex: none; display: flex; align-items: center; gap: 22px; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--line); }
-.headline { display: flex; flex-direction: column; gap: 2px; } .headline strong { font-size: 16px; }
+.save-group { display: flex; gap: 8px; align-items: center; flex: none; margin-left: auto; }   /* 결과 저장·요약 보고서는 늘 나란히 (2026-12-01) */
+.headline { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 240px;   /* 줄 바꿈 판단은 240px 기준 → 저장 버튼이 아래로 내려가지 않게 (2026-12-01) */ } .headline #sEyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .headline strong { font-size: 16px; }
 .kpis { display: flex; gap: 8px; flex-wrap: wrap; }
 .kpi { min-width: 92px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; }
 .kpi span { display: block; font-size: 12px; color: var(--muted); } .kpi b { display: block; font-size: 18px; }

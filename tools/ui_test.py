@@ -176,6 +176,12 @@ def run(out, exe):
             check("검사 완료", s["state"] == "done", f"파일 {s['files_total']}개, 검출 파일 {s['files_detected']}개")
             check("검출 파일 10개 이상", s["files_detected"] >= 10, s["files_detected"])
             check("요약 제목", "개인정보 발견" in (page.text_content("#sTitle") or ""), page.text_content("#sTitle"))
+            # 저장 버튼: [결과 저장 ▾](엑셀·CSV·JSON) 옆에 [요약 보고서 (PDF 한 장)] (사용자 요청 2026-12-01)
+            page.click("#btnSave")
+            fmts = page.evaluate("[...document.querySelectorAll('#menuSave [data-fmt]')].map(b => b.dataset.fmt).join(',')")
+            check("결과 저장 메뉴(엑셀·CSV·JSON)", fmts == "xlsx,csv,json", fmts)
+            page.keyboard.press("Escape")
+            check("요약 보고서 버튼 보임", page.is_visible("#btnPdf"), page.text_content("#btnPdf"))
             app.shot("1_result")
 
             # 2) 파일 상세 + 검출 값 보기(화면→Python 연결)

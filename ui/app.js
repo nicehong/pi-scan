@@ -236,7 +236,7 @@ function toggleMenu(btn, menu, open) {
   if (willOpen) { const f = m.querySelector("button:not([disabled])"); if (f) f.focus(); }
 }
 $("btnDriveMenu").onclick = (e) => { e.stopPropagation(); toggleMenu("btnDriveMenu", "driveMenu"); };
-$("btnOther").onclick = (e) => { e.stopPropagation(); toggleMenu("btnOther", "menuOther"); };
+$("btnSave").onclick = (e) => { e.stopPropagation(); toggleMenu("btnSave", "menuSave"); };
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); });
 
 // ------------------------------------------------------------------ 끌어놓기 (창 어디에나)
@@ -364,6 +364,7 @@ function renderSummaryBar() {
   $("sEyebrow").textContent = (s.restored_at ? `보관해 둔 지난 결과 (${fmtWhen(s.restored_at)} 저장)` + (s.state === "cancelled" ? " · 중지한 검사" : "")
     : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
     (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "");
+  $("sEyebrow").title = $("sEyebrow").textContent;     // 좁은 화면에서 줄임표로 잘리면 마우스를 올려 전체를 봄
   $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
     : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
@@ -965,8 +966,8 @@ async function doExport(fmtName) {
   const r = await call("export", fmtName);
   if (r && r.error) toast(r.error, 4500); else if (r && r.ok) toast("저장했습니다: " + r.path, 5000);
 }
-$("btnXlsx").onclick = () => doExport("xlsx");
-$("menuOther").onclick = (e) => { const b = e.target.closest("[data-fmt]"); if (b) doExport(b.dataset.fmt); };
+$("btnPdf").onclick = () => doExport("pdf");          // 요약 보고서는 바로 보이게 (사용자 요청 2026-12-01)
+$("menuSave").onclick = (e) => { const b = e.target.closest("[data-fmt]"); if (b) doExport(b.dataset.fmt); };
 
 // ------------------------------------------------------------------ 설정 서랍
 const GROUPS = [["A", ["A"]], ["B", ["B"]], ["C", ["C"]], ["D·E", ["D", "E"]], ["X", ["X"]]];
