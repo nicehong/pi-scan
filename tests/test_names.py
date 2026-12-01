@@ -59,10 +59,28 @@ class PlainWordTest(unittest.TestCase):
             self.assertEqual([f.masked for f in d.scan(t) if f.type_id == "name"], [], t)
         for w in ["추진내용", "동기화", "반려", "승인"]:
             self.assertEqual([f.masked for f in d.scan(w, near=["담당자"])], [], w)
+        # D-72: 이나·이며·길이·기반·조회수·반부패·오행의·위하여·지명한·사람이·기상청 — 모든 규칙에서
+        for w in ["이나", "이며", "이면", "길이", "기반", "심사", "조회", "조회수", "반부패", "오행의", "주민번호",
+                  "위하여", "인하여", "지명한", "송달한", "사람이", "당시의", "하여금", "기상청", "권한을"]:
+            for t in ("성명: {}", "이름 {} 확인", "{} 팀장이 말했다", "담당 {} 주무관"):
+                self.assertEqual([f.masked for f in d.scan(t.format(w)) if f.type_id == "name"], [], t.format(w))
+            self.assertEqual([f.masked for f in d.scan(w, near=["담당자"])], [], w)
+            row = "x\t" + w
+            self.assertEqual([f.masked for f in d.scan(row, lambda p: "성명", [(0, 1, "번호"), (2, len(row), "성명")])
+                              if f.type_id == "name"], [], w)
+
+    def test_object_name_column(self):
+        d = Detector()
+        row = "1\t김철수"
+        cells = [(0, 1, "번호"), (2, len(row), "파일 이름")]
+        self.assertEqual([f.masked for f in d.scan(row, lambda p: "파일 이름", cells) if f.type_id == "name"], [])
+        cells = [(0, 1, "번호"), (2, len(row), "성명")]
+        self.assertEqual([f.masked for f in d.scan(row, lambda p: "성명", cells) if f.type_id == "name"], ["김*수"])
 
     def test_real_names_kept(self):
         d = Detector()
-        for t, want in [("성명: 홍길동", "홍*동"), ("성명 홍길동", "홍*동"), ("성명: 이하은", "이*은"), ("성명: 김대중", "김*중"),
+        for t, want in [("성명: 우하늘", "우*늘"), ("성명: 가은별", "가*별"), ("성명: 김새봄", "김*봄"), ("성명: 한결", "한*"),
+                        ("성명: 홍길동", "홍*동"), ("성명 홍길동", "홍*동"), ("성명: 이하은", "이*은"), ("성명: 김대중", "김*중"),
                         ("성명: 남궁민수", "남**수"), ("성명: 이순", "이*"), ("신청인: 박은중", "박*중")]:
             self.assertEqual([f.masked for f in d.scan(t) if f.type_id == "name"], [want], t)
         self.assertEqual([f.masked for f in d.scan("홍길동", near=["담당자"])], ["홍*동"])

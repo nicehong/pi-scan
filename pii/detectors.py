@@ -31,6 +31,7 @@ def _load_words(name: str) -> list[str]:
 
 SURNAMES = set(_load_words("surnames_ko.txt"))
 GIVEN_SYL = set(_load_words("given_syllables_ko.txt"))     # 문장 속 이름 규칙용 (D-61)
+GIVEN_EXT = GIVEN_SYL | set(_load_words("given_syllables_rare_ko.txt"))   # 맥락이 확실한 규칙용: 드문 이름 글자 포함 (D-72)
 COMMON2 = set(_load_words("common_nouns2_ko.txt"))           # 흔한 두 글자 명사 (D-61)
 NOUN_SUFFIX = set("자원인성서금안가주의관실단회장비청부처화란")
 BANKS = [w for w in _load_words("banks_ko.txt")]
@@ -478,6 +479,12 @@ NAME_STOP = {"없음", "미상", "입력", "확인", "기재", "작성", "본인
              "위원장", "단장", "원장", "정책", "기획", "전략", "총괄", "지원", "운영", "관리", "협력", "조정", "평가", "사업"}
 
 
+# '이'+조사·어미 꼴 (이나·이며 …) — 앞 낱말에 붙은 조사가 따로 떨어져 '성씨 이 + 한 글자'처럼 보이는 것
+_COPULA = {"이나", "이며", "이면", "이고", "이다", "이라", "이랑", "이든", "이야", "이요", "이여", "이지", "이니", "이자",
+           "이건", "이란", "이므로", "이어서", "이었다", "이며서", "이거나", "이든지", "이라도", "이라면", "이었고", "하여금"}
+_JOSA_TAIL = set("이의을를는에로와과도")
+_JOSA_HARD = set("의을를는에로와과")
+_VERB_FORM = ("하여", "되어", "하며", "하면", "하고", "한", "할", "된", "될")
 _JOSA1 = set("는가을를의에도와과로")      # '은'·'이'는 뺌 — 하은·지은·다은처럼 이름 끝에 흔함 (이하+은 ≠ 이하은)
 _STATUS_END = ("중", "됨", "함", "음", "에", "에서", "으로", "께")
 
@@ -488,7 +495,15 @@ _VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "
 def plain_word(v: str) -> bool:
     """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
     흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
-    if v in NAME_STOP or v in SENT_STOP or v in COMMON2:
+    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA:
+        return True
+    if len(v) == 2 and v[1] in _JOSA_TAIL:        # 길+이·심+의: 한 글자 낱말에 조사가 붙은 꼴 (두 글자 이름 끝으로 드묾)
+        return True
+    if len(v) >= 3 and v.endswith(_VERB_FORM):    # 위하여·인하여·지명한·송달한·처리된 — 동사 활용형
+        stem = v[:-1] if v[-1] in "한할된될" else v[:-2]
+        if v.endswith(("하여", "되어", "하며", "하면", "하고")) or stem in COMMON2 or stem in SENT_STOP or len(stem) >= 2 and stem[-1] == "하":
+            return True
+    if len(v) == 3 and v[2] in _JOSA_HARD:         # 오행+의·권한+을·당시+의: 이름 끝으로 거의 안 쓰는 조사
         return True
     if v.endswith(_VERB_END):          # 한다·합니다·하고 — 동사·형용사 어미로 끝나는 말 (이름 끝으로는 드묾)
         return True
@@ -506,6 +521,9 @@ def is_korean_name(v: str) -> bool:
     (전에는 첫 글자만 성씨면 '추진내용'·'사업개요' 같은 네 글자 낱말도 통과 — 사용자 제보 2026-12-01).
     흔한 낱말(plain_word)은 뺀다. 맥락이 확실하므로 이름 글자 목록까지는 요구하지 않는다(드문 글자 이름을 놓치지 않게)."""
     if not re.fullmatch(r"[가-힣]{2,4}", v) or plain_word(v):
+        return False
+    given = v[2:] if len(v) >= 3 and v[:2] in SURNAMES else v[1:]
+    if not given or any(g not in GIVEN_EXT for g in given):   # 이름에 쓰이는 글자인지 (드문 이름 글자까지 넓힌 목록, D-72)
         return False
     if len(v) >= 3 and v[:2] in SURNAMES:
         return True
@@ -811,6 +829,10 @@ def catalog() -> list[dict]:
 
 # ------------------------------------------------------------------ 표 열 제목 기반 검출 (성명·비밀번호·기타 식별번호)
 NAME_HEADER = re.compile(r"성명|이름|고객명|성함|신청인|보호자|예금주|수령인|담당자|환자명|대표자")
+# '파일 이름'·'기관 이름'처럼 사람이 아닌 것의 이름 열은 성명 열로 보지 않음 (D-72)
+NOT_PERSON_HEADER = re.compile(r"(파일|폴더|기관|회사|업체|법인|단체|사업|과제|제품|상품|품목|항목|프로그램|시스템|서버|도메인|변수|필드|"
+                               r"시트|표|문서|양식|서식|부서|팀|학교|은행|지점|기업|브랜드|모델|장비|자산|계정|그룹|역할|권한|코드|"
+                               r"과목|강좌|행사|프로젝트|앱|사이트|메뉴|화면|테이블|컬럼|열|칼럼|태그|카테고리|분류|지역|도시|국가)\s*(명|이름)")
 PASSWORD_HEADER = re.compile(r"비밀번호|패스워드|password|passwd|pwd", re.I)
 OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
 
@@ -825,7 +847,7 @@ def header_cells(text: str, cells) -> list:
         if not val:
             continue
         vs = s + text[s:e].index(val)
-        if NAME_HEADER.search(hdr) and is_korean_name(val):
+        if NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr) and is_korean_name(val):
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
         elif PASSWORD_HEADER.search(hdr) and len(val) >= 4 and not re.fullmatch(r"[*●•]+", val):
