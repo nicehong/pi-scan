@@ -191,13 +191,22 @@ class Api:
         if self._scanner.running and self._scanner.state in ("done", "cancelled"):
             self._scanner.wait(5)          # 검사는 끝났고 마무리(결과 알림·보관 시작) 중 — 잠깐 기다림
         if self._scanner.running:
+            log.info("close_warning: running state=%s", self._scanner.state)     # 왜 묻는지 (이유 종류만, D-113)
             if cfg.load().get("keep_last_result", True):
                 return ("검사가 진행 중입니다. 닫으면 검사를 멈춥니다.\n\n지금까지 끝난 파일의 결과는 보관되며, 다음에 켜서 "
                         "[이어서 검사]를 누르면 나머지 파일만 검사합니다.\n\n그래도 닫을까요?")
             return ("검사가 진행 중입니다. 닫으면 검사를 멈추며, 결과 보관이 꺼져 있어 이번 결과는 남지 않습니다.\n\n그래도 닫을까요?")
-        if self._unsaved and cfg.load().get("keep_last_result", True):
+        keep = cfg.load().get("keep_last_result", True)
+        if self._unsaved and keep:
             self._flush_save(15)           # 뒤에서 보관 중이면 끝날 때까지 (끝나자마자 닫을 때 잘못 묻던 문제, 0.5.14 화면 시험)
+            if self._unsaved:
+                # 보관을 켰는데 보관하지 못함(파일 잠김 등) — 전에는 '보관하지 않도록 설정'이라고 잘못 물었음
+                log.info("close_warning: unsaved (keep on, save not done) thread_alive=%s",
+                         bool(self._save_thread and self._save_thread.is_alive()))
+                return ("이번 검사 결과를 보관하지 못했습니다(보관 파일이 잠겨 있을 수 있음). 엑셀 등으로 저장하지 않았다면 "
+                        "닫은 뒤 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
         if self._unsaved:
+            log.info("close_warning: unsaved (keep off)")
             return ("검사 결과를 보관하지 않도록 설정되어 있고 엑셀 등으로 저장하지도 않았습니다. "
                     "닫으면 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
         return ""

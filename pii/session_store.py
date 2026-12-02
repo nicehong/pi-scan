@@ -90,7 +90,16 @@ def save(snapshot: dict) -> bool:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
-        os.replace(tmp, path())
+        # Windows: 방금 쓴 보관 파일을 백신·색인 등이 잠깐 잡고 있으면 바꿔 끼우기가 '접근 거부'로 실패할 수 있음
+        # → 잠깐씩 기다렸다 다시 (합계 약 3.6초, D-113)
+        for i in range(8):
+            try:
+                os.replace(tmp, path())
+                break
+            except PermissionError:
+                if i == 7:
+                    raise
+                time.sleep(0.1 * (i + 1))
         return True
     except (OSError, TypeError, ValueError):
         log.exception("지난 결과를 저장하지 못함")

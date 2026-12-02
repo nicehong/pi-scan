@@ -72,6 +72,25 @@ def _win_windows(pid):
     return out
 
 
+def _child_texts(h):
+    """확인 창 안의 글자(문구·단추) — 왜 물었는지 기록용."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    out = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(c, _):
+        n = u.GetWindowTextLengthW(c)
+        if n:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(c, buf, n + 1)
+            out.append(buf.value[:300])
+        return True
+    u.EnumChildWindows(h, cb, 0)
+    return out
+
+
 def _post(h, msg, wp=0, lp=0):
     import ctypes
     ctypes.windll.user32.PostMessageW(h, msg, wp, lp)
@@ -266,11 +285,13 @@ def run(out, exe):
                 while not dlg and time.time() - t0 < 15:
                     time.sleep(0.5)
                     dlg = [(h, t) for h, t in _win_windows(app.proc.pid) if "닫기" in t]
-                check("검사 중 닫으면 확인 창", dlg, [t for _, t in _win_windows(app.proc.pid)])
+                check("검사 중 닫으면 확인 창", dlg, [t for _, t in _win_windows(app.proc.pid)] + (_child_texts(dlg[0][0]) if dlg else []))
                 if dlg:
                     _post(dlg[0][0], WM_COMMAND, IDCANCEL)
                     time.sleep(2)
-                    check("확인 창에서 [취소]하면 창 유지", app.proc.poll() is None)
+                    left = [t for _, t in _win_windows(app.proc.pid) if "닫기" in t]
+                    check("확인 창에서 [취소]하면 창 유지", app.proc.poll() is None and not left,
+                          f"남은 확인 창 {left}" if left else "")
                 page.click("#btnStop")
                 wait_js(page, "!S.scanning", 300)
                 # 중지한 결과로 바뀌었으므로 다시 시료를 검사해 둔다(바뀌지 않은 파일은 지난 결과 다시 쓰기)
@@ -283,8 +304,17 @@ def run(out, exe):
                     app.proc.wait(30)
                 except subprocess.TimeoutExpired:
                     pass
-                check("검사가 끝난 뒤에는 묻지 않고 닫힘", app.proc.poll() is not None,
-                      [t for _, t in _win_windows(app.proc.pid)] if app.proc.poll() is None else "")
+                why = ""
+                if app.proc.poll() is None:
+                    wins = _win_windows(app.proc.pid)
+                    why = [t for _, t in wins] + [x for h, t in wins if "닫기" in t for x in _child_texts(h)]
+                    try:
+                        import shutil as _sh
+                        _sh.copytree(os.path.join(app.appdata, "PI-SCAN", "logs"), os.path.join(out, "app_logs_close"),
+                                     dirs_exist_ok=True)
+                    except Exception:
+                        pass
+                check("검사가 끝난 뒤에는 묻지 않고 닫힘", app.proc.poll() is not None, why)
             app.kill()
 
             # 5) 다시 켜서 지난 결과 열기
