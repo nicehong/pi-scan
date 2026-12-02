@@ -142,6 +142,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
         member = None
+        chk = settings.get("_checkpoint")
         for seg in iter_segments(long_path(path), src_settings):
             segs += 1
             if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
@@ -155,6 +156,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if control is not None:
                 control._wait_if_paused()
                 if control.cancel_event.is_set():
+                    res["cancelled"] = True
                     break
             found = det.scan(seg.text, seg.header_at, seg.cells_for_header(), recent if not seg.cells else None)
             if not seg.cells:
@@ -217,6 +219,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if table:
                 for t in seen_types:
                     rows_by_type[t] = rows_by_type.get(t, 0) + 1
+        if chk is not None and chk():
+            res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
         # 개인정보파일 가능성 (법 제2조제4호): 표 형식에서 같은 항목이 일정 행 이상 반복
         need = int(settings.get("pii_file_min_rows", 10))
@@ -376,6 +380,12 @@ class Scanner:
         while self.pause_event.is_set() and not self.cancel_event.is_set():
             time.sleep(0.1)
 
+    def _checkpoint(self) -> bool:
+        """같은 프로세스에서 읽는 추출기가 자주 부른다: 일시 중지면 기다리고, 중지면 True (D-92).
+        글자가 없는 동영상 화면·PDF 쪽처럼 검사 단위(Segment)가 한참 안 나와도 중지·일시 중지가 바로 듣게."""
+        self._wait_if_paused()
+        return self.cancel_event.is_set()
+
     def _elapsed(self) -> float:
         if not self.started_at:
             return 0.0
@@ -529,7 +539,11 @@ class Scanner:
                         self.current, self.current_since, self.in_progress = p, time.time(), 1
                         self.detail = {}
                         tick()
-                        self._add(self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail), control=self))
+                        res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint),
+                                                          control=self)
+                        if res.get("cancelled"):
+                            break                    # 중지로 끝까지 읽지 못한 파일은 결과에 넣지 않음 (D-92)
+                        self._add(res)
                         self.detail = {}
                         tick()
                 finally:
@@ -542,6 +556,7 @@ class Scanner:
                     pending: dict = {}             # 작업자에게 맡긴 파일·부분
                     groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
                     gid_seq = itertools.count()
+                    killed = False
 
                     def path_of(job):
                         return groups[job[0]]["path"] if isinstance(job, tuple) else job
@@ -571,6 +586,14 @@ class Scanner:
                                     back = pending.pop(fut)
                                     if not self.cancel_event.is_set():
                                         remaining.appendleft(back)
+                            if self.cancel_event.is_set() and pending and not killed:
+                                # 중지: 검사 중인 작업자를 끝까지 기다리지 않고 바로 끝낸다 (큰 동영상 등, D-92)
+                                killed = True
+                                for proc in list(getattr(ex, "_processes", {}).values()):
+                                    try:
+                                        proc.terminate()
+                                    except Exception:
+                                        pass
                         else:
                             while remaining and len(pending) < queue_limit:
                                 job = remaining.popleft()
@@ -615,6 +638,8 @@ class Scanner:
                             try:
                                 res = fut.result()
                             except Exception as e:  # 작업자 프로세스 비정상 종료 등
+                                if self.cancel_event.is_set():
+                                    continue             # 중지로 끝낸 작업은 결과에 넣지 않음 (D-92)
                                 res = _finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
                                                    "size": 0, "status": "cannot", "message": f"검사 중 오류 ({type(e).__name__})",
                                                    "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
@@ -626,6 +651,9 @@ class Scanner:
                             else:
                                 self._add(res)
                         tick()
+                if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
+                    from .extractors.archive import cleanup_leftovers
+                    cleanup_leftovers(self.started_at)
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
             log.exception("검사 오류")

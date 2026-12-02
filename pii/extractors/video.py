@@ -140,7 +140,10 @@ def extract_video(path: str, settings: dict):
         prog = settings.get("_sub_progress")             # 같은 프로세스에서 검사할 때 화면에 보일 진행 정도 (D-91)
         dur = float(container.duration) / 1_000_000 if container.duration else 0.0
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
-        for pkt in container.demux(*(subs + ([vs] if vs is not None else []))):
+        chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 화면이 길게 이어져도 바로 듣게, D-92)
+        for npk, pkt in enumerate(container.demux(*(subs + ([vs] if vs is not None else [])))):
+            if chk is not None and npk % 20 == 0 and chk():
+                return
             st = pkt.stream
             if st.type == "subtitle":
                 if pkt.pts is None:

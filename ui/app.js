@@ -318,7 +318,7 @@ $("btnPause").onclick = async () => {
   setPausedUi(!!r.paused);
   if (r.paused) $("pNote").textContent = "진행 중이던 파일까지 마치고 멈춥니다. 지금까지의 결과는 왼쪽에서 바로 볼 수 있습니다.";
 };
-$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "진행 중인 파일이 끝나면 멈춥니다."; };
+$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "검사 중인 파일을 끊고 멈추는 중입니다. 끝까지 읽지 못한 파일은 결과에 넣지 않습니다."; };
 
 const App = (window.App = {
   onDropPaths(paths) { lastNativeDrop = Date.now(); addTargets(paths); },

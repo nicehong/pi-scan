@@ -232,9 +232,12 @@ def extract_pdf(path: str, settings: dict):
     try:
         with PDFIUM_LOCK:
             n_pages = len(pdf)
+        chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 쪽이 길게 이어져도 바로 듣게, D-92)
         for pno in range(n_pages):
             if only is not None and pno not in only:
                 continue
+            if chk is not None and chk():
+                return
             rid = 0
             with PDFIUM_LOCK:
                 page = pdf[pno]

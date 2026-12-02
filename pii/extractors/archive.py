@@ -55,6 +55,26 @@ def _shred(path: str):
             pass
 
 
+def cleanup_leftovers(since: float):
+    """중지로 끝낸 작업자가 지우지 못한 임시 폴더(piscan_*)를 덮어써 지운다 — 이번 검사 시작 뒤에 만든 것만 (D-92)."""
+    base = tempfile.gettempdir()
+    try:
+        names = [n for n in os.listdir(base) if n.startswith("piscan_")]
+    except OSError:
+        return
+    for n in names:
+        d = os.path.join(base, n)
+        try:
+            if not os.path.isdir(d) or os.path.getmtime(d) < since - 1:
+                continue
+        except OSError:
+            continue
+        for dirpath, _, files in os.walk(d):
+            for f in files:
+                _shred(os.path.join(dirpath, f))
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     """압축 형식에 맞는 꺼내기: zip 은 Python, 7z·rar 는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
     if os.path.splitext(path)[1].lower() == ".zip":
