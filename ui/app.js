@@ -355,12 +355,26 @@ $("btnSave").onclick = (e) => { e.stopPropagation(); toggleMenu("btnSave", "menu
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); });
 
 // ------------------------------------------------------------------ 끌어놓기 (창 어디에나)
-let dragDepth = 0, lastNativeDrop = 0;
-document.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; if (!S.scanning) $("dropOverlay").hidden = false; });
-document.addEventListener("dragover", (e) => e.preventDefault());
-document.addEventListener("dragleave", (e) => { e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("dropOverlay").hidden = true; });
+// 안내('놓으면 검사 대상에 추가됩니다')가 사라지지 않고 화면을 가리던 문제 (사용자 제보 2026-12-02, D-101):
+// 전에는 dragenter 로 띄우고 dragleave 개수가 맞거나 drop 이 와야만 숨겨, 끌기 취소(Esc)·창 밖에서 놓기·화면 안 글자 끌기 때 남았음.
+// → 파일을 끌 때만 띄우고, 끄는 동안 계속 오는 dragover 가 0.4초 끊기면 숨김. dragend·drop·Esc·창 전환으로도 숨김(안내는 클릭을 막지 않음 — pointer-events: none).
+let lastNativeDrop = 0, dragTimer = 0;
+const isFileDrag = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+function hideDropOverlay() { clearTimeout(dragTimer); $("dropOverlay").hidden = true; }
+function armDropOverlay() { clearTimeout(dragTimer); dragTimer = setTimeout(hideDropOverlay, 400); }
+document.addEventListener("dragenter", (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  if (!S.scanning) { $("dropOverlay").hidden = false; armDropOverlay(); }
+});
+document.addEventListener("dragover", (e) => { if (!isFileDrag(e)) return; e.preventDefault(); if (!$("dropOverlay").hidden) armDropOverlay(); });
+document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) armDropOverlay(); });   // 창 밖으로 나감
+document.addEventListener("dragend", hideDropOverlay);
+window.addEventListener("blur", hideDropOverlay);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideDropOverlay(); });
 document.addEventListener("drop", (e) => {
-  e.preventDefault(); dragDepth = 0; $("dropOverlay").hidden = true;
+  e.preventDefault(); hideDropOverlay();
+  if (!isFileDrag(e)) return;
   if (S.scanning) return toast("검사 중에는 대상을 추가할 수 없습니다");
   setTimeout(() => {
     if (Date.now() - lastNativeDrop < 3000) return;
