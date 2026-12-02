@@ -164,6 +164,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             zip_stats.update(resume.get("zip_stats") or {})
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
+        # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
+        vdedup = video and bool(settings.get("video_adaptive", True)) and settings.get("_video_part") is None
+        vfr = {"z": None, "n": 0, "seen": {}, "dup": 0}
+        if resume and res.get("resumed") and resume.get("vfr"):
+            vfr.update(resume["vfr"])
+            vfr["seen"] = dict(vfr["seen"])
         resume_sink = None
         if settings.get("_resumable") and not is_part:
             def resume_sink(ck):
@@ -173,7 +179,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                                    for k in RESUME_RES_KEYS},
                            "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
                            "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
-                           "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")}}
+                           "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")},
+                           "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]}}
                 local = settings.get("_resume_local")
                 if local is not None:
                     local[path] = payload                # 같은 프로세스: 주 프로그램 메모리에 바로
@@ -218,10 +225,24 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 res["record_combos"] += 1
             sens_tags.update(info["sensitive"])
             seen_types = set()
+            vframe = vdedup and seg.zidx >= 0 and seg.base.startswith("화면")
+            if vframe and seg.zidx != vfr["z"]:                  # 동영상: 글자를 읽은 다음 화면
+                vfr["n"] += 1
+                vfr["z"] = seg.zidx
+                vfr["seen"] = {k: v for k, v in vfr["seen"].items() if vfr["n"] - v <= VIDEO_DUP_GAP}
             for f in found:
                 if f.type_id == "masked":
                     res["masked_count"] += 1
                     continue
+                if vframe and f.vh:
+                    # 같은 값(값 지문 — 원래 값 아님)이 계속 보이는 동안(최근 VIDEO_DUP_GAP 번 읽은 화면 안에 있었음)은
+                    # 다시 검출하지 않음: 처음 나온 위치만. 사라졌다 나중에 다시 나오면 다시 검출 (D-110)
+                    k = f.type_id + ":" + f.vh
+                    before = vfr["seen"].get(k)
+                    vfr["seen"][k] = vfr["n"]
+                    if before is not None and before < vfr["n"]:
+                        vfr["dup"] += 1
+                        continue
                 if GRADE_ORDER[f.grade] < min_order:
                     continue
                 for s, e, note in seg.notes:
@@ -283,6 +304,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["video_scanned"] = True
             res["video_report"] = video_report
             if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
+                if vfr["dup"]:
+                    video_report.append(f"계속 보이던 같은 값 {vfr['dup']}건은 처음 나온 위치만 남김")
                 res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
         if is_part:                                        # 큰 파일의 한 부분 — 합칠 때 쓸 값
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
@@ -426,6 +449,8 @@ def scaled_progress(progress, k: int, n: int, label: str, name: str = ""):
                  where=name + (f" › {where}" if where else "") if name else where)
     return f
 
+
+VIDEO_DUP_GAP = 3            # 동영상: 같은 값이 최근 이만큼 읽은 화면 안에 있었으면 '계속 보이는 중'으로 봄 (D-110)
 
 # 이어서 검사(D-109)에 남기는 결과 칸 — 모두 가린 값·건수·위치뿐 (원래 값 없음)
 RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_combos", "masked_count", "a_count",

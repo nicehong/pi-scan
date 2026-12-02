@@ -47,9 +47,66 @@ def _thumb(frame) -> bytes:
     return img.convert("L").tobytes()                      # 점 하나에 1바이트 (to_image 가 RGB 로 줄 때가 있음)
 
 
-def _changed(a: bytes, b: bytes) -> bool:
+# 같은 장면은 간격을 늘렸다 줄이기 (D-110, 사용자 제안 2026-12-02 — TCP Slow Start 처럼):
+# 화면 녹화에는 발표자 카메라·움직이는 영상처럼 늘 바뀌는 곳이 있어, 글자는 그대로인데 2초마다 '바뀐 화면'이 되어
+# 매번 글자를 읽었음(87분 영상 20분, 같은 값 반복 검출). → 축소본을 CELL 칸으로 나눠 최근 DYN_WIN 번 중 DYN_MIN 번 넘게
+# 바뀐 칸을 '움직이는 영역'으로 보고, 그 밖이 바뀌면 바로 읽고(간격 처음으로), 움직이는 영역만 바뀌면 간격을 두 배씩
+# (상한 MAX_BACKOFF) 늘려 가며 읽는다. 움직이는 영역이 화면 절반을 넘으면(영상 재생 등) 늘리지 않음(박힌 자막을 놓치지 않게).
+# 판단은 축소본만으로 해 글자 인식 스레드 수와 관계없이 결과가 같다.
+CELL = 10
+GRID = (THUMB[0] // CELL, THUMB[1] // CELL)
+DYN_WIN, DYN_MIN = 5, 3
+MAX_BACKOFF = 32.0
+DYN_MAX_SHARE = 0.5
+
+
+def _diff_pts(a: bytes, b: bytes) -> list:
+    return [i for i, (x, y) in enumerate(zip(a, b)) if abs(x - y) > PIX_DIFF]
+
+
+def _cells(pts) -> set:
     w = THUMB[0]
-    pts = [i for i, (x, y) in enumerate(zip(a, b)) if abs(x - y) > PIX_DIFF]
+    return {(p // w) // CELL * GRID[0] + (p % w) // CELL for p in pts}
+
+
+def _dynamic(hist: list) -> set:
+    """최근 비교에서 자주 바뀐 칸 + 이웃 한 칸 (카메라 영역 가장자리까지)."""
+    count: dict = {}
+    for cells in hist:
+        for c in cells:
+            count[c] = count.get(c, 0) + 1
+    core = {c for c, n in count.items() if n >= DYN_MIN}
+    out = set(core)
+    for c in core:
+        cx, cy = c % GRID[0], c // GRID[0]
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < GRID[0] and 0 <= y < GRID[1]:
+                    out.add(y * GRID[0] + x)
+    if len(out) > DYN_MAX_SHARE * GRID[0] * GRID[1]:
+        return set()                                       # 화면 대부분이 움직임(영상 재생) — 늘리지 않음
+    return out
+
+
+def _enc_cells(cells) -> str:
+    """칸 목록 → 16진 비트열 (이어서 검사 상태용, 화면 내용이 아닌 '바뀐 칸 위치'만)."""
+    v = 0
+    for c in cells:
+        v |= 1 << c
+    return format(v, "x")
+
+
+def _dec_cells(s: str) -> set:
+    v = int(s or "0", 16)
+    return {i for i in range(GRID[0] * GRID[1]) if v >> i & 1}
+
+
+def _changed(a: bytes, b: bytes, ignore: set = None) -> bool:
+    w = THUMB[0]
+    pts = _diff_pts(a, b)
+    if ignore:
+        pts = [p for p in pts if (p // w) // CELL * GRID[0] + (p % w) // CELL not in ignore]
     if len(pts) < MIN_CHANGED:
         return False
     # 바뀐 점을 이웃끼리 묶어 덩어리로 (8방향, 한 칸 틈은 이어 봄)
@@ -215,11 +272,16 @@ def extract_video(path: str, settings: dict):
             from .binary import ocr_lines
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
+        adaptive = bool(settings.get("video_adaptive", True)) and part is None
+        prev_h, hist, backoff, last_ocr_t, n_dyn_skip = None, [], interval, -1e9, 0
         # '여기까지 끝남' 표시는 글자 자막이 없을 때만 (자막과 화면이 섞여 나오면 다시 시작할 자리를 하나로 정할 수 없음)
         resumable = bool(settings.get("_resumable")) and part is None and not subs and vs is not None
         resume_t = None
         if rck and resumable:
             nxt, done, sampled, resume_t = float(rck["nxt"]), int(rck["done"]), int(rck["sampled"]), float(rck["t"])
+            hist = [_dec_cells(x) for x in rck.get("hist") or []]
+            backoff, last_ocr_t = float(rck.get("backoff", interval)), float(rck.get("last_ocr_t", -1e9))
+            n_dyn_skip = int(rck.get("dyn_skip", 0))
             try:
                 container.seek(int(resume_t / vs.time_base) + (vs.start_time or 0), stream=vs, backward=True)
             except Exception:
@@ -281,9 +343,10 @@ def extract_video(path: str, settings: dict):
                     if t < resume_t - 1e-6:
                         continue                                # 다시 시작할 화면 앞 (키프레임부터 풀림)
                     if abs(t - resume_t) <= 1e-6:
-                        # 멈춘 화면: 비교용 축소 화면과 근처 줄 문맥만 되살림 (탐지·집계는 이미 함)
-                        last = _thumb(frame)
-                        for seg in list(_frame_segments(frame, t, settings))[-2:]:
+                        # 멈춘 화면: 비교용 축소 화면과 근처 줄 문맥·앞 화면 줄만 되살림 (탐지·집계는 이미 함)
+                        last = prev_h = _thumb(frame)
+                        fsegs = list(_frame_segments(frame, t, settings))
+                        for seg in fsegs[-2:]:
                             yield context_only(seg)
                         resume_t = None
                         continue
@@ -296,17 +359,38 @@ def extract_video(path: str, settings: dict):
                     prog(frac=(t / dur) if dur else None,
                          text=f"화면 {_ts(t)}" + (f" / {_ts(dur)}" if dur else "") + f" · 글자 읽은 화면 {done}장")
                 h = _thumb(frame)
-                if last is not None and not _changed(h, last):
-                    continue                                    # 앞서 읽은 화면과 거의 같음
+                if adaptive:
+                    if prev_h is not None:
+                        hist.append(_cells(_diff_pts(h, prev_h)))
+                        del hist[:-DYN_WIN]
+                    prev_h = h
+                if last is not None:
+                    if not adaptive:
+                        if not _changed(h, last):
+                            continue                            # 앞서 읽은 화면과 거의 같음
+                    else:
+                        dyn = _dynamic(hist)
+                        if not _changed(h, last, dyn):
+                            if not dyn or not _changed(h, last):
+                                continue                        # 거의 같음
+                            if t - last_ocr_t < backoff - 1e-6:
+                                n_dyn_skip += 1
+                                continue                        # 움직이는 영역만 바뀜 — 간격을 늘려 가며 읽음 (Slow Start)
+                            backoff = min(backoff * 2, MAX_BACKOFF)
+                        else:
+                            backoff = interval                  # 다른 곳이 바뀜(새 화면·새 글자) — 처음 간격으로
                 if done >= max_ocr:
                     stopped_at = t
                     break
                 last = h
+                last_ocr_t = t
                 done += 1
                 n = 0
                 # 화면 글자의 레코드 번호는 그 화면 안에서 1부터, zidx = 화면 시각(밀리초) — [검출 값 보기]가 그 화면으로 바로 건너뜀 (D-93)
                 ev += 1
-                st = {"t": t, "nxt": nxt, "done": done, "sampled": sampled, "ev": ev, "rid": rid}   # 이 화면까지 끝났을 때의 상태
+                st = {"t": t, "nxt": nxt, "done": done, "sampled": sampled, "ev": ev, "rid": rid,   # 이 화면까지 끝났을 때의 상태
+                      "hist": [_enc_cells(x) for x in hist], "backoff": backoff, "last_ocr_t": last_ocr_t,
+                      "dyn_skip": n_dyn_skip}
                 if part is None or (done - 1) % part[1] == part[0]:
                     if pool is not None:
                         pending.append((ev, t, pool.submit(ocr_lines, frame.to_image(), settings), st))
@@ -318,6 +402,8 @@ def extract_video(path: str, settings: dict):
             pool.shutdown(wait=True)
         if report is not None and vs is not None:
             report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
+            if n_dyn_skip:
+                report.append(f"카메라·영상처럼 늘 움직이는 곳만 바뀐 화면 {n_dyn_skip}장은 간격을 늘려 건너뜀")
             if stopped_at is not None:
                 report.append(f"글자 인식 상한({max_ocr}장)에 닿아 {_ts(stopped_at)} 이후 화면은 검사하지 않음")
         elif report is not None and container.streams.video:

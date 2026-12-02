@@ -243,7 +243,7 @@ function renderFileTypes(on) {
   if (ib) { const si = () => { $("imgMeta").disabled = !ib.checked; }; ib.addEventListener("change", si); si(); }
   const vb = document.querySelector('#ftList [data-ft="video"]');
   const sync = () => { document.querySelectorAll("#vidOpts input, #vidOpts select").forEach((x) => (x.disabled = !vb.checked)); syncFrames(); };
-  const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMax").disabled = !on; };
+  const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMax").disabled = $("vidAdaptive").disabled = !on; };
   if (vb) { vb.onchange = sync; $("vidFrames").onchange = syncFrames; sync(); }
 }
 // 사진 세부 설정 (D-53)
@@ -267,6 +267,7 @@ function videoOptsHtml() {
       <label for="vidMax" class="small">영상 1개당 글자 인식 상한</label>
       <span class="inl"><input id="vidMax" type="number" min="10" max="100000" value="${s.video_max_frames || 600}"> 장</span>
     </div>
+    <label class="check"><input type="checkbox" id="vidAdaptive" ${s.video_adaptive !== false ? "checked" : ""}> 같은 장면은 빨리 넘기기 <span class="muted small">카메라·영상처럼 늘 움직이는 곳만 바뀌면 간격을 늘려 읽고(2→4→…→32초), 계속 보이던 같은 값은 처음 위치만 남김 — 화면 녹화가 크게 빨라짐. 그 영역 안에 잠깐 나온 글자는 놓칠 수 있음</span></label>
     <p class="muted small">앞 화면과 거의 같은 화면은 건너뛰고 바뀐 화면만 읽습니다. '이미지·스캔 PDF 속 글자 읽기'(CSV·글자 인식 탭)를 끄면 화면 속 글자도 읽지 않습니다.</p>
   </div>`;
 }
@@ -1304,6 +1305,7 @@ $("setSave").onclick = async () => {
     video_frames: $("vidFrames") ? $("vidFrames").checked : true,
     video_frame_interval: $("vidInterval") ? +$("vidInterval").value : 2,
     video_max_frames: $("vidMax") ? Math.max(10, parseInt($("vidMax").value, 10) || 600) : 600,
+    video_adaptive: $("vidAdaptive") ? $("vidAdaptive").checked : true,
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,
   });

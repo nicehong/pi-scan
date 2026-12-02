@@ -86,6 +86,7 @@ DEFAULTS = {
     "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)
     "video_frame_interval": 2,            # 화면 뽑는 간격(초)
     "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)
+    "video_adaptive": True,               # 같은 장면은 간격을 늘리고 앞 화면과 같은 줄은 다시 검출하지 않음 (D-110)
     "update_check": None,                 # 새 버전 알림 (D-99): None = 아직 묻지 않음(처음 실행 때 물음), True 켬, False 끔
     "update_skip": "",
     "progress_files_open": False,         # 검사 중 파일별 진행 막대 펼침 — 기본은 접어 한 줄 요약 (D-100, 사용자 결정)                    # [이 버전 건너뛰기]로 고른 버전 — 그 버전은 켤 때 알리지 않음
