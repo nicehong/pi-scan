@@ -89,15 +89,22 @@ class ScaledLimitAndSwitch(unittest.TestCase):
         self.assertFalse(ocr_switched_off({"_progress_box": ({}, "j1")}))
 
 
+def _slow_timeout(*a, **k):
+    import time
+    time.sleep(0.25)                      # 검사 도중에 선택할 수 있게 조금 걸리게
+    return _timeout(*a, **k)
+
+
 @unittest.skipUnless(shutil.which("tesseract") or os.name == "nt", "글자 인식 구성요소 없음")
 class StallAcrossFiles(unittest.TestCase):
-    """여러 파일에서 응답 없음이 이어지면 검사를 일시 중지하고 묻는다 — 끄고 계속·그대로 계속 (D-121)."""
+    """여러 파일에서 응답 없음이 이어지면 알린다 — 검사는 멈추지 않고(기본: 응답 없는 파일만 건너뛰고 계속), 수는 계속 갱신,
+    [글자 인식 끄고 계속]을 고르면 남은 파일은 글자 인식 없이 (D-121, 사용자 결정 2026-12-02)."""
 
     def setUp(self):
         from PIL import Image
         calls.clear()
         self.d = tempfile.mkdtemp()
-        for i in range(5):
+        for i in range(7):
             Image.new("RGB", (120, 60), "white").save(os.path.join(self.d, f"사진{i}.png"))
         with open(os.path.join(self.d, "메모.txt"), "w", encoding="utf-8") as fh:
             fh.write("연락처 010-5234-5678\n")
@@ -105,50 +112,63 @@ class StallAcrossFiles(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.d, ignore_errors=True)
 
-    def run_until_alert(self, sc):
+    def watch(self, sc, until):
         import time
-        t = time.time()
-        while time.time() - t < 60 and not sc.progress().get("ocr_alert"):
-            time.sleep(0.05)
-        return sc.progress()
+        seen, t = [], time.time()
+        while sc.running and time.time() - t < 60:
+            p = sc.progress()
+            seen.append((p["state"], (p.get("ocr_alert") or {}).get("files")))
+            if until(p):
+                return p, seen
+            time.sleep(0.02)
+        return sc.progress(), seen
 
-    def test_off_then_continue(self):
-        import time
+    def test_alert_does_not_pause_and_counts_up(self):
         from pii.scanner import Scanner
-        with mock.patch("pytesseract.image_to_string", _timeout):
+        with mock.patch("pytesseract.image_to_string", _slow_timeout):
             sc = Scanner()
             sc.start([self.d], dict(cfg.defaults(), workers=1, reuse_unchanged=False, ocr_timeout=1))
-            p = self.run_until_alert(sc)
+            _, seen = self.watch(sc, lambda p: False)
+            sc.wait(60)
+        self.assertNotIn("paused", [s for s, _ in seen])             # 알려도 멈추지 않음
+        counts = [n for _, n in seen if n]
+        self.assertEqual(counts[0], 3)                                # 파일 3개째부터 알림
+        self.assertGreater(max(counts), 3)                            # 수는 계속 갱신 (창을 되풀이하지 않고 경고 줄에)
+        self.assertEqual(sc.ocr_alert, {"files": 7})                  # 마지막 파일까지 (끝난 뒤에는 진행 정보에 안 나옴)
+        self.assertEqual(len(calls), 7)                               # 남은 파일도 글자 인식을 계속 시도
+        self.assertEqual(sc.ocr_stall_files, 7)
+
+    def test_off_then_continue(self):
+        from pii.scanner import Scanner
+        with mock.patch("pytesseract.image_to_string", _slow_timeout):
+            sc = Scanner()
+            sc.start([self.d], dict(cfg.defaults(), workers=1, reuse_unchanged=False, ocr_timeout=1))
+            p, _ = self.watch(sc, lambda p: p.get("ocr_alert"))
             self.assertEqual(p["ocr_alert"], {"files": 3})
-            self.assertEqual(p["state"], "paused")                    # 묻는 동안 멈춤
             n = len(calls)
             sc.ocr_decision("off")
             sc.wait(60)
-        self.assertEqual(len(calls), n)                               # 끈 뒤에는 글자 인식을 부르지 않음
+        self.assertLessEqual(len(calls), n + 1)                       # 끈 뒤에는 (읽던 한 장 말고는) 부르지 않음
         files = {f["name"]: f for f in sc.files}
-        self.assertEqual(len(files), 6)
+        self.assertEqual(len(files), 8)
         off = [f for f in files.values() if "글자 인식을 끔" in f["message"]]
-        self.assertEqual(len(off), 2)
+        self.assertGreaterEqual(len(off), 3)
         self.assertEqual(files["메모.txt"]["status"], "detected")    # 글자 인식과 상관없는 파일은 그대로 검사
-        self.assertIsNone(sc.progress()["ocr_alert"])
-
-    def test_keep_does_not_ask_again(self):
-        from pii.scanner import Scanner
-        with mock.patch("pytesseract.image_to_string", _timeout):
-            sc = Scanner()
-            sc.start([self.d], dict(cfg.defaults(), workers=1, reuse_unchanged=False, ocr_timeout=1))
-            self.run_until_alert(sc)
-            sc.ocr_decision("keep")
-            sc.wait(60)
-        self.assertEqual(len(calls), 5)                               # 다섯 장 모두 시도
-        self.assertEqual(sc.ocr_stall_files, 5)
         self.assertIsNone(sc.ocr_alert)
+
+    def test_skip_changes_nothing(self):
+        from pii.scanner import Scanner
+        sc = Scanner()
+        sc.ocr_alert = {"files": 3}
+        sc.ocr_decision("skip")
+        self.assertEqual(sc.ocr_alert, {"files": 3})                  # 이미 그렇게 검사 중 — 경고 줄은 그대로
+        self.assertFalse(sc.ocr_off)
 
 
 @unittest.skipIf(os.name == "nt", "가짜 글자 인식 프로그램이 셸 스크립트")
 class StallWithWorkers(unittest.TestCase):
     """여러 작업자(별도 프로세스)에서도: 응답하지 않는 글자 인식 프로그램(가짜, 잠만 잠)을 실제로 끝내고,
-    파일 3개에서 이어지면 묻고, [글자 인식 끄고 계속]이 공유 사전으로 작업자에게 전해진다 (D-121)."""
+    파일 3개에서 이어지면 알리고(멈추지 않음), [글자 인식 끄고 계속]이 공유 사전으로 작업자에게 전해진다 (D-121)."""
 
     def test_workers_off(self):
         import time
@@ -169,7 +189,8 @@ class StallWithWorkers(unittest.TestCase):
             sc.start([src], dict(cfg.defaults(), workers=2, reuse_unchanged=False, ocr_timeout=1, tesseract_path=exe))
             while time.time() - t0 < 90 and not sc.progress().get("ocr_alert"):
                 time.sleep(0.1)
-            self.assertTrue(sc.progress().get("ocr_alert"), "묻지 않음")
+            self.assertTrue(sc.progress().get("ocr_alert"), "알리지 않음")
+            self.assertNotEqual(sc.progress()["state"], "paused")
             sc.ocr_decision("off")
             sc.wait(90)
             self.assertLess(time.time() - t0, 60)

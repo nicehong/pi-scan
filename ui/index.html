@@ -65,6 +65,7 @@
     </div>
     <div class="bar" id="pBar" role="progressbar" aria-label="검사 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
     <div class="pnotice" id="pNotice" role="status" aria-live="polite" hidden></div>
+    <div class="pnotice ocrline" id="ocrLine" role="status" aria-live="polite" hidden></div>
     <div class="pfiles" id="pFiles" aria-label="파일별 진행" hidden></div>
     <div class="muted small ellipsis" id="pNote"></div>
   </section>
@@ -364,8 +365,8 @@
     <div id="ocrBody"></div>
     <div class="row end wrap" style="margin-top:14px;gap:8px">
       <button class="btn" id="ocrStop">검사 중지</button>
-      <button class="btn" id="ocrKeep" title="이번 검사에서는 다시 묻지 않습니다. 응답 없는 이미지·쪽마다 2분 넘게 기다릴 수 있습니다">그대로 계속</button>
-      <button class="btn primary" id="ocrOff" title="남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자는 읽지 않고, 그 밖의 내용은 그대로 검사합니다">글자 인식 끄고 계속</button>
+      <button class="btn" id="ocrOff" title="남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자는 읽지 않고, 그 밖의 내용은 그대로 검사합니다">글자 인식 끄고 계속</button>
+      <button class="btn primary" id="ocrSkip" title="응답이 없던 파일은 '검사 못함·일부만 검사'로 두고, 남은 파일은 글자 인식을 하며 검사합니다 (지금 그렇게 검사 중)">응답 없는 파일만 건너뛰고 계속</button>
     </div>
   </div>
 </div>

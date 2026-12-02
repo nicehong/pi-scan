@@ -436,6 +436,7 @@ async function startScan() {
   beginScanUi();
 }
 function beginScanUi() {
+  S.ocrModalDone = false; S.ocrLineHiddenAt = 0; $("ocrLine").hidden = true;   // 글자 인식 응답 없음 알림은 검사마다 새로 (D-121)
   S.scanning = true; S.paused = false; S.stopping = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
   S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
@@ -529,24 +530,42 @@ $("btnPause").onclick = async () => {
   setPausedUi(!!r.paused);                   // [계속] 뒤에는 알림 상자를 바로 숨김 (전에는 안내 줄이 잠깐 남던 문제)
 };
 $("btnPFiles").onclick = togglePFiles;
-// 글자 인식 응답 없음이 여러 파일에서 이어짐 (D-121): 엔진이 검사를 일시 중지했고, 사용자가 고를 때까지 기다림
+// 글자 인식 응답 없음이 여러 파일에서 이어짐 (D-121): 검사는 멈추지 않음(기본이 '응답 없는 파일만 건너뛰고 계속').
+// 처음 한 번은 창으로 알리고, 그 뒤엔 진행 막대 아래 경고 줄에 수만 갱신 — 창을 되풀이하지 않음 (사용자 결정 2026-12-02)
 function showOcrAlert(a) {
+  S.ocrModalDone = true;
   $("ocrBody").innerHTML = `<p>지금까지 <b>파일 ${fmt(a.files)}개</b>에서 글자 인식(이미지·스캔한 쪽·동영상 화면 속 글자 읽기)이 2분 넘게 끝나지 않았습니다.
-    보안 프로그램(백신·DRM 등)이 글자 인식 프로그램 <code>tesseract.exe</code>를 멈추고 있을 수 있습니다. 그대로 두면 이미지·쪽마다 2분 넘게 기다려 검사가 매우 오래 걸릴 수 있어 <b>검사를 일시 중지했습니다</b>.</p>
-    <ul class="small"><li><b>글자 인식 끄고 계속</b>: 남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자만 건너뛰고 나머지는 그대로 검사합니다. 건너뛴 파일은 '일부만 검사'나 '검사 못함'으로 표시되어 나중에 다시 검사할 수 있습니다.</li>
-    <li><b>그대로 계속</b>: 글자 인식을 계속 시도합니다(이번 검사에서는 다시 묻지 않음).</li>
+    보안 프로그램(백신·DRM 등)이 글자 인식 프로그램 <code>tesseract.exe</code>를 멈추고 있을 수 있습니다. 검사는 멈추지 않고 <b>응답 없는 파일만 건너뛰며 계속하는 중</b>입니다.</p>
+    <ul class="small"><li><b>응답 없는 파일만 건너뛰고 계속</b>(지금 그대로): 응답이 없던 파일은 '검사 못함·일부만 검사'로 두고, 남은 파일은 글자 인식을 하며 검사합니다. 건너뛴 파일은 검사가 끝난 뒤 [다시 검사]로 다시 읽을 수 있습니다.</li>
+    <li><b>글자 인식 끄고 계속</b>: 모든 이미지에서 응답이 없으면 이미지·쪽마다 2분씩 기다려 몇 시간이 걸릴 수 있습니다. 끄면 남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자만 건너뛰고 나머지는 그대로 검사합니다.</li>
     <li>정보보안 담당자에게 PI-Scan 의 <code>tesseract.exe</code> 가 허용되어 있는지 확인하면 다음 검사에서는 끝까지 읽을 수 있습니다.</li></ul>`;
-  openScrim("ocrScrim", "ocrOff");
+  openScrim("ocrScrim", "ocrSkip");
 }
+// 경고 줄: [닫기]를 누르면 새로 파일 3개에서 또 응답이 없을 때 다시 보임
+function renderOcrLine(a) {
+  const el = $("ocrLine");
+  const show = !!a && S.scanning && S.ocrModalDone && $("ocrScrim").hidden && !(S.ocrLineHiddenAt && a.files < S.ocrLineHiddenAt + 3);
+  el.hidden = !show;
+  if (!show) return;
+  el.innerHTML = `<b>⚠ 글자 인식이 응답하지 않는 파일 ${fmt(a.files)}개</b><span>보안 프로그램이 <code>tesseract.exe</code>를 멈추고 있을 수 있습니다. 응답 없는 파일은 건너뛰고 계속 검사 중입니다.
+    <button class="btn sm" data-ocr="off">글자 인식 끄고 계속</button> <button class="btn sm" data-ocr="stop">검사 중지</button> <button class="link" data-ocr="hide">닫기</button></span>`;
+  el.dataset.files = a.files;
+}
+$("ocrLine").onclick = (e) => {
+  const b = e.target.closest("[data-ocr]"); if (!b) return;
+  if (b.dataset.ocr === "hide") { S.ocrLineHiddenAt = +$("ocrLine").dataset.files; $("ocrLine").hidden = true; return; }
+  ocrDecide(b.dataset.ocr);
+};
 async function ocrDecide(choice) {
   closeScrim("ocrScrim");
-  const r = await call("ocr_decision", choice);
+  if (choice === "skip") { toast("응답 없는 파일만 건너뛰고 계속 검사합니다", 4000); return; }   // 이미 그렇게 검사 중
+  await call("ocr_decision", choice);
+  $("ocrLine").hidden = true;
   if (choice === "stop") { S.stopping = true; $("pState").textContent = "중지하는 중"; renderNotice(0); return; }
-  setPausedUi(!!(r && r.paused));
-  toast(choice === "off" ? "남은 파일은 글자 인식 없이 검사합니다" : "글자 인식을 계속 시도합니다", 4000);
+  toast("남은 파일은 글자 인식 없이 검사합니다", 4000);
 }
+$("ocrSkip").onclick = () => ocrDecide("skip");
 $("ocrOff").onclick = () => ocrDecide("off");
-$("ocrKeep").onclick = () => ocrDecide("keep");
 $("ocrStop").onclick = () => ocrDecide("stop");
 $("btnStop").onclick = async () => { await call("cancel_scan"); S.stopping = true; $("pState").textContent = "중지하는 중"; renderNotice(0); };
 
@@ -570,7 +589,8 @@ const App = (window.App = {
       $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
     if (p.state === "paused" && !S.paused) setPausedUi(true);
-    if (p.ocr_alert && $("ocrScrim").hidden) showOcrAlert(p.ocr_alert);
+    if (p.ocr_alert && !S.ocrModalDone) showOcrAlert(p.ocr_alert);
+    renderOcrLine(p.ocr_alert);
     if (S.paused || S.stopping) renderNotice(p.pause_settling || 0);
     if (!S.paused && !S.stopping && p.current) {
       // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
@@ -585,7 +605,7 @@ const App = (window.App = {
     if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },
   async onDone(summary) {
-    clearInterval(S.poll); S.scanning = false; S.paused = false; S.stopping = false; renderNotice(0);
+    clearInterval(S.poll); S.scanning = false; S.paused = false; S.stopping = false; renderNotice(0); $("ocrLine").hidden = true;
     S.summary = summary;
     await refreshFiles(true);
     layout("result");
@@ -1523,7 +1543,7 @@ $("privacyScrim").onclick = (e) => { if (e.target === $("privacyScrim")) closeSc
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("encScrim").hidden) return;          // 암호화 진행 창은 Esc 로 닫지 않는다(취소 버튼만)
-  if (!$("ocrScrim").hidden) return;          // 글자 인식 응답 없음 알림은 세 가지 중 하나를 골라야 함 (D-121)
+  if (!$("ocrScrim").hidden) return ocrDecide("skip");   // Esc = 기본(응답 없는 파일만 건너뛰고 계속, 이미 그렇게 검사 중) (D-121)
   const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
   if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }
   if (!$("actScrim").hidden) { actPending = null; return closeScrim("actScrim"); }

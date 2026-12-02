@@ -566,10 +566,10 @@ class Scanner:
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
-        # 글자 인식 응답 없음이 여러 파일에서 이어지면 멈추고 묻기 (D-121)
+        # 글자 인식 응답 없음이 여러 파일에서 이어지면 알림 (D-121) — 검사는 멈추지 않음(기본 동작이 '응답 없는 파일만
+        # 건너뛰고 계속'이라 멈춰 기다릴 이유가 없음, 사용자 결정 2026-12-02). 처음엔 창, 그 뒤엔 경고 줄에 수만 갱신(화면)
         self.ocr_stall_files = 0      # 응답 없음이 한 번이라도 있었던 파일 수
-        self.ocr_alert = None         # 묻는 중이면 {"files": N}
-        self.ocr_alert_dismissed = False   # [그대로 계속]을 골라 이번 검사에서는 다시 묻지 않음
+        self.ocr_alert = None         # 알리는 중이면 {"files": N} (N 은 계속 늘어남)
         self.ocr_off = False          # [글자 인식 끄고 계속]
         self._box = None              # 작업자 공유 사전 (글자 인식 끔 알림)
         self.fingerprint = ""        # 검사 조건 지문 (D-60)
@@ -600,12 +600,13 @@ class Scanner:
         self.thread.start()
         threading.Thread(target=self._watch, args=(self.thread,), daemon=True, name="pi-scan-watch").start()
 
-    OCR_STALL_FILES = 3       # 서로 다른 파일 이만큼에서 글자 인식 응답 없음이 나오면 검사를 일시 중지하고 묻는다 (D-121)
+    OCR_STALL_FILES = 3       # 서로 다른 파일 이만큼에서 글자 인식 응답 없음이 나오면 알린다 (D-121)
 
     def ocr_decision(self, choice: str):
-        """글자 인식 응답 없음 알림에서 사용자가 고른 것 (D-121): off = 글자 인식 끄고 계속, keep = 그대로 계속, stop = 중지."""
-        self.ocr_alert = None
+        """글자 인식 응답 없음 알림에서 사용자가 고른 것 (D-121): off = 글자 인식 끄고 계속, stop = 중지,
+        skip = 응답 없는 파일만 건너뛰고 계속(이미 그렇게 검사 중 — 바꾸는 것 없음)."""
         if choice == "off":
+            self.ocr_alert = None
             self.ocr_off = True
             if self._box is not None:
                 try:
@@ -614,12 +615,9 @@ class Scanner:
                 except Exception:
                     log.warning("작업자에게 글자 인식 끔을 알리지 못함", exc_info=True)
             log.info("scan: 사용자가 글자 인식을 끄고 계속 (응답 없음 파일 %d개)", self.ocr_stall_files)
-            self.resume()
         elif choice == "stop":
+            self.ocr_alert = None
             self.cancel()
-        else:
-            self.ocr_alert_dismissed = True
-            self.resume()
 
     SLEEP_GAP = 30.0          # 1초마다 깨는 감시가 이만큼 넘게 건너뛰면 PC 가 절전(대기·최대 절전)했던 것으로 봄
 
@@ -1093,13 +1091,12 @@ class Scanner:
     def _add(self, res: dict):
         self.partials.pop(res.get("path"), None)   # 끝까지 읽은 파일 — 멈춘 자리는 필요 없음
         if res.get("ocr_timeouts") and not res.get("reused"):
-            # 보안 프로그램이 글자 인식을 모두 멈추면 파일마다 2분씩 헛돎 → 여러 파일에서 이어지면 멈추고 묻기 (D-121)
+            # 보안 프로그램이 글자 인식을 모두 멈추면 파일마다 2분씩 헛돎 → 여러 파일에서 이어지면 알림 (D-121)
             self.ocr_stall_files += 1
-            if (self.ocr_stall_files >= self.OCR_STALL_FILES and self.ocr_alert is None and not self.ocr_alert_dismissed
-                    and not self.ocr_off and not self.cancel_event.is_set()):
+            if self.ocr_stall_files >= self.OCR_STALL_FILES and not self.ocr_off and not self.cancel_event.is_set():
+                if self.ocr_alert is None:
+                    log.warning("scan: 글자 인식 응답 없음이 파일 %d개에서 이어짐 — 알림", self.ocr_stall_files)
                 self.ocr_alert = {"files": self.ocr_stall_files}
-                log.warning("scan: 글자 인식 응답 없음이 파일 %d개에서 이어짐 — 일시 중지하고 물음", self.ocr_stall_files)
-                self.pause()
         compact_file(res)                      # 검출을 작게 보관 (D-79)
         with self.lock:
             res["index"] = len(self.files)

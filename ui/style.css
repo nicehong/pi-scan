@@ -404,3 +404,4 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .vidopts .vidframe { gap: 8px; margin: 6px 0 4px 22px; align-items: center; }
 .vidopts .vidframe input { width: 80px; }
 .vidopts .muted.small { margin: 6px 0 0; }
+.pnotice.ocrline span .btn { margin-left: 4px; }
