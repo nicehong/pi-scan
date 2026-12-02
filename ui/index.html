@@ -357,6 +357,18 @@
     </div>
   </div>
 </div>
+<!-- 글자 인식 응답 없음이 여러 파일에서 이어질 때 (D-121): 검사를 일시 중지하고 사용자가 고름 -->
+<div class="scrim center" id="ocrScrim" hidden>
+  <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="ocrTitle" aria-describedby="ocrBody">
+    <h2 id="ocrTitle">글자 인식이 계속 응답하지 않습니다</h2>
+    <div id="ocrBody"></div>
+    <div class="row end wrap" style="margin-top:14px;gap:8px">
+      <button class="btn" id="ocrStop">검사 중지</button>
+      <button class="btn" id="ocrKeep" title="이번 검사에서는 다시 묻지 않습니다. 응답 없는 이미지·쪽마다 2분 넘게 기다릴 수 있습니다">그대로 계속</button>
+      <button class="btn primary" id="ocrOff" title="남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자는 읽지 않고, 그 밖의 내용은 그대로 검사합니다">글자 인식 끄고 계속</button>
+    </div>
+  </div>
+</div>
 <div class="scrim center" id="encScrim" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="encTitle">
     <h2 id="encTitle">암호화 보관 중</h2>

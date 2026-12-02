@@ -476,6 +476,13 @@ class Api:
         self._scanner.resume()
         return {"ok": True, "paused": self._scanner.paused}
 
+    def ocr_decision(self, choice):
+        """글자 인식 응답 없음 알림의 선택 (D-121): off·keep·stop. 사용자가 고른 것만 실행한다."""
+        if choice not in ("off", "keep", "stop"):
+            return {"error": "알 수 없는 선택"}
+        self._scanner.ocr_decision(choice)
+        return {"ok": True, "paused": self._scanner.paused}
+
     def get_progress(self):
         return self._scanner.progress()
 

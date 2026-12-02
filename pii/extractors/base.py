@@ -15,6 +15,10 @@ class OcrTimeout(CannotScan):
     """글자 인식 한 번이 정해진 시간 안에 끝나지 않음 (D-119 B1, 보안 프로그램이 tesseract.exe 를 멈춘 경우 등)."""
 
 
+class OcrOff(OcrTimeout):
+    """검사 중 '글자 인식 응답 없음'이 여러 파일에서 이어져 사용자가 [글자 인식 끄고 계속]을 고름 (D-121)."""
+
+
 @dataclass
 class Segment:
     """추출기가 내보내는 검사 단위(=레코드).

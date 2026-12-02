@@ -10,10 +10,35 @@ import struct
 import sys
 import zlib
 
-from .base import CannotScan, OcrTimeout, Segment, context_only, resume_marker
+from .base import CannotScan, OcrOff, OcrTimeout, Segment, context_only, resume_marker
 
 OCR_TIMEOUT = 120          # 글자 인식 한 번의 시간 제한(초) — 넘으면 그 프로그램을 끝내고 '응답 없음' (D-119 B1)
+OCR_SEC_PER_MP = 2.0       # 큰 이미지는 100만 화소당 2초까지 기다림 (잔무늬 많은 사진 측정 약 0.33초/100만 화소의 6배, D-121)
 OCR_TIMEOUT_LIMIT = 3      # 한 파일에서 이만큼 응답 없으면 그 파일의 나머지 글자 인식은 바로 건너뜀
+OCR_OFF_KEY = "__noocr__"  # 작업자 공유 사전: 사용자가 검사 중 글자 인식을 끔 (D-121)
+
+
+def ocr_timeout_for(img, settings: dict) -> float:
+    """이 이미지의 글자 인식 시간 제한(초): 기본 2분, 큰 이미지는 화소 수에 맞춰 늘림 (D-121 — 정상 인식을 끊지 않게)."""
+    base = float(settings.get("ocr_timeout", OCR_TIMEOUT))
+    return max(base, img.width * img.height / 1e6 * OCR_SEC_PER_MP)
+
+
+def ocr_switched_off(settings: dict) -> bool:
+    """검사 중 사용자가 [글자 인식 끄고 계속]을 골랐는지 — 같은 프로세스는 함수, 작업자는 공유 사전으로 (D-121)."""
+    fn = settings.get("_ocr_off_fn")
+    if fn is not None:
+        try:
+            return bool(fn())
+        except Exception:
+            return False
+    pb = settings.get("_progress_box")
+    if pb:
+        try:
+            return bool(pb[0].get(OCR_OFF_KEY))
+        except Exception:
+            return False
+    return False
 
 OCR_NOTE = "이미지 글자 인식(OCR) 결과"
 
@@ -54,20 +79,24 @@ def ocr_lines(img, settings: dict) -> list[str]:
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     # 여러 스레드가 동시에 부를 수 있어(동영상, D-96): 처음 쓰는 쪽이 설정하고 마지막으로 끝나는 쪽이 되돌린다
     stats = settings.get("_ocr_stats")
+    if ocr_switched_off(settings):
+        if stats is not None:
+            stats["off"] = stats.get("off", 0) + 1
+        raise OcrOff("글자 인식을 끔 — 검사 중 '글자 인식 응답 없음'이 이어져 [글자 인식 끄고 계속]을 고름")
     if stats is not None and stats.get("timeouts", 0) >= OCR_TIMEOUT_LIMIT:
         raise OcrTimeout(f"글자 인식 응답 없음이 {OCR_TIMEOUT_LIMIT}번 넘어 이 파일의 나머지 글자 인식은 건너뜀")
+    limit = ocr_timeout_for(img, settings)
     use = os.path.isdir(tessdata)
     if use:
         _env_enter(tessdata)
     try:
-        text = pytesseract.image_to_string(img, lang="kor+eng", config=config,
-                                           timeout=float(settings.get("ocr_timeout", OCR_TIMEOUT)))
+        text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
     except RuntimeError as e:
         if "timeout" not in str(e).lower():
             raise
         if stats is not None:
             stats["timeouts"] = stats.get("timeouts", 0) + 1
-        raise OcrTimeout(f"글자 인식 응답 없음 ({int(float(settings.get('ocr_timeout', OCR_TIMEOUT)))}초 넘게 끝나지 않음 — "
+        raise OcrTimeout(f"글자 인식 응답 없음 ({int(limit)}초 넘게 끝나지 않음 — "
                          "보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있음)")
     except pytesseract.TesseractNotFoundError:
         raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")

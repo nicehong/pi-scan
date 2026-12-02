@@ -64,6 +64,7 @@ DEFAULTS = {
     "include_subfolders": True,
     "ocr_enabled": True,
     "tesseract_path": "",                 # 비우면 묶음 경로 사용
+    "ocr_timeout": 120,                   # 글자 인식 한 번의 기본 시간 제한(초, 큰 이미지는 화소 수에 맞춰 늘림) — 화면에는 없음 (D-119·D-121)
     "enabled_types": [t for t in ALL_TYPES if t not in DEFAULT_OFF],
     "sensitive_tags": True,
     "workers": "auto",
@@ -134,6 +135,10 @@ def normalize(s: dict | None) -> dict:
         out["video_max_frames"] = v if v in (0, -1) else max(10, min(100000, v))
     except (TypeError, ValueError):
         out["video_max_frames"] = 0
+    try:
+        out["ocr_timeout"] = max(1, min(3600, int(out["ocr_timeout"])))
+    except (TypeError, ValueError):
+        out["ocr_timeout"] = 120
     try:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):

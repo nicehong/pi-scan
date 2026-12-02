@@ -69,6 +69,8 @@ def partial_message(res: dict):
     if pt.get("reason") == "ocr_timeout":
         head = (f"⚠ 일부만 검사 — 글자 인식 응답 없음 {pt['count']}번(보안 프로그램이 글자 인식을 멈췄을 수 있음), "
                 "그 화면·쪽은 검사하지 않음")
+    elif pt.get("reason") == "ocr_off":
+        head = "⚠ 일부만 검사 — 검사 중 글자 인식을 꺼서 화면·쪽 속 글자는 읽지 않음"
     else:
         head = f"⚠ 일부만 검사 — {pt['at']} 이후 화면은 글자를 읽지 않음(글자 인식 상한 {pt['cap']}, 설정 › 파일 형식 › 동영상)"
     res["message"] = head + (" · " + res["message"] if res.get("message") else "")
@@ -86,6 +88,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
            "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0, "ok_count": 0}
     exc = settings.get("_exceptions") or {}
     sha = _Sha(long_path(path))
+    ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
     try:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
@@ -160,7 +163,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         chk = settings.get("_checkpoint")
         progress = FileProgress(settings.get("_sub_progress"), settings.get("_progress_box"))
         progress(text="읽는 중", force=True)
-        ocr_stats: dict = {}                             # 글자 인식 응답 없음 수 (D-119 B1)
         src_settings = dict(src_settings, _ocr_stats=ocr_stats)
         if chk is None and settings.get("_progress_box") is not None:
             chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
@@ -331,6 +333,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
             res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
                             "ocr_failed": zip_stats.get("ocr_failed"), "ocr_timeouts": ocr_stats.get("timeouts", 0),
+                            "ocr_off": ocr_stats.get("off", 0),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
@@ -343,6 +346,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if ocr_stats.get("timeouts") and not res.get("partial"):
             # 글자 인식이 응답 없어 일부 화면·쪽·이미지를 읽지 못함 — '일부만 검사'로 (D-119 B1)
             res["partial"] = {"reason": "ocr_timeout", "count": ocr_stats["timeouts"]}
+        elif ocr_stats.get("off") and not res.get("partial"):
+            res["partial"] = {"reason": "ocr_off", "count": ocr_stats["off"]}          # 검사 중 사용자가 끔 (D-121)
         partial_message(res)
     except CannotScan as e:
         res["status"] = "cannot"
@@ -355,6 +360,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     except Exception as e:  # 손상 파일 등: 멈추지 않고 기록 (4.2)
         res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
         res["error_type"] = type(e).__name__
+    if ocr_stats.get("timeouts"):
+        res["ocr_timeouts"] = ocr_stats["timeouts"]      # 검사 전체에서 응답 없음이 이어지는지 셈 (D-121)
     return _finish(res, t0)
 
 
@@ -559,6 +566,12 @@ class Scanner:
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
+        # 글자 인식 응답 없음이 여러 파일에서 이어지면 멈추고 묻기 (D-121)
+        self.ocr_stall_files = 0      # 응답 없음이 한 번이라도 있었던 파일 수
+        self.ocr_alert = None         # 묻는 중이면 {"files": N}
+        self.ocr_alert_dismissed = False   # [그대로 계속]을 골라 이번 검사에서는 다시 묻지 않음
+        self.ocr_off = False          # [글자 인식 끄고 계속]
+        self._box = None              # 작업자 공유 사전 (글자 인식 끔 알림)
         self.fingerprint = ""        # 검사 조건 지문 (D-60)
         self.restored_at = 0.0        # 보관해 둔 지난 결과를 연 경우 그 저장 시각 (D-59)
         self._prev: dict = {}
@@ -586,6 +599,27 @@ class Scanner:
         self.thread = threading.Thread(target=self._run, args=(on_progress, on_done, on_error), daemon=True)
         self.thread.start()
         threading.Thread(target=self._watch, args=(self.thread,), daemon=True, name="pi-scan-watch").start()
+
+    OCR_STALL_FILES = 3       # 서로 다른 파일 이만큼에서 글자 인식 응답 없음이 나오면 검사를 일시 중지하고 묻는다 (D-121)
+
+    def ocr_decision(self, choice: str):
+        """글자 인식 응답 없음 알림에서 사용자가 고른 것 (D-121): off = 글자 인식 끄고 계속, keep = 그대로 계속, stop = 중지."""
+        self.ocr_alert = None
+        if choice == "off":
+            self.ocr_off = True
+            if self._box is not None:
+                try:
+                    from .extractors.binary import OCR_OFF_KEY
+                    self._box[OCR_OFF_KEY] = True
+                except Exception:
+                    log.warning("작업자에게 글자 인식 끔을 알리지 못함", exc_info=True)
+            log.info("scan: 사용자가 글자 인식을 끄고 계속 (응답 없음 파일 %d개)", self.ocr_stall_files)
+            self.resume()
+        elif choice == "stop":
+            self.cancel()
+        else:
+            self.ocr_alert_dismissed = True
+            self.resume()
 
     SLEEP_GAP = 30.0          # 1초마다 깨는 감시가 이만큼 넘게 건너뛰면 PC 가 절전(대기·최대 절전)했던 것으로 봄
 
@@ -729,6 +763,8 @@ class Scanner:
         old = self._prev.get(p)
         if not old or old.get("status") in ("cannot", "removed") or "mtime_ns" not in old:
             return None
+        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off"):
+            return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
         try:
             st = os.stat(long_path(p))
         except OSError:
@@ -814,6 +850,7 @@ class Scanner:
                         self._reading = True
                         try:
                             res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint,
+                                                                      _ocr_off_fn=lambda: self.ocr_off,
                                                                       _ocr_threads=workers, _resumable=True,
                                                                       _resume_local=self.partials, _resume=self._partial_for(p)),
                                                               control=self)
@@ -833,6 +870,7 @@ class Scanner:
                 try:
                     mgr = ctx.Manager()
                     box = mgr.dict()
+                    self._box = box
                 except Exception:
                     log.warning("진행 공유 사전을 만들지 못함", exc_info=True)
                     mgr = box = None
@@ -1054,6 +1092,14 @@ class Scanner:
 
     def _add(self, res: dict):
         self.partials.pop(res.get("path"), None)   # 끝까지 읽은 파일 — 멈춘 자리는 필요 없음
+        if res.get("ocr_timeouts") and not res.get("reused"):
+            # 보안 프로그램이 글자 인식을 모두 멈추면 파일마다 2분씩 헛돎 → 여러 파일에서 이어지면 멈추고 묻기 (D-121)
+            self.ocr_stall_files += 1
+            if (self.ocr_stall_files >= self.OCR_STALL_FILES and self.ocr_alert is None and not self.ocr_alert_dismissed
+                    and not self.ocr_off and not self.cancel_event.is_set()):
+                self.ocr_alert = {"files": self.ocr_stall_files}
+                log.warning("scan: 글자 인식 응답 없음이 파일 %d개에서 이어짐 — 일시 중지하고 물음", self.ocr_stall_files)
+                self.pause()
         compact_file(res)                      # 검출을 작게 보관 (D-79)
         with self.lock:
             res["index"] = len(self.files)
@@ -1095,6 +1141,8 @@ class Scanner:
                 settling = 1 if self._reading and not self._held else 0
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
                 "pause_settling": settling,
+                "ocr_alert": self.ocr_alert if active else None,      # 글자 인식 응답 없음이 이어져 묻는 중 (D-121)
+                "ocr_off": self.ocr_off,
                 "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)
                 "current_files": files,                       # 파일별 진행 막대 (최대 4개, D-97): 이름·0~1·설명·경과·마지막 진행 n초 전
                 "done": done, "total": self.total,

@@ -529,6 +529,25 @@ $("btnPause").onclick = async () => {
   setPausedUi(!!r.paused);                   // [계속] 뒤에는 알림 상자를 바로 숨김 (전에는 안내 줄이 잠깐 남던 문제)
 };
 $("btnPFiles").onclick = togglePFiles;
+// 글자 인식 응답 없음이 여러 파일에서 이어짐 (D-121): 엔진이 검사를 일시 중지했고, 사용자가 고를 때까지 기다림
+function showOcrAlert(a) {
+  $("ocrBody").innerHTML = `<p>지금까지 <b>파일 ${fmt(a.files)}개</b>에서 글자 인식(이미지·스캔한 쪽·동영상 화면 속 글자 읽기)이 2분 넘게 끝나지 않았습니다.
+    보안 프로그램(백신·DRM 등)이 글자 인식 프로그램 <code>tesseract.exe</code>를 멈추고 있을 수 있습니다. 그대로 두면 이미지·쪽마다 2분 넘게 기다려 검사가 매우 오래 걸릴 수 있어 <b>검사를 일시 중지했습니다</b>.</p>
+    <ul class="small"><li><b>글자 인식 끄고 계속</b>: 남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자만 건너뛰고 나머지는 그대로 검사합니다. 건너뛴 파일은 '일부만 검사'나 '검사 못함'으로 표시되어 나중에 다시 검사할 수 있습니다.</li>
+    <li><b>그대로 계속</b>: 글자 인식을 계속 시도합니다(이번 검사에서는 다시 묻지 않음).</li>
+    <li>정보보안 담당자에게 PI-Scan 의 <code>tesseract.exe</code> 가 허용되어 있는지 확인하면 다음 검사에서는 끝까지 읽을 수 있습니다.</li></ul>`;
+  openScrim("ocrScrim", "ocrOff");
+}
+async function ocrDecide(choice) {
+  closeScrim("ocrScrim");
+  const r = await call("ocr_decision", choice);
+  if (choice === "stop") { S.stopping = true; $("pState").textContent = "중지하는 중"; renderNotice(0); return; }
+  setPausedUi(!!(r && r.paused));
+  toast(choice === "off" ? "남은 파일은 글자 인식 없이 검사합니다" : "글자 인식을 계속 시도합니다", 4000);
+}
+$("ocrOff").onclick = () => ocrDecide("off");
+$("ocrKeep").onclick = () => ocrDecide("keep");
+$("ocrStop").onclick = () => ocrDecide("stop");
 $("btnStop").onclick = async () => { await call("cancel_scan"); S.stopping = true; $("pState").textContent = "중지하는 중"; renderNotice(0); };
 
 const App = (window.App = {
@@ -551,6 +570,7 @@ const App = (window.App = {
       $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
     if (p.state === "paused" && !S.paused) setPausedUi(true);
+    if (p.ocr_alert && $("ocrScrim").hidden) showOcrAlert(p.ocr_alert);
     if (S.paused || S.stopping) renderNotice(p.pause_settling || 0);
     if (!S.paused && !S.stopping && p.current) {
       // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
@@ -590,9 +610,12 @@ function msgHtml(m) {
 
 // '일부만 검사' 이유 (D-116 동영상 글자 인식 상한 · D-119 B1 글자 인식 응답 없음)
 function partialShort(p) {
+  if (p.reason === "ocr_off") return "검사 중 글자 인식을 꺼서 화면·쪽 속 글자는 읽지 않음";
   return p.reason === "ocr_timeout" ? `글자 인식 응답 없음 ${p.count}번 — 그 화면·쪽은 읽지 않음` : `${p.at} 이후 화면은 글자를 읽지 않음`;
 }
 function partialLong(p) {
+  if (p.reason === "ocr_off")
+    return "검사 중 '글자 인식 응답 없음'이 여러 파일에서 이어져 [글자 인식 끄고 계속]을 골랐기 때문에 이 파일의 화면·쪽 속 글자는 읽지 않았습니다. 보안 프로그램 설정을 확인한 뒤 이 파일을 다시 검사하세요.";
   if (p.reason === "ocr_timeout")
     return `글자 인식이 ${p.count}번 응답하지 않아(2분 넘게 끝나지 않음) 그 화면·쪽은 읽지 않았습니다. 보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있습니다 — 정보보안 담당자에게 확인한 뒤 이 파일을 다시 검사하세요.`;
   return `${p.at} 이후 화면은 글자를 읽지 않았습니다(글자 인식 상한 ${p.cap || ""}). 끝까지 검사하려면 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 이 파일을 다시 검사하세요.`;
@@ -750,7 +773,7 @@ function nextSteps(s) {
   if (s.sensitive_files) add("sensitive", "민감정보", false, [["파일 보기", "list:sensitive"]]);
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true, [["의심 목록 보기", "loc:grade:suspect"]]);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
+  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아(또는 검사 중 꺼서) 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
   if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
@@ -1500,6 +1523,7 @@ $("privacyScrim").onclick = (e) => { if (e.target === $("privacyScrim")) closeSc
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("encScrim").hidden) return;          // 암호화 진행 창은 Esc 로 닫지 않는다(취소 버튼만)
+  if (!$("ocrScrim").hidden) return;          // 글자 인식 응답 없음 알림은 세 가지 중 하나를 골라야 함 (D-121)
   const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
   if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }
   if (!$("actScrim").hidden) { actPending = null; return closeScrim("actScrim"); }
