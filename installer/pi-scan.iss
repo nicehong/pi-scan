@@ -2,7 +2,7 @@
 ; 관리자 권한 없이 %LOCALAPPDATA%\Programs\PI-SCAN 에 설치, 바로가기·제거 프로그램 제공,
 ; WebView2 런타임이 없으면 함께 넣은 설치본을 실행한다.
 #ifndef AppVersion
-  #define AppVersion "0.5.18"
+  #define AppVersion "0.5.19"
 #endif
 
 [Setup]

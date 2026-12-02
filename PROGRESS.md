@@ -332,3 +332,6 @@
 - 향후 계획으로 미룸: 기관 일괄 차단(policy.json·설치 옵션), 내부 배포 서버 주소
 - 완료: ① pii/update.py ② 설정 update_check·update_skip, Api(update_status·check_update·set_update_pref·skip_update·open_release_page·verify_installer) ③ 화면(처음 묻기 띠·새 버전 띠·도움말 '버전·새 버전 알림') ④ [설치 파일 확인] ⑤ 빌드: 릴리스 게시 때 latest.json 만들어 붙임(tools/make_latest_json.py) ⑥ README·처리 방식·설계서 문구 ⑦ 시험 8건 + 브라우저 모드 화면 확인
 - 주의: 0.5.17 릴리스엔 latest.json 이 없어 다음 릴리스 전까지 '확인할 수 없음'. latest.json 붙이기 단계는 다음 릴리스 게시 때 처음 실제로 돔(그때 확인 필요)
+
+## 0.5.19 빌드 (2026-12-02 사용자 지시)
+- 포함: D-96 동영상 한 번만 풀기, D-97 파일별 진행 막대·걸린 시간, D-98 항목 상자 정리·위험도 맨 앞, D-99 새 버전 알림
