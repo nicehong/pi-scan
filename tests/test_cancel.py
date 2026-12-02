@@ -19,16 +19,17 @@ from pii.scanner import Scanner  # noqa: E402
 
 def make_blank_video(path, seconds=120):
     import av
-    import numpy as np
+    from PIL import Image, ImageDraw              # numpy 없이 (Windows 빌드 환경에 numpy 가 없음)
     out = av.open(path, "w")
     st = out.add_stream("h264", rate=30)
     st.width, st.height, st.pix_fmt = 320, 180, "yuv420p"
     st.options = {"preset": "ultrafast"}
     for i in range(30 * seconds):
-        a = np.full((180, 320, 3), 255, np.uint8)
+        img = Image.new("RGB", (320, 180), "white")
         x = (i * 3) % 280
-        a[50:100, x:x + 40] = (i * 7) % 255           # 움직이는 무늬만 (글자 없음)
-        for p in st.encode(av.VideoFrame.from_ndarray(a, format="rgb24")):
+        g = (i * 7) % 255
+        ImageDraw.Draw(img).rectangle((x, 50, x + 40, 100), fill=(g, g, g))   # 움직이는 무늬만 (글자 없음)
+        for p in st.encode(av.VideoFrame.from_image(img)):
             out.mux(p)
     for p in st.encode():
         out.mux(p)
