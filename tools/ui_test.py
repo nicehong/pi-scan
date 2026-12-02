@@ -96,18 +96,31 @@ class App:
                 raise RuntimeError("WebView2 원격 디버깅 포트가 열리지 않음")
             self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             self.page = None
+            seen, errs = {}, []
             t = time.time()
-            while not self.page and time.time() - t < 60:
+            while not self.page and time.time() - t < 120:        # 빌드 서버가 느릴 때가 있어 2분까지 (0.5.19·0.5.24 1회씩 실패)
                 for ctx in self.browser.contexts:
                     for pg in ctx.pages:
+                        if id(pg) not in seen:
+                            pg.on("console", lambda m: errs.append(f"console {m.type}: {m.text[:200]}") if m.type in ("error", "warning") else None)
+                            pg.on("pageerror", lambda e: errs.append(f"pageerror: {str(e)[:200]}"))
                         try:
-                            if pg.evaluate("typeof S === 'object' && typeof call === 'function'"):
+                            seen[id(pg)] = pg.evaluate("[location.href, document.readyState, typeof S, typeof call, document.title]")
+                            if seen[id(pg)][2] == "object" and seen[id(pg)][3] == "function":
                                 self.page = pg
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            seen[id(pg)] = f"{type(e).__name__}: {str(e)[:150]}"
                 time.sleep(0.5)
             if not self.page:
-                raise RuntimeError("PI-Scan 화면을 찾지 못함")
+                # 원인을 남김 (전에는 '화면을 찾지 못함'만 남아 원인을 알 수 없었음)
+                diag = {"페이지": list(seen.values()), "화면 오류": errs[-20:], "프로그램 실행 중": self.proc.poll() is None,
+                        "창": [t for _, t in _win_windows(self.proc.pid)] if os.name == "nt" else []}
+                try:
+                    import shutil as _sh
+                    _sh.copytree(os.path.join(self.appdata, "PI-SCAN", "logs"), os.path.join(self.out, "app_logs"), dirs_exist_ok=True)
+                except Exception:
+                    pass
+                raise RuntimeError("PI-Scan 화면을 찾지 못함 — " + json.dumps(diag, ensure_ascii=False)[:1500])
         else:
             py = os.environ.get("PISCAN_PYTHON", sys.executable)     # 검사 엔진 패키지가 있는 Python
             self.proc = subprocess.Popen([py, os.path.join(ROOT, "app.py"), "--browser", "--no-open",
