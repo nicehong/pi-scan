@@ -401,22 +401,28 @@ class Api:
         self._autosave_now.clear()
 
         def loop(th=self._scanner.thread):
-            last, every, count = time.time(), self.AUTOSAVE_EVERY, -1
+            last, every, count, sig_saved = time.time(), self.AUTOSAVE_EVERY, -1, None
             while th and th.is_alive():
                 now_flag = self._autosave_now.wait(1.0)
                 if not (th.is_alive() and self._scanner.state in ("scanning", "paused")):
                     break
-                n = len(self._scanner.files)
-                # 일시 중지 때는 끝난 파일 수가 같아도 보관(상태가 '일시 중지'로 바뀜), 평소에는 새로 끝난 파일이 있을 때만
-                if n and (now_flag or (time.time() - last >= every and n != count)):
+                sc = self._scanner
+                n = len(sc.files)
+                sig = tuple(sorted((p, id(v)) for p, v in list(sc.partials.items())))   # 큰 파일의 '멈춘 자리'가 바뀜 (D-109)
+                paused = sc.pause_event.is_set()
+                # 일시 중지: 바로, 그리고 작업자가 멈춘 자리를 늦게 알려 오면 그때 한 번 더
+                # 평소: 30초(보관이 오래 걸리면 그 5배)마다, 새로 끝난 파일이나 멈춘 자리가 바뀌었을 때만
+                due = now_flag or (paused and sig != sig_saved) or (
+                    time.time() - last >= every and (n != count or sig != sig_saved))
+                if (n or sig) and due:
                     self._autosave_now.clear()
                     t0 = time.time()
                     with self._store_lock:
-                        if th.is_alive() and self._scanner.state in ("scanning", "paused"):
-                            session_store.save(self._scanner.snapshot())
+                        if th.is_alive() and sc.state in ("scanning", "paused"):
+                            session_store.save(sc.snapshot())
                     took = time.time() - t0
                     every = max(self.AUTOSAVE_EVERY, took * 5)       # 결과가 아주 크면 덜 자주 (보관 1회가 수 초 걸림)
-                    last, count = time.time(), n
+                    last, count, sig_saved = time.time(), n, sig
                 elif now_flag:
                     self._autosave_now.clear()
         threading.Thread(target=loop, daemon=True, name="pi-scan-autosave").start()

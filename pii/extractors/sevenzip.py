@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 
-from .base import CannotScan
+from .base import CannotScan, resume_marker
 
 TIMEOUT_LIST, TIMEOUT_EXTRACT = 300, 3600
 
@@ -74,6 +74,17 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     root = top and not prefix and depth == 0          # 검사하는 압축 자체: 안의 파일 번호(zidx)·그 파일만 다시 읽기 (D-95)
     only = settings.get("_zip_members") if root else None
     state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
+    # 큰 파일 안에서 이어서 검사 (D-109): 맨 바깥 압축만 '안의 몇 번째 파일까지 끝남'. 안의 파일은 표시를 남기지 않음
+    zres = bool(settings.get("_resumable")) and root and only is None
+    zck = settings.get("_resume_ck") if root else None
+    zck = zck if (zck and zck.get("kind") == "zip") else None
+    settings = dict(settings, _resumable=False, _resume_ck=None)
+    if zck:
+        # 고를 때 미리 적은 건너뜀 기록 중 다시 시작할 파일부터의 것은 지우고(다시 고르며 적음), 그 앞까지의 크기 합계로
+        if report is not None:
+            del report[int(zck.get("rep", len(report))):]
+        state.update(total=int(zck["total"]), scanned=int(zck["scanned"]))
+    tot_at, rep_at = {}, {}
     allow = allowed_ext(settings.get("file_groups"))
     limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
 
@@ -90,6 +101,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     for k, it in enumerate(items):
         if only is not None and k not in only:
             continue
+        if zck and k < int(zck["next"]):
+            continue                                     # 지난번에 끝난 안의 파일
+        tot_at[k], rep_at[k] = state["total"], (len(report) if report is not None else 0)
         inner = it["path"].replace("\\", "/")
         ext = os.path.splitext(inner)[1].lower()
         nested = ext in ARCHIVE_EXT
@@ -136,6 +150,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         root = os.path.realpath(out)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
+            if zres and pos > 0:
+                yield resume_marker({"kind": "zip", "next": k, "total": tot_at[k], "rep": rep_at[k],
+                                     "scanned": state["scanned"]})
             inner_settings = settings
             if prog is not None:
                 from ..scanner import scaled_progress

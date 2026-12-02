@@ -149,7 +149,46 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if chk is None and settings.get("_progress_box") is not None:
             chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
         src_settings = dict(src_settings, _progress=progress, _checkpoint=chk)
+        # 큰 파일 안에서 이어서 검사 (D-109): 지난번 멈춘 자리의 결과·상태로 시작하고, 추출기에는 다시 시작할 위치를 넘김
+        resume = settings.get("_resume")
+        if resume and not is_part and resume.get("size") == res["size"] and resume.get("mtime_ns") == res.get("mtime_ns"):
+            for k in RESUME_RES_KEYS:
+                if k in resume["res"]:
+                    v = resume["res"][k]
+                    res[k] = list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v)
+            rows_by_type.update(resume.get("rows") or {})
+            sens_tags.update(resume.get("sens") or [])
+            segs = int(resume.get("segs") or 0)
+            zip_report.extend(tuple(x) for x in resume.get("zip_report") or [])
+            video_report.extend(resume.get("video_report") or [])
+            zip_stats.update(resume.get("zip_stats") or {})
+            src_settings = dict(src_settings, _resume_ck=resume["ck"])
+            res["resumed"] = True
+        resume_sink = None
+        if settings.get("_resumable") and not is_part:
+            def resume_sink(ck):
+                """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
+                payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"),
+                           "res": {k: (list(res[k]) if isinstance(res[k], list) else (dict(res[k]) if isinstance(res[k], dict) else res[k]))
+                                   for k in RESUME_RES_KEYS},
+                           "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
+                           "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
+                           "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")}}
+                local = settings.get("_resume_local")
+                if local is not None:
+                    local[path] = payload                # 같은 프로세스: 주 프로그램 메모리에 바로
+                progress.set_resume(payload)             # 작업자: 공유 사전으로 (10초에 한 번, 일시 중지 때 바로)
         for seg in iter_segments(long_path(path), src_settings):
+            ck = getattr(seg, "ck", None)
+            if ck is not None:                       # '여기까지 끝남' 표시 (큰 파일 안에서 이어서, D-109)
+                if resume_sink is not None:
+                    resume_sink(ck)
+                continue
+            if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
+                if not seg.cells:
+                    recent.append(seg.text[-80:])
+                    del recent[:-2]
+                continue
             segs += 1
             if segs % 50 == 0:
                 progress(segs=segs)
@@ -298,10 +337,29 @@ class FileProgress:
             self.local.update(self.rec)
         self._push(now)
 
+    def set_resume(self, payload):
+        """작업자: 이어서 검사용 상태를 공유 사전에 (10초에 한 번만 — 검출 목록이 커서)."""
+        self.resume_payload = payload
+        now = time.time()
+        if self.box is not None and now - getattr(self, "resume_at", 0.0) >= 10.0:
+            self._push_resume(now)
+
+    def _push_resume(self, now=None):
+        p = getattr(self, "resume_payload", None)
+        if p is None or self.box is None:
+            return
+        try:
+            self.box[0]["ck:" + self.box[1]] = p
+            self.resume_at = now or time.time()
+        except Exception:
+            pass
+
     def mark_paused(self, on: bool):
         """작업자가 일시 중지로 기다리기 시작·끝: 주 프로그램이 '멈추는 중'→'일시 중지됨'을 알 수 있게 바로 알림 (D-104)."""
         self.rec["paused"] = on
         self.rec["at"] = time.time()
+        if on:
+            self._push_resume()                     # 일시 중지: 멈춘 자리를 바로 알림 (그대로 꺼도 이어서, D-109)
         if self.box is not None:
             try:
                 self.box[0][self.box[1]] = dict(self.rec)
@@ -369,6 +427,11 @@ def scaled_progress(progress, k: int, n: int, label: str, name: str = ""):
     return f
 
 
+# 이어서 검사(D-109)에 남기는 결과 칸 — 모두 가린 값·건수·위치뿐 (원래 값 없음)
+RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_combos", "masked_count", "a_count",
+                   "max_risk", "fp_count", "ok_count")
+
+
 def _fdict(f, seg, order: int = 0) -> dict:
     d = f.to_dict()
     if getattr(seg, "zidx", -1) >= 0:
@@ -433,6 +496,8 @@ class Scanner:
         self.detail: dict = {}        # 차례로 검사할 때 지금 파일 안 진행 정도 (D-91·D-97)
         self.cur_files = None         # 여러 작업자일 때 파일별 진행 (D-97), None 이면 detail 로 만듦
         self._held = False            # 차례로 검사: 일시 중지로 읽던 자리에서 기다리는 중 (D-104)
+        self.partials: dict = {}      # 검사 중인 큰 파일의 '멈춘 자리'(지금까지 결과·위치) — 보관해 두면 이어서 (D-109)
+        self._prev_partials: dict = {}
         self._reading = False         # 차례로 검사: 파일 하나를 읽는 중
         self.total = 0
         self.started_at = self.finished_at = 0.0
@@ -638,6 +703,20 @@ class Scanner:
             prev = None
         if prev and prev.get("fingerprint") == self.fingerprint:
             self._prev = {f["path"]: f for f in prev.get("files") or [] if isinstance(f, dict) and f.get("path")}
+            self._prev_partials = {p: v for p, v in (prev.get("partials") or {}).items() if isinstance(v, dict) and v.get("ck")}
+
+    def _partial_for(self, p: str):
+        """지난번 읽다 멈춘 큰 파일이고 그 뒤 바뀌지 않았으면 그 자리(결과·위치) (D-109)."""
+        pp = self._prev_partials.get(p)
+        if not pp:
+            return None
+        try:
+            st = os.stat(long_path(p))
+        except OSError:
+            return None
+        if pp.get("size") != st.st_size or pp.get("mtime_ns") != st.st_mtime_ns:
+            return None
+        return pp
 
     def _run(self, on_progress, on_done, on_error):
         self.started_at = time.time()
@@ -683,7 +762,9 @@ class Scanner:
                         self._reading = True
                         try:
                             res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint,
-                                                                      _ocr_threads=workers), control=self)
+                                                                      _ocr_threads=workers, _resumable=True,
+                                                                      _resume_local=self.partials, _resume=self._partial_for(p)),
+                                                              control=self)
                         finally:
                             self._reading = False
                         if res.get("cancelled"):
@@ -743,6 +824,8 @@ class Scanner:
             def submit(job):
                 k = keys[job] = f"j{next(key_seq)}"
                 o = dict(opts, _progress_box=(box, k)) if box is not None else opts
+                if not isinstance(job, tuple) and box is not None:
+                    o = dict(o, _resumable=True, _resume=self._partial_for(job))   # 큰 파일 안에서 이어서 (D-109)
                 if isinstance(job, tuple):
                     g = groups[job[0]]
                     return ex.submit(scan_file, g["path"], dict(o, **g["members"][job[1]]))
@@ -759,6 +842,11 @@ class Scanner:
                     except Exception:
                         snap_box["d"] = {}
                 d = snap_box["d"]
+                for job in list(pending.values()):        # 작업자가 알려 준 '멈춘 자리' (이어서 검사, D-109)
+                    if not isinstance(job, tuple):
+                        v = d.get("ck:" + keys.get(job, ""))
+                        if v:
+                            self.partials[job] = v
                 by_path: dict = {}
                 for fut, t0 in started.items():
                     job = pending.get(fut)
@@ -832,7 +920,7 @@ class Scanner:
                             if again:
                                 self._add(again)
                                 continue
-                            if splittable(job):
+                            if splittable(job) and not self._partial_for(job):   # 지난번 멈춘 자리가 있으면 나누지 않고 이어서
                                 from .partscan import plan
                                 members = plan(job, opts, workers)
                                 if members:
@@ -871,6 +959,11 @@ class Scanner:
                             del box[k]       # 1초 넘게 걸려 알림을 남긴 파일만 지움 (작은 파일은 남기지 않음)
                         except Exception:
                             pass
+                    if box is not None and ("ck:" + str(k)) in snap_box["d"]:
+                        try:
+                            del box["ck:" + k]
+                        except Exception:
+                            pass
                     p = path_of(job)
                     try:
                         res = fut.result()
@@ -893,6 +986,7 @@ class Scanner:
             cleanup_leftovers(self.started_at)
 
     def _add(self, res: dict):
+        self.partials.pop(res.get("path"), None)   # 끝까지 읽은 파일 — 멈춘 자리는 필요 없음
         compact_file(res)                      # 검출을 작게 보관 (D-79)
         with self.lock:
             res["index"] = len(self.files)
@@ -1002,6 +1096,7 @@ class Scanner:
         return {"state": st, "targets": list(self.targets), "fingerprint": self.fingerprint,
                 "options": {k: v for k, v in self.options.items() if not k.startswith("_")},
                 "files": files, "skipped_by_type": dict(self.skipped_by_type),
+                "partials": {p: v for p, v in list(self.partials.items()) if st in ("scanning", "paused", "cancelled")},
                 "unreadable_dirs": list(self.unreadable_dirs), "started_at": self.started_at,
                 "finished_at": self.finished_at, "elapsed": round(self._elapsed(), 2)}
 

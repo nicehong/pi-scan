@@ -162,7 +162,8 @@ def info() -> dict:
         return {"exists": False}
     return {"exists": True, "saved_at": d.get("saved_at", 0), "targets": d.get("targets", []),
             "state": d.get("state", "done"), "app_version": d.get("app_version", ""),
-            "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0)}
+            "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0),
+            "partials": len(d.get("partials") or {})}     # 읽다 멈춘 큰 파일 수 (그 자리부터 이어서, D-109)
 
 
 def delete() -> bool:

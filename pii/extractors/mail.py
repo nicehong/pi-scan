@@ -51,6 +51,7 @@ def _body_segments(text: str, html: str, rid_start: int):
 
 def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
+    settings = dict(settings, _resumable=False, _resume_ck=None)   # 첨부 안의 PDF·동영상은 '여기까지 끝남'을 남기지 않음 (D-109)
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
     from .archive import _shred, extract_archive, hinted_ext
     from .protect import check_protected

@@ -162,3 +162,17 @@ def long_path(path: str) -> str:
     if os.name == "nt" and len(os.path.abspath(path)) >= 248:
         return to_extended(path)
     return path
+
+
+def resume_marker(ck: dict) -> "Segment":
+    """큰 파일 안에서 이어서 검사 (D-109): '여기까지 끝남' 표시. 검사 단위가 아니며(글자 없음) 설정 _resumable 일 때만 내보낸다.
+    ck 에는 다시 시작할 위치와 추출기 상태만(원래 글자 없음)."""
+    seg = Segment("", "", 0, "")
+    seg.ck = ck
+    return seg
+
+
+def context_only(seg: "Segment") -> "Segment":
+    """이어서 검사할 때 멈춘 화면·쪽을 다시 읽어 '근처 줄 문맥'만 되살리는 단위 — 탐지·집계하지 않음 (D-109)."""
+    seg.ctx_only = True
+    return seg

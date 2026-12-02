@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections import deque
 
-from .base import CannotScan, Segment
+from .base import CannotScan, Segment, context_only, resume_marker
 
 FRAME_NOTE = "동영상 화면 글자 인식(OCR) 결과"
 SKIP_META = {"major_brand", "minor_version", "compatible_brands", "encoder", "handler_name", "vendor_id",
@@ -177,11 +177,16 @@ def extract_video(path: str, settings: dict):
     part = settings.get("_video_part")     # (내 번호, 부분 수): 바뀐 화면의 글자 인식만 번갈아 맡음. 부가 정보·자막은 0번이
     mine0 = part is None or part[0] == 0
     at = settings.get("_video_at")        # [검출 값 보기]: 이 시각(밀리초)의 화면 하나만 읽음 (D-93)
+    # 큰 파일 안에서 이어서 검사 (D-109): 지난번 '여기까지 끝남' 화면부터. 부가 정보는 이미 검사했으므로 건너뜀
+    rck = settings.get("_resume_ck")
+    rck = rck if (rck and rck.get("kind") == "video" and part is None) else None
+    if rck:
+        rid, ev = int(rck["rid"]), int(rck["ev"])
     try:
         if at is not None:
             yield from _frame_at(container, int(at), settings)
             return
-        if do_meta:
+        if do_meta and not rck:
             for base, text in _meta_lines(container):
                 rid += 1
                 ev += 1
@@ -196,7 +201,7 @@ def extract_video(path: str, settings: dict):
             lang = (st.metadata or {}).get("language", "")
             tag = f"내장 자막({lang})" if lang and lang != "und" and len(all_subs) > 1 else "내장 자막"
             if st.codec_context.name in ("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"):
-                if report is not None:
+                if report is not None and not rck:
                     report.append(f"{tag}: 그림 자막이라 글자로 읽지 않음")
                 continue
             subs.append(st)
@@ -210,6 +215,17 @@ def extract_video(path: str, settings: dict):
             from .binary import ocr_lines
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
+        # '여기까지 끝남' 표시는 글자 자막이 없을 때만 (자막과 화면이 섞여 나오면 다시 시작할 자리를 하나로 정할 수 없음)
+        resumable = bool(settings.get("_resumable")) and part is None and not subs and vs is not None
+        resume_t = None
+        if rck and resumable:
+            nxt, done, sampled, resume_t = float(rck["nxt"]), int(rck["done"]), int(rck["sampled"]), float(rck["t"])
+            try:
+                container.seek(int(resume_t / vs.time_base) + (vs.start_time or 0), stream=vs, backward=True)
+            except Exception:
+                container.seek(0)
+        elif rck:
+            raise CannotScan("이어서 검사할 수 없는 동영상 (자막 트랙이 생김)")  # 보관할 때와 달라짐 — 드묾
         prog = settings.get("_progress")                 # 파일 안 진행 정도 — 화면 위치/전체 길이 (D-91·D-97)
         dur = float(container.duration) / 1_000_000 if container.duration else 0.0
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
@@ -222,13 +238,22 @@ def extract_video(path: str, settings: dict):
             pool = ThreadPoolExecutor(max_workers=threads)
         pending = deque()                                # (ev, 시각, 글자 인식 작업) — 나온 차례대로 내보냄
 
+        def frame_out(pev, pt, segs, st):
+            for seg in segs:
+                seg.order = pev * 10000 + seg.record_id
+                yield seg
+            # 글자 2줄 이상을 읽은 화면 뒤: 근처 줄 문맥이 이 화면만으로 정해지므로 여기서 다시 시작할 수 있음 (D-109)
+            if resumable and len(segs) >= 2:
+                yield resume_marker(dict(st, kind="video"))
+
         def flush(keep):
-            while len(pending) > keep:
-                pev, pt, fut = pending.popleft()
-                for seg in _frame_segments(None, pt, settings, fut.result()):
-                    seg.order = pev * 10000 + seg.record_id
-                    yield seg
+            # 앞에서부터: keep 개를 넘는 것, 그리고 이미 끝난 것은 바로 (차례는 그대로 — '여기까지 끝남'이 늦지 않게, D-109)
+            while pending and (len(pending) > keep or pending[0][2].done()):
+                pev, pt, fut, st = pending.popleft()
+                yield from frame_out(pev, pt, list(_frame_segments(None, pt, settings, fut.result())), st)
         for npk, pkt in enumerate(container.demux(*(subs + ([vs] if vs is not None else [])))):
+            if npk % 20 == 0 and pending:
+                yield from flush(threads * 2)            # 끝난 글자 인식을 먼저 내보내고 일시 중지 확인
             if chk is not None and npk % 20 == 0 and chk():
                 if pool is not None:
                     pool.shutdown(wait=False, cancel_futures=True)
@@ -252,6 +277,17 @@ def extract_video(path: str, settings: dict):
                 continue                                        # 상한에 닿은 뒤에는 자막만 계속 읽는다
             for frame in pkt.decode():
                 t = frame.time
+                if resume_t is not None and t is not None:
+                    if t < resume_t - 1e-6:
+                        continue                                # 다시 시작할 화면 앞 (키프레임부터 풀림)
+                    if abs(t - resume_t) <= 1e-6:
+                        # 멈춘 화면: 비교용 축소 화면과 근처 줄 문맥만 되살림 (탐지·집계는 이미 함)
+                        last = _thumb(frame)
+                        for seg in list(_frame_segments(frame, t, settings))[-2:]:
+                            yield context_only(seg)
+                        resume_t = None
+                        continue
+                    resume_t = None                             # 그 화면을 찾지 못함(드묾) — 여기부터 그대로
                 if t is None or t < nxt:
                     continue
                 nxt = t + interval
@@ -270,14 +306,13 @@ def extract_video(path: str, settings: dict):
                 n = 0
                 # 화면 글자의 레코드 번호는 그 화면 안에서 1부터, zidx = 화면 시각(밀리초) — [검출 값 보기]가 그 화면으로 바로 건너뜀 (D-93)
                 ev += 1
+                st = {"t": t, "nxt": nxt, "done": done, "sampled": sampled, "ev": ev, "rid": rid}   # 이 화면까지 끝났을 때의 상태
                 if part is None or (done - 1) % part[1] == part[0]:
                     if pool is not None:
-                        pending.append((ev, t, pool.submit(ocr_lines, frame.to_image(), settings)))
+                        pending.append((ev, t, pool.submit(ocr_lines, frame.to_image(), settings), st))
                         yield from flush(threads * 2)
                     else:
-                        for seg in _frame_segments(frame, t, settings):
-                            seg.order = ev * 10000 + seg.record_id
-                            yield seg
+                        yield from frame_out(ev, t, list(_frame_segments(frame, t, settings)), st)
         yield from flush(0)
         if pool is not None:
             pool.shutdown(wait=True)

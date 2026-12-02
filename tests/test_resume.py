@@ -110,3 +110,108 @@ class ResumeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "/usr/share/fonts/nanum/NanumGothic.ttf",
+                         "C:/Windows/Fonts/malgun.ttf") if os.path.exists(p)), None)
+KEYS = ("type_id", "masked", "location", "record_id", "grade", "zi", "zj", "evidence")
+
+
+def sig(files):
+    return {f["name"]: (f["status"], f["total"], [tuple(str(x.get(k)) for k in KEYS) for x in f["findings"]], f.get("message"))
+            for f in files}
+
+
+def make_slide_video(path, slides=8, secs_each=5):
+    """글자 화면이 바뀌는 합성 영상 (자막 없음) — 글자 2줄 이상인 화면마다 '여기까지 끝남'이 생김."""
+    import av
+    from PIL import Image, ImageDraw, ImageFont
+    font = ImageFont.truetype(FONT, 34)
+    out = av.open(path, "w")
+    st = out.add_stream("h264", rate=5)
+    st.width, st.height, st.pix_fmt = 960, 540, "yuv420p"
+    st.options = {"preset": "ultrafast", "g": "10"}
+    for s in range(slides):
+        img = Image.new("RGB", (960, 540), "white")
+        d = ImageDraw.Draw(img)
+        for i in range(3):
+            d.text((60, 80 + i * 110), f"담당 {s}-{i} 연락처 010-52{s}{i}-56{s}{i}", fill="black", font=font)
+        frame = av.VideoFrame.from_image(img)
+        for _ in range(5 * secs_each):
+            for p in st.encode(frame):
+                out.mux(p)
+    for p in st.encode():
+        out.mux(p)
+    out.close()
+
+
+@unittest.skipUnless((shutil.which("tesseract") or os.name == "nt") and FONT, "글자 인식 구성요소·한글 글꼴 없음")
+class InFileResumeTest(unittest.TestCase):
+    """큰 파일 안에서 이어서 (D-109): 동영상·PDF·압축을 읽다 멈춘 자리부터 이어서 해도 한 번에 검사한 것과 같음."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyAV 없음")
+        import zipfile
+        from test_part_split import PartSplit
+        cls.d = tempfile.mkdtemp()
+        cls.dirs = {k: os.path.join(cls.d, k) for k in ("video", "pdf", "zip")}
+        for v in cls.dirs.values():
+            os.makedirs(v)
+        make_slide_video(os.path.join(cls.dirs["video"], "발표.mp4"))
+        PartSplit._make_pdf(os.path.join(cls.dirs["pdf"], "큰문서.pdf"), 16)
+        small = os.path.join(cls.d, "a.pdf")
+        PartSplit._make_pdf(small, 6)
+        with zipfile.ZipFile(os.path.join(cls.dirs["zip"], "자료.zip"), "w") as z:
+            for i in range(4):
+                z.write(small, f"문서{i}.pdf")
+                z.writestr(f"메모{i}.txt", ("담당 홍길동 연락처 010-5234-56%02d\n" % i) * 30)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def run_case(self, folder, kind):
+        s = cfg.defaults()
+        s.update(workers=1, keep_last_result=True, video_frame_interval=2)
+        cfg.save(s)
+        a = app.Api("browser")
+        a.start_scan([folder], s)
+        a._scanner.wait(600)
+        base = sig(a._scanner.files)
+        a._flush_save()
+        session_store.delete()
+        a = app.Api("browser")
+        a.AUTOSAVE_EVERY = 1.0
+        a.start_scan([folder], s)
+
+        def frac():
+            fs = a._scanner.progress()["current_files"]
+            return max([f["frac"] or 0 for f in fs] + [0])
+        self.assertTrue(wait_until(lambda: frac() >= 0.4 or not a._scanner.running, 300))
+        self.assertTrue(a._scanner.running, "너무 빨리 끝남")
+        a.pause_scan()
+        self.assertTrue(wait_until(lambda: (session_store.header() or {}).get("partials"), 30))
+        h = session_store.header()
+        ck = next(iter(h["partials"].values()))["ck"]
+        self.assertEqual(ck["kind"], kind)
+        a._persist = lambda *x, **k: None                    # 강제 종료 흉내
+        a._scanner.cancel()
+        a._scanner.wait(60)
+        b = app.Api("browser")
+        self.assertTrue(b.resume_last(False).get("ok"))
+        b._scanner.wait(600)
+        self.assertTrue(all(f.get("resumed") for f in b._scanner.files))
+        self.assertEqual(sig(b._scanner.files), base)
+
+    def test_video(self):
+        self.run_case(self.dirs["video"], "video")
+
+    def test_pdf(self):
+        self.run_case(self.dirs["pdf"], "pdf")
+
+    def test_zip(self):
+        self.run_case(self.dirs["zip"], "zip")

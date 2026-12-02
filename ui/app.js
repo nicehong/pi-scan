@@ -439,7 +439,7 @@ function renderLastBox(lr) {
   const unfinished = lr.state && lr.state !== "done";
   const how = lr.state === "paused" ? "일시 중지한 채 꺼짐" : lr.state === "cancelled" ? "중지함" : "검사 중에 꺼짐";
   $("lastText").innerHTML = unfinished
-    ? `<strong>지난 검사가 끝나지 않았습니다</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · ${esc(how)} · 파일 ${fmt(lr.files_total)}개까지 검사함(개인정보 ${fmt(lr.files_found)}개)</span>`
+    ? `<strong>지난 검사가 끝나지 않았습니다</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · ${esc(how)} · 파일 ${fmt(lr.files_total)}개까지 검사함(개인정보 ${fmt(lr.files_found)}개)${lr.partials ? ` · 읽다 멈춘 큰 파일 ${fmt(lr.partials)}개는 멈춘 자리부터` : ""}</span>`
     : `<strong>지난 검사 결과</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · 파일 ${fmt(lr.files_total)}개 중 개인정보 ${fmt(lr.files_found)}개</span>`;
   $("btnResumeLast").hidden = $("btnRestartLast").hidden = !unfinished;
   $("btnOpenLast").textContent = unfinished ? "결과만 보기" : "지난 결과 열기";

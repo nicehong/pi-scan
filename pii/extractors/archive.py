@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import zipfile
 
-from .base import CannotScan
+from .base import CannotScan, resume_marker
 
 MAX_MEMBERS = 20000
 MAX_TOTAL = 4 * 1024 ** 3          # 풀린 크기 합계 상한 4GB
@@ -111,6 +111,13 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     root = top and not prefix and depth == 0          # 검사하는 zip 자체 (메일 첨부 zip 은 prefix 가 있음)
     only = settings.get("_zip_members") if root else None
     state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
+    # 큰 파일 안에서 이어서 검사 (D-109): 맨 바깥 압축만 '안의 몇 번째 파일까지 끝남'. 안의 파일은 표시를 남기지 않음
+    zres = bool(settings.get("_resumable")) and root and only is None
+    zck = settings.get("_resume_ck") if root else None
+    zck = zck if (zck and zck.get("kind") == "zip") else None
+    if zck:
+        state.update(total=int(zck["total"]), scanned=int(zck["scanned"]))
+    settings = dict(settings, _resumable=False, _resume_ck=None)
     allow = allowed_ext(settings.get("file_groups"))
     limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
 
@@ -144,6 +151,10 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             if only is not None and k not in only:
                 continue
             pos += 1
+            if zck and k < int(zck["next"]):
+                continue                                 # 지난번에 끝난 안의 파일
+            if zres and k > 0:
+                yield resume_marker({"kind": "zip", "next": k, "total": state["total"], "scanned": state["scanned"]})
             inner_settings = settings
             if prog is not None:                     # 안의 파일 진행을 압축 전체 진행으로 바꿔 알림 (D-97)
                 from ..scanner import scaled_progress

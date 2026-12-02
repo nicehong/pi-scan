@@ -10,7 +10,7 @@ import struct
 import sys
 import zlib
 
-from .base import CannotScan, Segment
+from .base import CannotScan, Segment, context_only, resume_marker
 
 OCR_NOTE = "이미지 글자 인식(OCR) 결과"
 
@@ -257,16 +257,15 @@ def extract_pdf(path: str, settings: dict):
         chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 쪽이 길게 이어져도 바로 듣게, D-92)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         mine = sorted(only) if only is not None else None
-        for pno in range(n_pages):
-            if only is not None and pno not in only:
-                continue
-            if chk is not None and chk():
-                return
-            if prog is not None:
-                k = mine.index(pno) if mine is not None else pno
-                tot = len(mine) if mine is not None else n_pages
-                prog(frac=k / max(1, tot), text=f"{pno + 1}/{n_pages}쪽")
-            rid = 0
+        # 큰 파일 안에서 이어서 검사 (D-109): 쪽마다 '여기까지 끝남', 이어서 할 때는 그 다음 쪽부터
+        resumable = bool(settings.get("_resumable")) and only is None
+        rck = settings.get("_resume_ck")
+        rck = rck if (rck and rck.get("kind") == "pdf" and only is None) else None
+        if rck:
+            found, ocr_failed = int(rck.get("found") or 0), rck.get("ocr_failed")
+
+        def read_page(pno):
+            nonlocal ocr_failed
             with PDFIUM_LOCK:
                 page = pdf[pno]
                 tp = page.get_textpage()
@@ -274,31 +273,59 @@ def extract_pdf(path: str, settings: dict):
                 tp.close()
             lines = [ln for ln in re.split(r"\r\n|\r|\n", text)]
             ocr = False
-            if not any(ln.strip() for ln in lines) and settings.get("ocr_enabled", True):
-                try:
-                    with PDFIUM_LOCK:
-                        img = page.render(scale=2.5).to_pil()     # 메모리에서만 처리 (8장)
-                    lines = ocr_lines(img, settings)          # 글자 인식은 잠금 밖에서
-                    ocr = True
-                except CannotScan as e:
-                    ocr_failed = str(e)
-                    if stats is not None:
-                        stats["ocr_failed"] = (pno, ocr_failed)
-                    lines = []
-            with PDFIUM_LOCK:
-                page.close()
-            n = 0
+            try:
+                if not any(ln.strip() for ln in lines) and settings.get("ocr_enabled", True):
+                    try:
+                        with PDFIUM_LOCK:
+                            img = page.render(scale=2.5).to_pil()     # 메모리에서만 처리 (8장)
+                        lines = ocr_lines(img, settings)          # 글자 인식은 잠금 밖에서
+                        ocr = True
+                    except CannotScan as e:
+                        ocr_failed = str(e)
+                        if stats is not None:
+                            stats["ocr_failed"] = (pno, ocr_failed)
+                        lines = []
+            finally:
+                with PDFIUM_LOCK:
+                    page.close()
+            return lines, ocr
+
+        def page_segments(pno, lines, ocr):
+            rid = n = 0
             for ln in lines:
                 if not ln.strip():
                     continue
                 n += 1
                 rid += 1
-                found += 1
                 seg = Segment(f"{pno + 1}쪽 {n}번째 줄", ln, rid, "줄")
                 seg.zidx = pno
                 if ocr:
                     seg.notes.append((0, len(ln), OCR_NOTE))
                 yield seg
+
+        for pno in range(n_pages):
+            if only is not None and pno not in only:
+                continue
+            if rck and pno < int(rck["page"]):
+                continue
+            if chk is not None and chk():
+                return
+            if prog is not None:
+                k = mine.index(pno) if mine is not None else pno
+                tot = len(mine) if mine is not None else n_pages
+                prog(frac=k / max(1, tot), text=f"{pno + 1}/{n_pages}쪽")
+            if rck and pno == int(rck["page"]):
+                # 멈춘 쪽: 근처 줄 문맥만 되살림 (이 쪽의 탐지·집계는 이미 함)
+                lines, ocr = read_page(pno)
+                for seg in list(page_segments(pno, lines, ocr))[-2:]:
+                    yield context_only(seg)
+                continue
+            lines, ocr = read_page(pno)
+            segs = list(page_segments(pno, lines, ocr))
+            found += len(segs)
+            yield from segs
+            if resumable and len(segs) >= 2:          # 이 쪽만으로 근처 줄 문맥이 정해짐 → 여기서 다시 시작할 수 있음
+                yield resume_marker({"kind": "pdf", "page": pno, "found": found, "ocr_failed": ocr_failed})
     finally:
         with PDFIUM_LOCK:
             pdf.close()
