@@ -67,7 +67,7 @@ class CancelTest(unittest.TestCase):
         return sc, time.time() - t
 
     def test_single_file_stops_quickly(self):
-        sc, took = self.run_and_cancel(self.one, 4)        # 파일 하나 → 같은 프로세스에서 차례로
+        sc, took = self.run_and_cancel(self.one, 1)        # 작업자 1 → 같은 프로세스에서 차례로 (동영상은 작업자가 여럿이면 나눠 검사, D-94)
         self.assertLess(took, 5)
         self.assertEqual(sc.state, "cancelled")
         self.assertEqual(sc.files, [])                      # 끝까지 읽지 못한 파일은 넣지 않음

@@ -55,6 +55,26 @@ def _shred(path: str):
             pass
 
 
+def hinted_ext(ext: str) -> bool:
+    """안에서 위치 표시(zidx: PDF 쪽·동영상 화면 시각)를 주는 형식."""
+    from . import VIDEO_EXT
+    return ext == ".pdf" or ext in VIDEO_EXT
+
+
+def relabel(seg, k: int, root: bool, state: dict, ext: str):
+    """압축 안 파일의 검사 단위에 번호를 다시 매긴다 (D-95).
+    맨 바깥 압축이고 안의 파일이 PDF·동영상이면 그 쪽·화면 안 번호를 그대로 두고 위치 표시를 zj 로 옮겨,
+    [검출 값 보기]가 그 쪽·화면만 다시 읽게 한다. 그 밖에는 안의 파일마다 1부터 이어 센 번호."""
+    if root and hinted_ext(ext) and seg.zidx >= 0:
+        seg.zj = seg.zidx
+    else:
+        state["rid"] += 1
+        seg.record_id = state["rid"]
+        seg.zj = -1
+    seg.zidx = k if root else -1
+    return seg
+
+
 def cleanup_leftovers(since: float):
     """중지로 끝낸 작업자가 지우지 못한 임시 폴더(piscan_*)를 덮어써 지운다 — 이번 검사 시작 뒤에 만든 것만 (D-92)."""
     base = tempfile.gettempdir()
@@ -101,7 +121,8 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     stats = settings.get("_zip_stats") if root else None
 
     def mark(seg, k):
-        seg.zidx = k if root else -1               # 안의 파일이 매긴 번호(PDF 쪽 등)는 맨 바깥에서만 의미가 있음
+        seg.zidx = k if root else -1               # 안의 압축에서 온 것: 위치 표시 없이 이어 센 번호 (relabel 이 이미 매김)
+        seg.zj = -1
         return seg
 
     try:
@@ -168,11 +189,9 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     continue
                 state["scanned"] += 1
                 for seg in EXTRACTORS[ext](tmp, settings):
-                    state["rid"] += 1
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
-                    seg.record_id = state["rid"]
                     seg.member = prefix + inner
-                    yield mark(seg, k)
+                    yield relabel(seg, k, root, state, ext)
             except CannotScan as e:
                 note(inner, str(e))
             except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:

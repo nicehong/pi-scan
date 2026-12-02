@@ -137,7 +137,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if video:
             src_settings = dict(settings, _video_report=video_report)
         # 큰 파일의 한 부분만 검사 (D-77·D-78, pii/partscan.py)
-        is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks"))
+        is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks", "_video_part"))
+        vpart = settings.get("_video_part") is not None
         if settings.get("_pdf_pages") is not None:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
@@ -191,7 +192,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if f.fp:
                     res["fp_count"] += 1
                     if len(res["findings"]) < cap:
-                        res["findings"].append(_fdict(f, seg, segs if blocks else 0))
+                        res["findings"].append(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)))
                     continue
                 # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
                 if ok_values and f.vh and f.vh in ok_values:
@@ -213,7 +214,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     res["max_risk"] = f.risk
                 seen_types.add(f.type_id)
                 if len(res["findings"]) < cap:
-                    res["findings"].append(_fdict(f, seg, segs if blocks else 0))
+                    res["findings"].append(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)))
                 else:
                     res["truncated"] = True
             if table:
@@ -237,7 +238,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 res["message"] = "동영상: " + (" · ".join(video_report) if video_report else "부가 정보·자막 검사") + sub_note
         if is_part:                                        # 큰 파일의 한 부분 — 합칠 때 쓸 값
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
-            res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type,
+            res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
                             "ocr_failed": zip_stats.get("ocr_failed"),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
@@ -265,7 +266,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
 def _fdict(f, seg, order: int = 0) -> dict:
     d = f.to_dict()
     if getattr(seg, "zidx", -1) >= 0:
-        d["zi"] = seg.zidx            # zip 안의 몇 번째 파일·PDF 몇 번째 쪽 — 레코드 번호는 그 안에서 센다 (D-77·D-78)
+        d["zi"] = seg.zidx            # zip 안의 몇 번째 파일·PDF 몇 번째 쪽·동영상 화면 시각·메일 첨부 번호 (D-77·D-78·D-93·D-95)
+    if getattr(seg, "zj", -1) >= 0:
+        d["zj"] = seg.zj              # 그 안 파일 속 쪽·화면 시각 (압축·첨부 안의 PDF·동영상, D-95)
     if order:
         d["_o"] = order               # 나눠 검사할 때 합치는 순서 (합친 뒤 지움)
     return d
@@ -992,7 +995,7 @@ class Scanner:
             # 같은 레코드의 다른 검출 (결합 판단 표시용)
             same = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
                     for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]
-                    and y.get("zi", -1) == x.get("zi", -1)]
+                    and y.get("zi", -1) == x.get("zi", -1) and y.get("zj", -1) == x.get("zj", -1)]
             x["same_record"], x["same_record_total"] = same[:8], len(same)
             per_file = self.value_files(vidx, gkey(x)) if not x.get("fp") else {}
             x["repeat_in_file"] = per_file.get(x["file_index"], 0)
@@ -1026,39 +1029,58 @@ class Scanner:
             return {"error": "파일을 찾을 수 없습니다."}
         key = (opts.get("_exceptions") or {}).get("key", "")
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
-        zi = x.get("zi", -1)
+        zi, zj, want = x.get("zi", -1), x.get("zj", -1), x["record_id"]
         ext = f.get("ext") or os.path.splitext(path)[1].lower()
         video = ext in VIDEO_EXT
-        # 예전 결과: 파일 전체에서 이어 센 레코드 번호 (zip·pdf 0.5.14 이전, 동영상 0.5.17 이전)
-        old_zip = zi < 0 and (ext in (".zip", ".pdf") or (video and x["location"].startswith("화면 ")))
-        if zi >= 0:                                     # 그 안의 파일·그 쪽·그 화면만 다시 읽음 (D-77·D-78·D-93)
-            opts = dict(opts, **({"_zip_members": {zi}} if ext == ".zip" else {"_video_at": zi} if video else {"_pdf_pages": {zi}}))
-        elif video and not old_zip:
+        container = ext in ARCHIVE_EXT or ext in MAIL_EXT
+        # 예전 결과: 파일 전체에서 이어 센 레코드 번호 (zip·pdf 0.5.14 이전, 동영상 0.5.17 이전, 7z·rar·메일 첨부 0.5.17 이전)
+        old_count = zi < 0 and (ext in (".zip", ".pdf", ".7z", ".rar") or (video and x["location"].startswith("화면 "))
+                                or (ext in MAIL_EXT and x["location"].startswith("첨부 ")))
+        # 그 안의 파일·그 쪽·그 화면·그 첨부만 다시 읽음 (D-77·D-78·D-93·D-95)
+        if zi >= 0:
+            if ext in ARCHIVE_EXT:
+                opts = dict(opts, _zip_members={zi})
+            elif ext in MAIL_EXT:
+                opts = dict(opts, _mail_attach={zi})
+            elif video:
+                opts = dict(opts, _video_at=zi)
+            else:
+                opts = dict(opts, _pdf_pages={zi})
+            if zj >= 0:                                 # 압축·첨부 안의 PDF 쪽·동영상 화면
+                opts = dict(opts, _pdf_pages={zj}, _video_at=zj)
+        elif video and not old_count:
             opts = dict(opts, video_frames=False)       # 부가 정보·자막 검출: 화면 글자 인식 없이 (D-93)
         try:
-            count = 0
+            count = scope = 0
             for seg in iter_segments(long_path(path), opts):
                 count += 1
-                rid = count if old_zip else seg.record_id
                 if zi >= 0 and seg.zidx != zi:
                     continue
-                if rid < x["record_id"]:
+                scope += 1
+                if zj >= 0:
+                    hit = seg.zj == zj and seg.record_id == want
+                elif container and zi >= 0:
+                    # 안의 파일마다 센 번호. 쪽·화면 표시가 있는 검사 단위는 예전 결과(그 안에서 모두 센 번호)와도 맞춰 봄
+                    hit = (seg.record_id == want) if seg.zj < 0 else (scope == want)
+                elif old_count:
+                    hit = count == want
+                else:
+                    hit = seg.record_id == want
+                if not hit:
                     continue
-                if rid != x["record_id"]:
-                    return changed
                 s, e = x["start"], x["end"]
                 text = seg.text
                 if e > len(text) or seg.locate(s, e)[0] != x["location"]:
-                    return changed
+                    continue                    # 번호만 같은 다른 검사 단위 — 계속 찾고, 끝까지 없으면 '바뀜'
                 value = text[s:e]
                 if key and x.get("vh") and value_hash(bytes.fromhex(key), x["type_id"], _norm(value)) != x["vh"]:
-                    return changed
+                    continue
                 n = self.REVEAL_CONTEXT
                 b0, a1 = max(0, s - n), min(len(text), e + n)
                 # 문맥 안의 다른 검출은 가린 값으로
                 spans = sorted((y["start"], y["end"], y["masked"]) for j, y in enumerate(f["findings"])
                                if j != int(seq) and y["record_id"] == x["record_id"] and "start" in y
-                               and y.get("zi", -1) == zi
+                               and y.get("zi", -1) == zi and y.get("zj", -1) == zj
                                and y["end"] > b0 and y["start"] < a1 and not (y["start"] < e and s < y["end"]))
 
                 def piece(lo, hi):

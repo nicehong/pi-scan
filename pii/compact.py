@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 KEYS = ("type_id", "type_name", "category", "grade", "masked", "evidence", "location", "column", "record_id",
-        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi", "ok")
+        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi", "ok", "zj")
 _KEYSET = frozenset(KEYS)
 _SHARED = frozenset(("type_id", "type_name", "category", "grade", "column", "risk", "fp", "ok"))
 _LISTS = frozenset(("evidence", "sensitive_tags"))
@@ -65,6 +65,7 @@ class CFinding(Mapping):
         self.fp = sh(g("fp", M))
         self.zi = g("zi", M)
         self.ok = sh(g("ok", M))
+        self.zj = g("zj", M)
 
     @classmethod
     def from_row(cls, r: list):
@@ -90,6 +91,7 @@ class CFinding(Mapping):
         self.fp = M if r[15] is n else sh(r[15])
         self.zi = M if r[16] is n else r[16]
         self.ok = M if len(r) < 18 or r[17] is n else sh(r[17])
+        self.zj = M if len(r) < 19 or r[18] is n else r[18]
         return self
 
     def to_row(self) -> list:

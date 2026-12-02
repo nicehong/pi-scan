@@ -53,7 +53,7 @@ def _body_segments(text: str, html: str, rid_start: int):
 def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
-    from .archive import _shred, extract_archive
+    from .archive import _shred, extract_archive, hinted_ext
     from .protect import check_protected
     report = settings.get("_zip_report")
     allow = allowed_ext(settings.get("file_groups"))
@@ -70,7 +70,10 @@ def _attachments(items, settings: dict, rid_start: int):
     except OSError:
         pass
     try:
+        only = settings.get("_mail_attach")          # [검출 값 보기]: 그 첨부만 다시 읽음 (D-95)
         for n, (name, data) in enumerate(items):
+            if only is not None and n not in only:
+                continue
             if n >= MAX_ATTACH:
                 note(name, f"첨부가 {MAX_ATTACH}개를 넘어 나머지는 검사하지 않음")
                 break
@@ -97,13 +100,19 @@ def _attachments(items, settings: dict, rid_start: int):
                     continue
                 pref = f"첨부 '{name}'{SEP}"
                 inner = extract_archive(tmp, settings, prefix=pref) if ext in ARCHIVE_EXT else EXTRACTORS[ext](tmp, settings)
+                c = 0
                 for seg in inner:
-                    rid += 1
                     if ext not in ARCHIVE_EXT:
                         seg.loc_prefix = pref + seg.loc_prefix
-                    seg.record_id = rid
+                    # 첨부마다 번호를 새로 세고 zidx = 첨부 번호, PDF·동영상 첨부는 쪽·화면 안 번호와 위치 표시(zj) 유지 (D-95)
+                    if hinted_ext(ext) and seg.zidx >= 0:
+                        seg.zj = seg.zidx
+                    else:
+                        c += 1
+                        seg.record_id = c
+                        seg.zj = -1
                     seg.member = f"첨부 '{name}'"
-                    seg.zidx = -1
+                    seg.zidx = n
                     yield seg
             except CannotScan as e:
                 note(name, str(e))
@@ -135,9 +144,11 @@ def extract_eml(path: str, settings: dict):
         if v:
             heads.append((name, str(v)))
     rid = 0
+    skip = settings.get("_mail_attach") is not None     # 첨부만 다시 읽을 때는 머리글·본문을 내보내지 않음 (D-95)
     for seg in _header_segments(heads, rid):
         rid = seg.record_id
-        yield seg
+        if not skip:
+            yield seg
     plain, html, atts = [], [], []
     for part in msg.walk():
         if part.is_multipart():
@@ -163,7 +174,8 @@ def extract_eml(path: str, settings: dict):
             (plain if ctype == "text/plain" else html).append(content)
     for seg in _body_segments("\n".join(plain), "\n".join(html), rid):
         rid = seg.record_id
-        yield seg
+        if not skip:
+            yield seg
     yield from _attachments(atts, settings, rid)
 
 
@@ -210,16 +222,19 @@ def extract_msg(path: str, settings: dict):
             if v.strip():
                 heads.append(("받는 사람(목록)", v))
         rid = 0
+        skip = settings.get("_mail_attach") is not None
         for seg in _header_segments(heads, rid):
             rid = seg.record_id
-            yield seg
+            if not skip:
+                yield seg
         body = _msg_prop(ole, "", "1000", cp)
         html = _msg_prop(ole, "", "1013", cp)
         if isinstance(html, bytes):
             html = html.decode("utf-8", errors="replace") if b"charset=utf-8" in html[:2000].lower() else html.decode(cp, errors="replace")
         for seg in _body_segments(body if isinstance(body, str) else "", html if isinstance(html, str) else "", rid):
             rid = seg.record_id
-            yield seg
+            if not skip:
+                yield seg
         atts = []
         for a in sorted({e[0] for e in ole.listdir(streams=False, storages=True) if e and e[0].startswith("__attach_version1.0_")}):
             fname = _msg_prop(ole, a + "/", "3707", cp) or _msg_prop(ole, a + "/", "3704", cp) or ""

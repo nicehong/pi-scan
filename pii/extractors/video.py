@@ -146,6 +146,9 @@ def extract_video(path: str, settings: dict):
     except Exception as e:
         raise CannotScan(f"동영상을 열 수 없음 — 손상·암호화되었거나 지원하지 않는 형식 ({type(e).__name__})")
     rid = 0
+    ev = 0                                 # 나오는 차례(부가 정보 줄·자막·바뀐 화면) — 나눠 검사해도 같은 번호 (D-94)
+    part = settings.get("_video_part")     # (내 번호, 부분 수): 바뀐 화면의 글자 인식만 번갈아 맡음. 부가 정보·자막은 0번이
+    mine0 = part is None or part[0] == 0
     at = settings.get("_video_at")        # [검출 값 보기]: 이 시각(밀리초)의 화면 하나만 읽음 (D-93)
     try:
         if at is not None:
@@ -154,7 +157,11 @@ def extract_video(path: str, settings: dict):
         if do_meta:
             for base, text in _meta_lines(container):
                 rid += 1
-                yield Segment(f"부가 정보 '{base}'", text, rid, "항목")
+                ev += 1
+                if mine0:
+                    seg = Segment(f"부가 정보 '{base}'", text, rid, "항목")
+                    seg.order = ev * 10000
+                    yield seg
         # 글자 자막 트랙 (그림 자막은 건너뜀)
         subs, tags = [], {}
         all_subs = list(container.streams.subtitles)
@@ -189,9 +196,13 @@ def extract_video(path: str, settings: dict):
                     continue
                 t0 = float(pkt.pts * st.time_base)
                 for sub in pkt.decode():
+                    ev += 1
                     for i, ln in enumerate(_sub_text(sub), 1):
                         rid += 1
-                        yield Segment(f"{tags[st.index]} {_ts(t0)} ({i}번째 줄)", ln, rid, "줄")
+                        if mine0:
+                            seg = Segment(f"{tags[st.index]} {_ts(t0)} ({i}번째 줄)", ln, rid, "줄")
+                            seg.order = ev * 10000 + i
+                            yield seg
                 continue
             if stopped_at is not None:
                 continue                                        # 상한에 닿은 뒤에는 자막만 계속 읽는다
@@ -213,7 +224,11 @@ def extract_video(path: str, settings: dict):
                 done += 1
                 n = 0
                 # 화면 글자의 레코드 번호는 그 화면 안에서 1부터, zidx = 화면 시각(밀리초) — [검출 값 보기]가 그 화면으로 바로 건너뜀 (D-93)
-                yield from _frame_segments(frame, t, settings)
+                ev += 1
+                if part is None or (done - 1) % part[1] == part[0]:
+                    for seg in _frame_segments(frame, t, settings):
+                        seg.order = ev * 10000 + seg.record_id
+                        yield seg
         if report is not None and vs is not None:
             report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
             if stopped_at is not None:

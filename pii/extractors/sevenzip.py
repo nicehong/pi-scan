@@ -68,10 +68,12 @@ def list_members(path: str) -> list:
 
 def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
-    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive
+    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive, relabel
     from .protect import check_protected
     report = settings.get("_zip_report")
     top = state is None
+    root = top and not prefix and depth == 0          # 검사하는 압축 자체: 안의 파일 번호(zidx)·그 파일만 다시 읽기 (D-95)
+    only = settings.get("_zip_members") if root else None
     state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
     allow = allowed_ext(settings.get("file_groups"))
     limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
@@ -86,7 +88,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     if items and all(i["encrypted"] for i in items):
         raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
     chosen = []
-    for it in items:
+    for k, it in enumerate(items):
+        if only is not None and k not in only:
+            continue
         inner = it["path"].replace("\\", "/")
         ext = os.path.splitext(inner)[1].lower()
         nested = ext in ARCHIVE_EXT
@@ -113,9 +117,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
             break
         state["total"] += it["size"]
-        chosen.append((it["path"], inner, ext, nested, it["size"]))
+        chosen.append((it["path"], inner, ext, nested, it["size"], k))
     if not chosen:
-        if top:
+        if top and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
         return
     tmpdir = tempfile.mkdtemp(prefix="piscan_")
@@ -134,14 +138,18 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if r.returncode >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
         root = os.path.realpath(out)
-        for raw, inner, ext, nested, size in chosen:
+        for raw, inner, ext, nested, size, k in chosen:
             tmp = os.path.realpath(os.path.join(out, raw))
             if not tmp.startswith(root + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
                 note(inner, "꺼내지 못함")
                 continue
             try:
+                if root:
+                    state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip 과 같게, D-95)
                 if nested:
-                    yield from extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state)
+                    for seg in extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state):
+                        seg.zidx, seg.zj = (k if root else -1), -1
+                        yield seg
                     continue
                 if size == 0:
                     continue
@@ -151,12 +159,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     continue
                 state["scanned"] += 1
                 for seg in EXTRACTORS[ext](tmp, settings):
-                    state["rid"] += 1
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
-                    seg.record_id = state["rid"]
                     seg.member = prefix + inner
-                    seg.zidx = -1
-                    yield seg
+                    yield relabel(seg, k, root, state, ext)
             except CannotScan as e:
                 note(inner, str(e))
             except (OSError, RuntimeError, EOFError, ValueError) as e:
@@ -164,7 +169,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             finally:
                 if os.path.exists(tmp):
                     _shred(tmp)
-        if top and state["scanned"] == 0:
+        if top and state["scanned"] == 0 and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
     finally:
         for dirpath, _, names in os.walk(tmpdir):      # 남은 파일도 덮어써 지움

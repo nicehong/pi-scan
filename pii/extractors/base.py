@@ -29,7 +29,9 @@ class Segment:
     pages: Optional[list] = None      # [(글자 위치, 쪽)] — 워드·한글의 저장 당시 쪽 정보 (D-54). 없으면 쪽을 적지 않음
     pages_approx: bool = False        # True 면 글자 양으로 계산한 쪽 → '약 N쪽' (D-55)
     loc_prefix: str = ""              # 압축 안 경로 등 위치 맨 앞에 붙일 말 (쪽보다 앞)
-    zidx: int = -1                    # 맨 바깥 zip 안에서 몇 번째 파일인지 (D-77: 나눠 검사·검출 값 보기). 아니면 -1
+    order: int = -1                   # 나눠 검사할 때 합치는 차례 (동영상, D-94)
+    zidx: int = -1
+    zj: int = -1                      # 안의 파일 속 위치 표시(PDF 쪽·동영상 화면 시각) — 압축·첨부 안에서도 값 보기가 바로 건너뛰게 (D-95)                    # 맨 바깥 zip 안에서 몇 번째 파일인지 (D-77: 나눠 검사·검출 값 보기). 아니면 -1
 
     def page_at(self, pos: int):
         if not self.pages:

@@ -74,9 +74,32 @@ PDF_SAMPLE = 6               # 글자 있는 쪽인지 미리 보는 쪽 수
 
 
 def splittable(path: str) -> bool:
-    from .extractors import TEXT_EXT
+    from .extractors import TEXT_EXT, VIDEO_EXT
     ext = os.path.splitext(path)[1].lower()
-    return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT
+    return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT or ext in VIDEO_EXT
+
+
+VIDEO_OCR_SEC = 0.3          # 바뀐 화면 한 장 글자 인식 (초, 리눅스 4코어 측정)
+
+
+def _plan_video(path: str, settings: dict, workers: int):
+    """동영상: 바뀐 화면의 글자 인식만 번갈아 맡김. 부분마다 영상을 끝까지 풀고 바뀐 화면 판정을 똑같이 해서
+    나누지 않은 것과 같은 결과가 나온다(풀기는 부분 수만큼 되풀이하지만 시간 대부분은 글자 인식, D-94)."""
+    if not (settings.get("video_frames", True) and settings.get("ocr_enabled", True)):
+        return None
+    try:
+        import av
+        from .extractors.base import long_path
+        with av.open(long_path(path)) as c:
+            if not c.streams.video:
+                return None
+            dur = float(c.duration) / 1_000_000 if c.duration else 0.0
+    except Exception:
+        return None
+    interval = max(0.5, float(settings.get("video_frame_interval", 2)))
+    frames = min(dur / interval, max(1, int(settings.get("video_max_frames", 600))))
+    n = _parts_count(frames * VIDEO_OCR_SEC, int(frames), workers)
+    return [{"_video_part": (i, n)} for i in range(n)] if n else None
 
 
 BLOCK_PART_SEC = 2.5         # 묶음 나눔: 부분마다 읽기를 되풀이하지만 탐지가 대부분이라 더 잘게 나눠도 이득
@@ -95,6 +118,9 @@ def plan(path: str, settings: dict, workers: int):
     ext = os.path.splitext(path)[1].lower()
     if workers < 2:
         return None
+    from .extractors import VIDEO_EXT
+    if ext in VIDEO_EXT:                     # 동영상은 크기 상한이 없음(차례로 풀어 읽음)
+        return _plan_video(path, settings, workers)
     try:
         size = os.path.getsize(long_path(path))
     except OSError:
@@ -253,7 +279,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         return cannot("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(zip_report)}개)" if zip_report else ""))
     if kind == "pdf" and segs == 0 and ocr_failed:
         return cannot(f"글자 없는 PDF — {ocr_failed[1]}")
-    if kind == "blocks":
+    if kind in ("blocks", "video"):
         findings.sort(key=lambda x: x["_o"])
     else:
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
@@ -269,6 +295,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows[t]}행" for t in hit)
     if segs == 0:
         res["message"] = "읽을 수 있는 글자가 없음"
+    if kind == "video":                      # 동영상 안내('화면 N장을 …')는 부분마다 같음 — 0번 것을 씀
+        res["message"] = parts[0]["_part"].get("msg", "")
     if kind == "zip":
         res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
         if zip_report:
@@ -280,4 +308,5 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
 
 
 def kind_of(extra: dict) -> str:
-    return "zip" if "_zip_members" in extra else "pdf" if "_pdf_pages" in extra else "blocks"
+    return ("zip" if "_zip_members" in extra else "pdf" if "_pdf_pages" in extra
+            else "video" if "_video_part" in extra else "blocks")
