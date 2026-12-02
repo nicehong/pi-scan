@@ -296,8 +296,11 @@ def run(out, exe):
                 wait_js(page, "!S.scanning", 300)
                 # 중지한 결과로 바뀌었으므로 다시 시료를 검사해 둔다(바뀌지 않은 파일은 지난 결과 다시 쓰기)
                 page.evaluate("(p) => { S.targets = []; return addTargets([p]); }", SAMPLES)
+                page.evaluate("window._oldSummary = S.summary")
                 page.click("#btnRescan")   # 결과 화면에서는 [다시 검사]
-                wait_js(page, "S.summary && !S.scanning", 600)
+                # 새 검사의 결과가 나올 때까지 (전에는 누른 직후 화면에 남은 '이전 결과'를 보고 끝났다고 판단해,
+                # 실제로는 돌고 있는 검사 중에 닫아 '검사가 진행 중입니다'가 떴음 — 0.5.23~0.5.25 21/22)
+                wait_js(page, "S.summary && S.summary !== window._oldSummary && !S.scanning", 600)
                 mains = [h for h, t in _win_windows(app.proc.pid) if "PI-Scan" in t]
                 _post(mains[0], WM_CLOSE)
                 try:
