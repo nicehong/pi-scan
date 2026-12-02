@@ -158,6 +158,16 @@ button.kpi:hover, .kpi.ksplit:hover { border-color: var(--accent); }
 .start { flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center; padding: 32px 20px; outline: none; }
 .start-inner { width: 100%; max-width: 920px; display: flex; flex-direction: column; gap: 18px; }
 .start-inner > * { flex-shrink: 0; }
+/* 놓는 곳 (D-102): 결과 화면은 검사 대상 칸, 시작 화면은 점선 상자. 파일을 끄는 동안(body.filedrag) 이것만 강조 */
+.dropslot { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 4px 8px; border: 2px dashed var(--line2); border-radius: 10px; min-height: 38px; }
+.dropslot-hint { color: var(--muted, inherit); font-size: 13px; white-space: nowrap; margin-left: auto; }
+body.filedrag .dropslot, body.filedrag .dropzone { position: relative; z-index: 61; border: 3px solid var(--accent); background: var(--surface); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 25%, transparent); }
+body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
+.tchip.flash, .target-list li.flash { animation: flash 1.6s ease-out 1; }
+@keyframes flash { 0%, 40% { background: var(--accent); color: var(--on-accent); } 100% { } }
+.btn.pulse { animation: pulse-btn 1s ease-in-out 4; }
+@keyframes pulse-btn { 0%, 100% { box-shadow: none; } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 35%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .tchip.flash, .target-list li.flash, .btn.pulse { animation: none; outline: 2px solid var(--accent); } }
 .dropzone { border: 2px dashed var(--accent); border-radius: 14px; background: var(--surface); padding: 28px 20px; display: flex; flex-direction: column; align-items: center; gap: 14px; color: var(--accent); }
 .dropzone strong { color: var(--text); font-size: 16px; }
 .drives { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }

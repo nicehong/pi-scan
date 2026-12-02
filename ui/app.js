@@ -298,9 +298,15 @@ async function addTargets(paths) {
     if (S.targets.some((t) => normPath(t.path) === normPath(d.path))) continue;
     S.targets.push(d); added++;
   }
+  S.justAdded = new Set(desc.filter((d) => d.kind !== "없음").map((d) => normPath(d.path)));
   renderTargets();
+  setTimeout(() => { S.justAdded = null; document.querySelectorAll(".flash").forEach((x) => x.classList.remove("flash")); }, 1800);
   if (missing) toast(`찾을 수 없는 경로 ${missing}곳은 넣지 않았습니다`);
-  else if (added) toast(`검사 대상 ${added}곳을 추가했습니다`, 1800);
+  else if (added && S.view === "result") {
+    // 결과 화면: 바로 검사하지 않고 [다시 검사]를 강조 (사용자 결정 2026-12-02, D-102)
+    toast(`${added}곳을 추가했습니다 — [다시 검사]를 누르면 함께 검사합니다 (바뀌지 않은 파일은 지난 결과를 다시 씀)`, 5000);
+    const rb = $("btnRescan"); rb.classList.remove("pulse"); void rb.offsetWidth; rb.classList.add("pulse");
+  } else if (added) toast(`검사 대상 ${added}곳을 추가했습니다`, 1800);
 }
 function removeTarget(path) { S.targets = S.targets.filter((t) => t.path !== path); renderTargets(); }
 function toggleDrive(path) {
@@ -314,12 +320,13 @@ function renderTargets() {
       <span>${esc(d.kind)}${d.system ? " · 시스템 폴더 자동 제외" : ""}${d.ready ? "" : " · 준비 안 됨"}</span>
       ${d.size ? `<span>${esc(d.size)}</span>` : ""}</button>`).join("") : `<p class="muted">드라이브 목록을 불러오지 못했습니다.</p>`;
   $("tgtCount").textContent = `${S.targets.length}곳`;
-  $("targetList").innerHTML = S.targets.length ? S.targets.map((t) => `<li>
+  const fl = (p) => (S.justAdded && S.justAdded.has(normPath(p)) ? ' class="flash"' : "");
+  $("targetList").innerHTML = S.targets.length ? S.targets.map((t) => `<li${fl(t.path)}>
       <span class="badge b-summary kind">${esc(t.kind)}</span><span class="p" title="${esc(t.path)}">${esc(t.path)}</span>
       <button class="icon-btn" data-remove="${esc(t.path)}" aria-label="${esc(t.path)} 대상에서 빼기">✕</button></li>`).join("")
     : `<li class="empty">아직 고른 대상이 없습니다. 위에 끌어다 놓거나 파일·폴더·드라이브를 고르세요.</li>`;
   $("btnStart").disabled = !S.targets.length;
-  $("targetChips").innerHTML = S.targets.map((t) => `<span class="tchip" title="${esc(t.path)}"><span>${esc(t.path)}</span>
+  $("targetChips").innerHTML = S.targets.map((t) => `<span class="tchip${S.justAdded && S.justAdded.has(normPath(t.path)) ? " flash" : ""}" title="${esc(t.path)}"><span>${esc(t.path)}</span>
       <button data-remove="${esc(t.path)}" aria-label="${esc(t.path)} 대상에서 빼기">✕</button></span>`).join("");
   $("btnRescan").disabled = !S.targets.length;
   $("driveMenu").innerHTML = S.drives.map((d) => `<button role="menuitemcheckbox" aria-checked="${has(d.path)}" data-drive="${esc(d.path)}" ${d.ready ? "" : "disabled"}>
@@ -360,12 +367,24 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap"))
 // → 파일을 끌 때만 띄우고, 끄는 동안 계속 오는 dragover 가 0.4초 끊기면 숨김. dragend·drop·Esc·창 전환으로도 숨김(안내는 클릭을 막지 않음 — pointer-events: none).
 let lastNativeDrop = 0, dragTimer = 0;
 const isFileDrag = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
-function hideDropOverlay() { clearTimeout(dragTimer); $("dropOverlay").hidden = true; }
+function hideDropOverlay() {
+  clearTimeout(dragTimer); $("dropOverlay").hidden = true;
+  document.body.classList.remove("filedrag");
+  $("dropSlotHint").textContent = "⤓ 여기로 끌어 놓기";
+}
+// 끄는 동안: 가운데 안내 상자 대신 놓는 곳(결과 화면 검사 대상 칸·시작 화면 점선 상자)만 강조, 나머지는 흐리게 (D-102).
+// 검사 중에는 대상 칸이 없으므로 가운데에 '검사 중에는 추가할 수 없습니다'.
+function showDropOverlay() {
+  $("dropOverlay").hidden = false;
+  $("dropBusy").hidden = !S.scanning;
+  if (!S.scanning) { document.body.classList.add("filedrag"); $("dropSlotHint").textContent = "놓으면 검사 대상에 추가됩니다"; }
+  armDropOverlay();
+}
 function armDropOverlay() { clearTimeout(dragTimer); dragTimer = setTimeout(hideDropOverlay, 400); }
 document.addEventListener("dragenter", (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
-  if (!S.scanning) { $("dropOverlay").hidden = false; armDropOverlay(); }
+  showDropOverlay();
 });
 document.addEventListener("dragover", (e) => { if (!isFileDrag(e)) return; e.preventDefault(); if (!$("dropOverlay").hidden) armDropOverlay(); });
 document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) armDropOverlay(); });   // 창 밖으로 나감
@@ -435,7 +454,7 @@ async function pollEvents() {
   try { for (const [name, payload] of await call("poll_events")) App[name](payload); } catch (_) { /* 다음 주기에 다시 */ }
 }
 $("btnStart").onclick = startScan;
-$("btnRescan").onclick = startScan;
+$("btnRescan").onclick = () => { $("btnRescan").classList.remove("pulse"); startScan(); };
 function setPausedUi(p) {
   S.paused = p;
   $("progressBar").classList.toggle("paused", p);

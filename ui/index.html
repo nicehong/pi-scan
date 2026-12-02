@@ -46,10 +46,9 @@
       <div class="menu" id="driveMenu" role="menu" hidden></div>
     </div>
     <span class="vsep" aria-hidden="true"></span>
-    <div class="chips" id="targetChips"></div>
+    <!-- 놓는 곳 = 검사 대상 칸 (D-102). 창 어디에 놓아도 추가되지만 눈에 보이는 놓는 곳은 이 칸 하나 -->
+    <div class="dropslot" id="dropSlot"><div class="chips" id="targetChips"></div><span class="dropslot-hint" id="dropSlotHint">⤓ 여기로 끌어 놓기</span></div>
     <label class="check"><input type="checkbox" class="optSub"> 하위 폴더 포함</label>
-    <span class="grow"></span>
-    <span class="muted small">창 어디에나 끌어다 놓아도 추가됩니다</span>
     <button class="btn primary" id="btnRescan">다시 검사</button>
   </section>
 
@@ -164,7 +163,7 @@
 </div>
 
 <!-- 끌어놓기 안내 -->
-<div class="drop-overlay" id="dropOverlay" hidden><div>놓으면 검사 대상에 추가됩니다</div></div>
+<div class="drop-overlay" id="dropOverlay" hidden><div id="dropBusy" hidden>검사 중에는 추가할 수 없습니다 — 끝나거나 중지한 뒤 놓으세요</div></div>
 
 <!-- 설정 서랍 -->
 <div class="scrim" id="setScrim" hidden>
