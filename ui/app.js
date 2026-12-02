@@ -632,14 +632,15 @@ function renderFileList() {
   for (const f of S.files) { cnt[f.status] = (cnt[f.status] || 0) + 1; if (f.status === "excepted" || f.status === "removed") cnt.done = (cnt.done || 0) + 1; }
   $("fileTabs").innerHTML = STATUS_TABS.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${S.tab === k}">${l} ${fmt(cnt[k] || 0)}</button>`).join("");
   const q = S.search.toLowerCase();
-  const list = S.files.filter((f) => inTab(f, S.tab) && (!q || f.path.toLowerCase().includes(q)));
+  const list = S.files.filter((f) => inTab(f, S.tab) && (!q || f.path.toLowerCase().includes(q)) && (!S.listOnly || S.listOnly.idx.has(f.index)));
   S.visibleIdx = list.map((f) => f.index);
   const shown = list.slice(0, S.listLimit);
   const summaryItem = `<button class="fitem" data-sel="summary" aria-current="${S.sel === "summary"}">
       <span class="t"><span class="n">${S.scanning ? "검사 진행 요약" : "전체 결과 요약"}</span>
       <span class="s">${fmt(S.files.length)}개 파일${S.summary ? ` · 검출 ${fmt(S.summary.findings_total)}건` : ""}</span></span>
       <span class="badge b-summary">요약</span></button>`;
-  $("fileList").innerHTML = summaryItem + shown.map((f) => {
+  const onlyChip = S.listOnly ? `<div class="listonly"><span>'${esc(S.listOnly.label)}' 파일 ${fmt(S.listOnly.idx.size)}개만 보는 중</span><button class="link" data-listonly-clear>모두 보기 ✕</button></div>` : "";
+  $("fileList").innerHTML = onlyChip + summaryItem + shown.map((f) => {
     const top = Object.entries(f.counts).sort((a, b) => b[1] - a[1])[0];
     const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
     const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? f.message
@@ -684,6 +685,7 @@ $("fileList").onchange = (e) => {
   renderSelBar();
 };
 $("fileList").onclick = (e) => {
+  if (e.target.closest("[data-listonly-clear]")) { S.listOnly = null; return renderFileList(); }
   if (e.target.closest(".pick")) return;
   const b = e.target.closest("[data-sel]"); if (!b) return;
   S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
@@ -712,25 +714,62 @@ function renderScanPane() {
       <span class="muted">왼쪽 목록에서 이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC 를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
 }
 
+// '다음에 할 일' 항목마다 할 수 있는 단추 (D-118 ②): 위치 보기·목록 보기·파일 선택(→ 조치 메뉴). 조치는 사람이 골라 실행
+const nsBtns = (list) => list.length ? `<span class="ns-btns">${list.map(([lab, act]) => `<button class="btn sm" data-ns="${act}">${lab}</button>`).join("")}</span>` : "";
+const filesWhere = (fn) => S.files.filter((f) => f.status !== "removed" && fn(f));
+const hasCat = (f, cats) => Object.keys(f.counts || {}).some((t) => cats.includes(typeCat(t)));
 function nextSteps(s) {
   const G = S.info.guidance, out = [];
-  const add = (key, lab, info) => out.push(`<li><span class="lab${info ? " info" : ""}">${lab}</span><span>${esc(G[key][0])}${G[key][1] ? ` <span class="law">(${esc(G[key][1])})</span>` : ""}</span></li>`);
-  if (s.rrn_total) add("rrn", "주민등록번호");
-  if (s.ab_total) add("ab", "암호화 대상");
-  if (s.sensitive_files) add("sensitive", "민감정보");
-  if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true);
+  const add = (key, lab, info, btns = []) => out.push(`<li><span class="lab${info ? " info" : ""}">${lab}</span><span>${esc(G[key][0])}${G[key][1] ? ` <span class="law">(${esc(G[key][1])})</span>` : ""}${nsBtns(btns)}</span></li>`);
+  const nRrn = filesWhere((f) => (f.counts || {}).rrn).length, nAB = filesWhere((f) => hasCat(f, ["A", "B"])).length;
+  if (s.rrn_total) add("rrn", "주민등록번호", false, [["위치 보기", "loc:type:rrn"], [`파일 ${fmt(nRrn)}개 선택 → 조치`, "pick:rrn"]]);
+  if (s.ab_total) add("ab", "암호화 대상", false, [["위치 보기", "loc:risk:AB"], [`파일 ${fmt(nAB)}개 선택 → 조치`, "pick:ab"]]);
+  if (s.sensitive_files) add("sensitive", "민감정보", false, [["파일 보기", "list:sensitive"]]);
+  if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true, [["의심 목록 보기", "loc:grade:suspect"]]);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.files_protected) out.push(`<li><span class="lab">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개 — 정보보안 담당자에게 PI-Scan 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.</span></li>`);
+  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿아 뒷부분을 읽지 못한 동영상 ${fmt(s.files_partial)}개 — 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 다시 검사하면 끝까지 읽습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
+  // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
+  if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
-  if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.</span></li>`);
-  if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span></span></li>`);
+  if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.${nsBtns([[`검출 파일 ${fmt(s.files_detected + s.files_need_check)}개 선택 → 조치`, "pick:found"]])}</span></li>`);
+  if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span>${nsBtns([["파일 보기", "list:pii"]])}</span></li>`);
   if (s.skipped_by_type_total) out.push(`<li><span class="lab info">형식 제외</span><span>설정 › 파일 형식에서 끈 형식의 파일 ${fmt(s.skipped_by_type_total)}개는 검사하지 않았습니다 (${esc(s.skipped_by_type.map((x) => `${x.name} ${fmt(x.count)}`).join(", "))}).</span></li>`);
   if (s.files_video) out.push(`<li><span class="lab info">동영상</span><span>동영상 ${fmt(s.files_video)}개는 검사하지 않았습니다(설정 › 파일 형식에서 동영상 검사를 모두 끔). 같은 이름의 자막 파일은 따로 검사합니다.</span></li>`);
   const other = s.files_skipped - (s.files_protected || 0) - (s.files_video || 0);
-  if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.</span></li>`);
+  if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.${nsBtns([["목록 보기", "tab:cannot"]])}</span></li>`);
   if (s.files_removed || s.files_excepted) out.push(`<li><span class="lab info">조치 현황</span><span>조치 완료 ${fmt(s.files_removed || 0)}개 · 예외 ${fmt(s.files_excepted || 0)}개${s.fp_total ? ` · 오탐 처리 ${fmt(s.fp_total)}건` : ""}${s.ok_total ? ` · 개인정보 맞음 확인 ${fmt(s.ok_total)}건` : ""} — 내용은 엑셀 '조치 이력' 시트에 남습니다.</span></li>`);
   if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
   return out.join("");
+}
+function bindNextSteps() {
+  document.querySelectorAll("[data-ns]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); runNextStep(b.dataset.ns); }));
+}
+function showOnly(label, files) {
+  S.listOnly = { label, idx: new Set(files.map((f) => f.index)) };
+  S.tab = "all"; S.listLimit = 300;
+  renderFileList();
+}
+function runNextStep(act) {
+  const [kind, a, b] = act.split(":");
+  const sets = { rrn: () => filesWhere((f) => (f.counts || {}).rrn), ab: () => filesWhere((f) => hasCat(f, ["A", "B"])),
+    found: () => filesWhere((f) => f.status === "detected" || f.status === "need_check"), sensitive: () => filesWhere((f) => (f.sensitive || []).length),
+    partial: () => filesWhere((f) => f.partial), protected: () => filesWhere((f) => f.status === "cannot" && f.protected), pii: () => filesWhere((f) => f.is_pii_file) };
+  const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", protected: "DRM·암호화", pii: "개인정보파일" };
+  if (kind === "loc") {                       // 전체 발견 위치를 그 조건으로
+    S.sel = "all";
+    S.pane = { type: a === "type" ? b : "", grade: a === "grade" ? b : "", text: "", offset: 0, total: 0, group: false, risk: a === "risk" ? b : "", review: "" };
+    renderFileList(); return renderPane();
+  }
+  if (kind === "tab") { S.listOnly = null; S.tab = a; return renderFileList(); }
+  const files = sets[a]();
+  if (kind === "list") { showOnly(labels[a], files); return toast(`${labels[a]} 파일 ${fmt(files.length)}개를 왼쪽 목록에 보여 줍니다`, 2500); }
+  if (kind === "pick") {                      // 왼쪽 목록에서 골라 두고 조치 메뉴를 엶 — 실행은 사람이
+    showOnly(labels[a], files);
+    S.picked = new Set(files.map((f) => f.index));
+    renderFileList();
+    $("btnSelAct").click();
+    toast(`${labels[a]} 파일 ${fmt(files.length)}개를 골랐습니다 — 조치를 고르세요`, 3000);
+  }
 }
 // 항목 단추 — 목록 화면에서는 이것이 항목 거름 (아래 '모든 항목' 선택 상자는 같은 일을 해 없앰, 사용자 지적 2026-12-02, D-98).
 // withAll: 맨 앞 '전체' 단추로 거름을 풂. 위험도 거름 범위 밖 항목은 흐리게 (누르면 위험도 거름을 풂).
@@ -743,19 +782,38 @@ function typeChips(byType, active, counts, withAll) {
 }
 async function renderSummaryPane() {
   const s = S.summary;
-  const top = await call("get_top_findings", 20);
+  const single = s.files_total === 1;
   $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
     <div class="tbl all"><div class="row wrap" style="padding:10px 14px;border-bottom:1px solid var(--line);row-gap:6px"><strong class="grow" style="white-space:nowrap">위험도 높은 발견 위치</strong>
-      <span class="muted small">${s.files_total === 1 ? "앞 20줄" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)</span>
+      <span class="muted small" id="sumNote"></span>
       <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
-      ${tableHead(true)}<div id="rows">${top.map((x) => rowHtml(x, true)).join("") || `<div class="empty">표시할 검출이 없습니다</div>`}</div></div>`;
-  S.rows = top;
+      <div style="padding:8px 14px 0">${filtersHtml({ noGroup: true, byFile: !single })}</div>
+      ${tableHead(true)}<div id="rows"></div></div>`;
+  // 요약에도 거름 상자 (D-118 ①): 위험도·등급·검토 결과·검색으로 20줄을 다시 뽑음. 파일별로 묶으면 파일마다 위험도 높은 3줄까지
+  const reload = async () => {
+    const byFile = !single && S.byFile !== false, per = byFile ? 3 : 0;
+    const r = await call("get_findings", null, "", S.pane.grade || "", 0, 20, S.pane.text || "", true, S.pane.risk || "", S.pane.review || "",
+      single ? "" : byFile ? "byfile" : "risk", per);
+    S.pane.lastFi = null;
+    $("rows").innerHTML = rowsHtml(r.items, true, byFile, S.pane, per) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
+    S.rows = r.items;
+    $("sumNote").textContent = `${single ? "앞 20줄" : byFile ? "위험도 높은 파일 순 · 파일마다 3줄까지" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)`;
+  };
   bindPane();
+  bindFilters(reload);
+  bindNextSteps();
+  await reload();
   const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group, risk: S.pane.risk || "" }; renderPane(); };
 }
 function tableHead(all) {
-  return `<div class="th"><span>등급</span><span>항목</span><span>${all ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span>${all ? "<span></span>" : ""}</div>`;
+  return `<div class="th"><span>등급</span><span>항목</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span></div>`;
+}
+// '첫 위치만 오탐'이 무슨 뜻인지 불분명하다는 지적 (D-118 ③): 묶인 줄의 맨 앞 위치를 버튼에 직접 적음
+function shortLoc(loc) {
+  const [, pos] = splitLoc(loc || "");
+  const t = pos || loc || "";
+  return t.length > 26 ? t.slice(0, 25) + "…" : t;
 }
 // 오탐 버튼에 마우스를 올리면 나오는 설명 (범위 차이)
 const FP_TIP = {
@@ -837,17 +895,44 @@ function riskName(x) {
   const c = x.category === "A" ? "risk-a" : x.category === "B" ? "risk-b" : "";
   return c ? `<span class="riskpill ${c}" title="${esc(x.category)} ${esc((S.info.categories[x.category] || {}).name || "")} · 위험도 ${esc(x.risk)}">${esc(x.type_name)}</span>` : esc(x.type_name);
 }
-function rowHtml(x, all) {
+// 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[이 파일만 보기]는 여기에만
+function fileHeadHtml(fi, shown) {
+  const f = S.files.find((y) => y.index === fi) || {};
+  const types = Object.entries(f.counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
+  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [이 파일만 보기]` : "";
+  return `<div class="fhead" data-fhead="${fi}">
+      <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="true" title="접기·펼치기">▾</button>
+      <span class="fh-name" title="${esc(f.path || "")}"><b>${esc(f.name || "")}</b> <span class="muted small">${esc(dirName(f.path || ""))}</span></span>
+      <span class="fh-meta small">검출 ${fmt(f.total || 0)}건${types ? ` · ${types}` : ""}${f.max_risk ? ` · 최고 위험도 ${esc(f.max_risk)}` : ""}${more}</span>
+      <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}">이 파일만 보기</button></span></div>`;
+}
+function rowsHtml(items, all, byFile, st, perFile) {
+  if (!byFile) return items.map((x) => rowHtml(x, all, false)).join("");
+  let html = "", open = false;
+  const counts = {};
+  if (perFile) for (const x of items) counts[x.file_index] = (counts[x.file_index] || 0) + 1;
+  for (const x of items) {
+    if (x.file_index !== st.lastFi) {
+      if (open) html += "</div>";
+      html += fileHeadHtml(x.file_index, perFile ? counts[x.file_index] : 0) + `<div class="fgrp" data-fgrp="${x.file_index}">`;
+      open = true; st.lastFi = x.file_index;
+    } else if (!open) { html += `<div class="fgrp" data-fgrp="${x.file_index}">`; open = true; }     // 앞 쪽에서 이어지는 같은 파일
+    html += rowHtml(x, all, true);
+  }
+  return html + (open ? "</div>" : "");
+}
+function rowHtml(x, all, inGroup) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
-        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? "첫 위치만 오탐" : "이 위치 오탐"}</button>
+        <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 오탐` : "이 위치만 오탐"}</button>
         ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_value)}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
         <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.value)}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
   // 사람 검토 '개인정보 맞음' (D-84): 등급은 그대로 두고 검토 결과만 적는다. 오탐 처리한 줄도 '맞음'으로 바꿀 수 있다
   const okBtns = !x.ok && x.seq !== undefined ? `<div class="acts ok-acts">
-        <button class="btn sm" data-ok="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.location)}">${grp ? "첫 위치만 개인정보 맞음" : "이 위치 개인정보 맞음"}</button>
+        <button class="btn sm" data-ok="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 개인정보 맞음` : "이 위치만 개인정보 맞음"}</button>
         ${rep > 1 || grp ? `<button class="btn sm" data-ok="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_value)}">이 파일의 같은 값 모두 맞음${rep > 1 ? ` (${fmt(rep)}곳)` : ""}</button>` : ""}
         <button class="btn sm" data-ok="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.value)}">이 값은 어디서나 맞음</button>
         <span class="muted small">사람이 확인한 결과를 따로 적습니다(등급은 그대로). '의심'만 있던 파일은 '검출'이 됩니다</span></div>` : "";
@@ -865,10 +950,9 @@ function rowHtml(x, all) {
   return `<div class="tr${x.fp ? " fp" : ""}${grp ? " grp" : ""}" data-row="${i}" aria-expanded="false">
       <span>${x.fp ? `<span class="fpmark" title="${esc(x.fp)}">오탐 처리</span>` : gradeCell(x.grade)}</span>
       <span><button class="link" data-expand="${i}" aria-expanded="false" style="text-decoration:none;color:inherit;font-weight:600">${riskName(x)}</button></span>
-      <span class="loc">${all ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span>${locHtml("l")}` : locHtml("f")}</span>
+      <span class="loc">${all && !inGroup ? `<span class="f" title="${esc(x.path)}">${esc(x.file_name)}</span>${locHtml("l")}` : locHtml("f")}</span>
       <span class="v" title="${esc(x.masked)}"><span class="vv">${esc(x.masked)}</span>${badges ? `<span class="badges">${badges}</span>` : ""}</span>
       <span class="ev" title="${esc(x.evidence.join(", "))}">${esc(x.evidence.join(", "))}</span>
-      ${all ? `<span><button class="btn sm loc" data-folder="${esc(x.path)}">파일 위치</button></span>` : ""}
     </div>
     <div class="more" data-more="${i}" hidden>
       <b>등급</b> ${GRADE[x.grade][1]} · <b>분류</b> ${esc(x.category)} ${esc(S.info.categories[x.category].name)} · <b>위험도</b> ${esc(x.risk)}<br>
@@ -878,7 +962,7 @@ function rowHtml(x, all) {
       ${sameLocs}${others}
       ${x.seq !== undefined ? revealHtml(x) : ""}
       ${x.sensitive_tags.length ? `<br><b>민감정보 동반</b> ${esc(x.sensitive_tags.join(", "))}` : ""}
-      ${all ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button>` : ""}
+      ${all && !inGroup ? `<br><b>전체 경로</b> ${esc(x.path)} <button class="btn sm" data-open="${esc(x.path)}">파일 열기</button> <button class="btn sm loc" data-folder="${esc(x.path)}">파일 위치</button>` : ""}
       ${x.fp ? `<br><b>처리 상태</b> ${esc(x.fp)}` : ""}
       <br><b>검토 결과</b> ${x.ok ? esc(x.ok) : x.fp ? "오탐" : "검토 전"}
       ${fpBtns}${okBtns}
@@ -887,6 +971,14 @@ function rowHtml(x, all) {
 function bindPane() {
   const pane = $("pane");
   pane.onclick = async (e) => {
+    const ft = e.target.closest("[data-fhtoggle]");
+    if (ft) {                                  // 파일 머리줄 접기·펼치기 (D-118 ⑤)
+      e.stopPropagation();
+      const open = ft.getAttribute("aria-expanded") !== "true";
+      ft.setAttribute("aria-expanded", String(open)); ft.textContent = open ? "▾" : "▸";
+      pane.querySelectorAll(`[data-fgrp="${ft.dataset.fhtoggle}"]`).forEach((g) => (g.hidden = !open));
+      return;
+    }
     const fo = e.target.closest("[data-folder]"), op = e.target.closest("[data-open]");
     if (fo || op) {
       e.stopPropagation();
@@ -931,13 +1023,14 @@ function bindPane() {
 // 위험도 거름: 분류 기호만으로는 뜻이 잘 안 보여 위험도 말과 분류를 함께 적는다
 const RISK_OPTS = [["A", "매우 높음 (A 고유식별)"], ["AB", "높음 이상 (A·B)"], ["ABC", "보통 이상 (A·B·C)"]];
 const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).category || "");
-function filtersHtml() {
+function filtersHtml(opt = {}) {
   return `<div class="filters">
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
-    <label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>
+    ${opt.noGroup ? "" : `<label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>`}
+    ${opt.byFile ? `<label class="check small" title="파일마다 머리줄을 두고 그 아래에 검출을 모읍니다. [파일 위치]는 파일마다 한 번 (끄면 위험도 순 한 줄 목록, [파일 위치]는 줄을 펼쳤을 때)"><input type="checkbox" id="fByFile" ${S.byFile !== false ? "checked" : ""}> 파일별로 묶기</label>` : ""}
     <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
 }
 function bindFilters(reload) {
@@ -947,15 +1040,18 @@ function bindFilters(reload) {
     if (S.pane.type && S.pane.risk && !S.pane.risk.includes(typeCat(S.pane.type))) S.pane.type = "";   // 범위 밖 항목은 풂
     renderPane();                         // 항목 단추도 위험도 범위에 맞게 다시 그림
   };
-  $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
+  if ($("fGroup")) $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
+  if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; renderPane(); };   // 표 머리도 바뀜
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
 }
 async function loadRows(fileIndex, all, reset) {
-  if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; }
-  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "");
+  if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; S.pane.lastFi = null; }
+  const byFile = all && S.byFile !== false;
+  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
+    all ? (byFile ? "byfile" : "") : "", byFile ? 10 : 0);       // 파일별 보기: 파일마다 위험도 높은 10줄까지(검출 많은 파일 하나가 목록을 다 차지하지 않게)
   S.pane.offset += r.items.length; S.pane.total = r.total;
-  $("rows").insertAdjacentHTML("beforeend", r.items.map((x) => rowHtml(x, all)).join("") || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
+  $("rows").insertAdjacentHTML("beforeend", rowsHtml(r.items, all, byFile, S.pane, byFile ? 10 : 0) || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
   $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}${r.grouped ? "줄(묶음)" : "건"}`;
   $("rowMore").hidden = S.pane.offset >= r.total;
 }
@@ -963,9 +1059,9 @@ async function loadRows(fileIndex, all, reset) {
 async function renderAllPane() {
   const s = S.summary;
   $("pane").innerHTML = `<div class="pane-head"><div class="ttl"><button class="link" id="backSum">← 전체 결과 요약</button>
-      <div style="margin-top:6px"><strong>전체 발견 위치</strong></div><div class="path">${fmt(s.files_total)}개 파일 · 검출 ${fmt(s.findings_total)}건 · 줄마다 [파일 위치]로 탐색기에서 파일을 찾습니다</div></div></div>
+      <div style="margin-top:6px"><strong>전체 발견 위치</strong></div><div class="path">${fmt(s.files_total)}개 파일 · 검출 ${fmt(s.findings_total)}건 · 파일 머리줄의 [파일 위치]로 탐색기에서 파일을 찾습니다</div></div></div>
     ${typeChips(s.by_type, S.pane.type, null, true)}
-    ${filtersHtml()}
+    ${filtersHtml({ byFile: true })}
     <div class="tbl all">${tableHead(true)}<div id="rows"></div>
       <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
   $("backSum").onclick = () => { S.sel = "summary"; renderFileList(); renderPane(); };

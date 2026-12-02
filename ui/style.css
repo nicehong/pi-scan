@@ -249,7 +249,17 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 
 .tbl { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
 .tbl .th, .tbl .tr { display: grid; grid-template-columns: 112px 128px minmax(0, 1fr) 160px minmax(0, 1.1fr); align-items: center; padding: 9px 14px; gap: 8px; }
-.tbl.all .th, .tbl.all .tr { grid-template-columns: 112px 120px minmax(0, 1.4fr) 150px minmax(0, 1fr) 92px; }
+.tbl.all .th, .tbl.all .tr { grid-template-columns: 112px 120px minmax(0, 1.4fr) 150px minmax(0, 1fr); }
+/* 파일별로 묶은 발견 위치 (D-118 ⑤): 파일 머리줄에만 [파일 위치]·[파일 열기]·[이 파일만 보기] */
+.fhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: var(--surface2); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); }
+.fhead .fh-toggle { border: 0; background: none; font-size: 14px; width: 22px; cursor: pointer; color: var(--muted, inherit); }
+.fhead .fh-name { min-width: 0; flex: 1 1 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fhead .fh-meta { color: var(--muted, inherit); flex: 1 1 240px; }
+.fhead .fh-btns { display: flex; gap: 6px; margin-left: auto; }
+.fgrp .tr { padding-left: 36px; }
+/* '다음에 할 일' 단추·목록 거름 표시 (D-118 ②) */
+.ns-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: 8px; vertical-align: middle; }
+.listonly { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 12px; background: var(--warn-soft); border-bottom: 1px solid var(--warn-line); font-size: 13px; }
 .tbl .th { font-size: 12px; color: var(--muted); background: var(--surface2); border-bottom: 1px solid var(--line); }
 .tbl .tr { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); }
 .tbl .tr:hover { background: var(--surface2); }

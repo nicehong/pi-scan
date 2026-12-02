@@ -1301,8 +1301,8 @@ class Scanner:
         c = self._refs_cache
         if c is not None and c[0] == key:
             return c[1]
-        plain = not (type_id or cats or grade or tl or review or order == "risk")
-        if order == "risk":
+        plain = not (type_id or cats or grade or tl or review or order in ("risk", "byfile"))
+        if order in ("risk", "byfile"):
             # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐이라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
             buckets: dict = {}
             kc: dict = {}                              # (위험도, 등급) → 칸 (열쇠 계산을 줄임)
@@ -1315,7 +1315,14 @@ class Scanner:
                     if other and not self._match(f, x, type_id, cats, grade, tl, order, review):
                         continue
                     fpv = x.fp
-                    if fpv and type(fpv) is str:       # 오탐 처리 건은 '위험도 높은 순'에서 뺀다
+                    if fpv and type(fpv) is str:       # 오탐 처리 건은 '위험도 높은 순'에서 뺀다 (파일별 보기는 파일 안 맨 뒤로)
+                        if order == "risk":
+                            continue
+                        rg = ("_fp", "")
+                        b = kc.get(rg)
+                        if b is None:
+                            b = kc[rg] = buckets.setdefault((1, 0), [])
+                        b.append((base | i, (fi, x.type_id, "fp", gkey(x))) if group else base | i)
                         continue
                     rg = (x.risk, x.grade)
                     b = kc.get(rg)
@@ -1333,13 +1340,28 @@ class Scanner:
             refs = []
             for k in sorted(buckets):
                 refs.extend(buckets[k])
-            if group:                                  # 오탐 처리 건은 이미 빠짐
+            if group:                                  # 오탐 처리 건은 이미 빠짐(파일별 보기는 따로 묶음)
                 seen, out = set(), []
                 for r, gk in refs:
                     if gk not in seen:
                         seen.add(gk)
                         out.append(r)
                 refs = out
+            if order == "byfile":
+                # 파일별로 모음 (D-118 ⑤): 파일 순서는 가장 높은 위험도·등급 → 검출 수 → 파일 순서, 파일 안은 위험도 순
+                per: dict = {}
+                firstk: dict = {}
+                for pos, r in enumerate(refs):
+                    fi = r >> 32
+                    if fi not in per:
+                        per[fi] = []
+                        firstk[fi] = pos
+                    per[fi].append(r)
+                rank = {}
+                for fi in per:
+                    x0 = self.files[fi]["findings"][per[fi][0] & 0xFFFFFFFF]
+                    rank[fi] = (-RISK_ORDER.get(x0["risk"], 0), -GRADE_ORDER[x0["grade"]], -self.files[fi]["total"], fi)
+                refs = [r for fi in sorted(per, key=lambda f: rank[f]) for r in per[fi]]
         else:
             keep, fps = [], []                         # 오탐 처리 건은 뒤로 (순서는 그대로)
             for f in files:
@@ -1361,7 +1383,8 @@ class Scanner:
         return refs
 
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
-                     text: str = "", order: str = "file", group: bool = False, risk: str = "", review: str = "") -> dict:
+                     text: str = "", order: str = "file", group: bool = False, risk: str = "", review: str = "",
+                     per_file: int = 0) -> dict:
         """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
         모든 줄에 '이 파일 안 같은 값 N곳', '같은 값이 있는 다른 파일'을 붙인다 (B-01 ②).
         거르기·정렬·묶기는 (파일, 번호)만으로 하고, 화면에 보낼 쪽의 줄만 사전으로 만든다 (D-79)."""
@@ -1372,6 +1395,15 @@ class Scanner:
         cats = set(RISK_LEVELS.get(risk, ""))         # 위험도 거름: "A" / "AB" / "ABC" (빈 값이면 모두)
         tl = text.lower() if text else ""
         refs = self._refs(files, type_id, cats, grade, tl, order, group, review)
+        if per_file > 0:                               # 요약: 파일마다 앞 몇 줄만 (한 파일이 목록을 다 차지하지 않게)
+            cnt: dict = {}
+            kept = []
+            for r in refs:
+                fi = r >> 32
+                if cnt.get(fi, 0) < per_file:
+                    cnt[fi] = cnt.get(fi, 0) + 1
+                    kept.append(r)
+            refs = kept
         total = len(refs)
         page = []
         for r in refs[offset: offset + limit]:
