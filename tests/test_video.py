@@ -147,6 +147,30 @@ class VideoFrames(unittest.TestCase):
             r = sc.reveal(f["index"], seq)
             self.assertTrue(r.get("ok"), r)
             self.assertEqual(r["value"], "010-4567-8901")
+            # 화면 글자·부가 정보 검출도 모두 다시 읽어 보여 줌 — 화면은 그 시각으로 바로 건너뜀 (D-93)
+            for i, x in enumerate(f["findings"]):
+                if x["location"].startswith("화면"):
+                    self.assertGreaterEqual(x.get("zi", -1), 0)       # 화면 시각(밀리초)
+                r = sc.reveal(f["index"], i)
+                self.assertTrue(r.get("ok"), (x["location"], r))
+            # 예전 결과(0.5.17 이전: 동영상 전체에서 이어 센 레코드 번호, zi 없음)도 동작
+            from pii.extractors import iter_segments
+            glob = {}
+            for n, seg in enumerate(iter_segments(f["path"], dict(sc.options)), 1):
+                glob[(seg.zidx, seg.record_id, seg.base if hasattr(seg, "base") else "")] = n
+            old = dict(f)
+            old["findings"] = []
+            for x in f["findings"]:
+                y = dict(x)
+                zi = y.pop("zi", -1)
+                key = next(k for k in glob if k[0] == zi and k[1] == y["record_id"] and (zi >= 0 or y["location"].startswith(k[2].split(" ")[0])))
+                y["record_id"] = glob[key]
+                old["findings"].append(y)
+            sc.files[f["index"]] = old
+            for i, x in enumerate(old["findings"]):
+                if x["location"].startswith("화면"):
+                    r = sc.reveal(f["index"], i)
+                    self.assertTrue(r.get("ok"), (x["location"], r))
         finally:
             shutil.rmtree(d, ignore_errors=True)
             shutil.rmtree(appdata, ignore_errors=True)

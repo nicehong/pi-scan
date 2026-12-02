@@ -1028,9 +1028,13 @@ class Scanner:
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
         zi = x.get("zi", -1)
         ext = f.get("ext") or os.path.splitext(path)[1].lower()
-        old_zip = zi < 0 and ext in (".zip", ".pdf")   # 0.5.14 이전 결과: 파일 전체에서 이어 센 레코드 번호
-        if zi >= 0:                                     # 그 안의 파일·그 쪽만 다시 읽음 (D-77·D-78)
-            opts = dict(opts, **({"_zip_members": {zi}} if ext == ".zip" else {"_pdf_pages": {zi}}))
+        video = ext in VIDEO_EXT
+        # 예전 결과: 파일 전체에서 이어 센 레코드 번호 (zip·pdf 0.5.14 이전, 동영상 0.5.17 이전)
+        old_zip = zi < 0 and (ext in (".zip", ".pdf") or (video and x["location"].startswith("화면 ")))
+        if zi >= 0:                                     # 그 안의 파일·그 쪽·그 화면만 다시 읽음 (D-77·D-78·D-93)
+            opts = dict(opts, **({"_zip_members": {zi}} if ext == ".zip" else {"_video_at": zi} if video else {"_pdf_pages": {zi}}))
+        elif video and not old_zip:
+            opts = dict(opts, video_frames=False)       # 부가 정보·자막 검출: 화면 글자 인식 없이 (D-93)
         try:
             count = 0
             for seg in iter_segments(long_path(path), opts):

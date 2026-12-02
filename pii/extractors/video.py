@@ -49,6 +49,41 @@ def _changed(a: bytes, b: bytes) -> bool:
     return False
 
 
+def _frame_segments(frame, t, settings):
+    from .binary import ocr_lines
+    n = 0
+    for line in ocr_lines(frame.to_image(), settings):
+        if not line.strip():
+            continue
+        n += 1
+        seg = Segment(f"화면 {_ts(t)} ({n}번째 줄)", line, n, "줄", notes=[(0, len(line), FRAME_NOTE)])
+        seg.zidx = int(round(t * 1000))
+        yield seg
+
+
+def _frame_at(container, at_ms: int, settings):
+    """at_ms 시각의 화면 하나만 찾아 읽는다: 그 앞 키프레임으로 건너뛴 뒤 그 화면까지만 푼다 (D-93)."""
+    if not container.streams.video:
+        return
+    vs = container.streams.video[0]
+    vs.thread_type = "AUTO"
+    target = at_ms / 1000.0
+    try:
+        container.seek(int(target / vs.time_base) + (vs.start_time or 0), stream=vs, backward=True)
+    except Exception:
+        container.seek(0)
+    for frame in container.decode(vs):
+        t = frame.time
+        if t is None:
+            continue
+        ms = int(round(t * 1000))
+        if ms < at_ms:
+            continue
+        if ms == at_ms:
+            yield from _frame_segments(frame, t, settings)
+        return
+
+
 def _meta_lines(container):
     seen = set()
     sources = [("", container.metadata)] + [(f"{s.type} 트랙 {s.index + 1} ", s.metadata) for s in container.streams]
@@ -111,7 +146,11 @@ def extract_video(path: str, settings: dict):
     except Exception as e:
         raise CannotScan(f"동영상을 열 수 없음 — 손상·암호화되었거나 지원하지 않는 형식 ({type(e).__name__})")
     rid = 0
+    at = settings.get("_video_at")        # [검출 값 보기]: 이 시각(밀리초)의 화면 하나만 읽음 (D-93)
     try:
+        if at is not None:
+            yield from _frame_at(container, int(at), settings)
+            return
         if do_meta:
             for base, text in _meta_lines(container):
                 rid += 1
@@ -173,12 +212,8 @@ def extract_video(path: str, settings: dict):
                 last = h
                 done += 1
                 n = 0
-                for line in ocr_lines(frame.to_image(), settings):
-                    if not line.strip():
-                        continue
-                    n += 1
-                    rid += 1
-                    yield Segment(f"화면 {_ts(t)} ({n}번째 줄)", line, rid, "줄", notes=[(0, len(line), FRAME_NOTE)])
+                # 화면 글자의 레코드 번호는 그 화면 안에서 1부터, zidx = 화면 시각(밀리초) — [검출 값 보기]가 그 화면으로 바로 건너뜀 (D-93)
+                yield from _frame_segments(frame, t, settings)
         if report is not None and vs is not None:
             report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
             if stopped_at is not None:
