@@ -361,10 +361,11 @@ class FileProgress:
         self._push(now)
 
     def set_resume(self, payload):
-        """작업자: 이어서 검사용 상태를 공유 사전에 (10초에 한 번만 — 검출 목록이 커서)."""
+        """작업자: 이어서 검사용 상태를 공유 사전에. 10초 넘게 걸리는 큰 파일만, 10초에 한 번만 (검출 목록이 커서
+        작은 파일까지 보내면 주고받기가 늘어 여러 작업자 검사가 느려졌음 — 0.5.22 측정 문서 300개 약 14%)."""
         self.resume_payload = payload
         now = time.time()
-        if self.box is not None and now - getattr(self, "resume_at", 0.0) >= 10.0:
+        if self.box is not None and now - self.t0 >= 10.0 and now - getattr(self, "resume_at", 0.0) >= 10.0:
             self._push_resume(now)
 
     def _push_resume(self, now=None):
@@ -407,7 +408,7 @@ def _worker_checkpoint(progress: "FileProgress"):
     끄면 이어서 읽는다(읽던 상태가 메모리에 그대로라 처음부터 다시 읽지 않음). 중지는 주 프로그램이 작업자를 끝내므로 늘 False.
     공유 사전은 0.5초에 한 번만 읽는다(동영상은 수십 프레임마다, PDF 는 쪽마다 부름)."""
     box = progress.box[0] if progress.box else None
-    state = {"at": 0.0, "paused": False}
+    state = {"at": time.time(), "paused": False}          # 파일 시작 0.5초 뒤부터 확인 (작은 파일은 주고받지 않음)
 
     def check() -> bool:
         if box is None:
@@ -969,8 +970,9 @@ class Scanner:
                 for fut in pending:
                     if fut not in started and fut.running():
                         started[fut] = now
+                ran_since = {}
                 for fut in done:
-                    started.pop(fut, None)
+                    ran_since[fut] = started.pop(fut, None)
                 live = [(t0, path_of(pending[f])) for f, t0 in started.items() if f in pending and f not in done]
                 self.in_progress = len({p for _, p in live})
                 if live:
@@ -984,9 +986,10 @@ class Scanner:
                             del box[k]       # 1초 넘게 걸려 알림을 남긴 파일만 지움 (작은 파일은 남기지 않음)
                         except Exception:
                             pass
-                    if box is not None and ("ck:" + str(k)) in snap_box["d"]:
+                    t_run = ran_since.get(fut)
+                    if box is not None and k and (("ck:" + k) in snap_box["d"] or (t_run and time.time() - t_run >= 9)):
                         try:
-                            del box["ck:" + k]
+                            box.pop("ck:" + k, None)          # 10초 넘게 걸린 파일만 '멈춘 자리'를 남기므로 그때만 지움
                         except Exception:
                             pass
                     p = path_of(job)
