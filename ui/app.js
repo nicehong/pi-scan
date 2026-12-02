@@ -390,6 +390,12 @@ document.addEventListener("dragover", (e) => { if (!isFileDrag(e)) return; e.pre
 document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) armDropOverlay(); });   // 창 밖으로 나감
 document.addEventListener("dragend", hideDropOverlay);
 window.addEventListener("blur", hideDropOverlay);
+// 실제 창(WebView2)에서 끌기를 창 밖에서 끝내면 끝났다는 신호가 오지 않아 강조가 남던 문제 (사용자 제보 2026-12-02, D-106):
+// 끄는 동안에는 마우스 이동·누르기 신호가 오지 않으므로, 이 신호가 오면 끌기는 이미 끝난 것 → 바로 지움. 창 활성화·화면 숨김 때도.
+const dropStale = () => { if (!$("dropOverlay").hidden) hideDropOverlay(); };
+["mousemove", "mousedown", "pointerdown", "wheel", "keydown"].forEach((ev) => document.addEventListener(ev, dropStale, { passive: true }));
+window.addEventListener("focus", dropStale);
+document.addEventListener("visibilitychange", dropStale);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideDropOverlay(); });
 document.addEventListener("drop", (e) => {
   e.preventDefault(); hideDropOverlay();
@@ -408,7 +414,7 @@ async function startScan() {
   const opts = Object.assign({}, S.settings, { include_subfolders: document.querySelector(".optSub").checked });
   const r = await call("start_scan", S.targets.map((t) => t.path), opts);
   if (r && r.error) return toast(r.error, 4500);
-  S.scanning = true; S.paused = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
+  S.scanning = true; S.paused = false; S.stopping = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
   S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
   setPausedUi(false);
@@ -455,19 +461,33 @@ async function pollEvents() {
 }
 $("btnStart").onclick = startScan;
 $("btnRescan").onclick = () => { $("btnRescan").classList.remove("pulse"); startScan(); };
+// 일시 중지·중지 알림 상자 (사용자 결정 2026-12-02, D-105). settling = 아직 읽던 자리에서 멈추지 않은 파일 수(엔진이 알려 줌, D-104)
+function renderNotice(settling) {
+  const n = $("pNotice");
+  if (S.stopping) {
+    n.className = "pnotice stop"; n.hidden = false;
+    n.innerHTML = `<b>■ 중지하는 중</b><span>검사 중인 파일을 끊고 멈추는 중입니다. 끝까지 읽지 못한 파일은 결과에 넣지 않습니다.</span>`;
+  } else if (S.paused) {
+    n.className = "pnotice"; n.hidden = false;
+    n.innerHTML = settling > 0
+      ? `<b>⏳ 멈추는 중</b><span>읽던 파일 ${fmt(settling)}개가 지금 자리에서 멈추는 중입니다 — 보통 수 초 걸립니다.</span>`
+      : `<b>⏸ 일시 중지했습니다</b><span>지금까지 찾은 결과는 왼쪽 목록에서 바로 볼 수 있습니다. [계속]을 누르면 멈춘 자리부터 이어서 검사합니다.</span>`;
+    $("pState").textContent = settling > 0 ? "멈추는 중" : "일시 중지됨";
+  } else { n.hidden = true; n.innerHTML = ""; }
+}
 function setPausedUi(p) {
   S.paused = p;
   $("progressBar").classList.toggle("paused", p);
   $("btnPause").textContent = p ? "계속" : "일시 중지";
-  $("pState").textContent = p ? "일시 중지됨" : "검사 중";
+  $("pState").textContent = p ? "멈추는 중" : "검사 중";
+  renderNotice(p ? 1 : 0);
 }
 $("btnPause").onclick = async () => {
   const r = await call(S.paused ? "resume_scan" : "pause_scan");
-  setPausedUi(!!r.paused);
-  if (r.paused) $("pNote").textContent = "진행 중이던 파일까지 마치고 멈춥니다. 지금까지의 결과는 왼쪽에서 바로 볼 수 있습니다."; $("pNote").hidden = false;
+  setPausedUi(!!r.paused);                   // [계속] 뒤에는 알림 상자를 바로 숨김 (전에는 안내 줄이 잠깐 남던 문제)
 };
 $("btnPFiles").onclick = togglePFiles;
-$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "검사 중인 파일을 끊고 멈추는 중입니다. 끝까지 읽지 못한 파일은 결과에 넣지 않습니다."; $("pNote").hidden = false; };
+$("btnStop").onclick = async () => { await call("cancel_scan"); S.stopping = true; $("pState").textContent = "중지하는 중"; renderNotice(0); };
 
 const App = (window.App = {
   onDropPaths(paths) { lastNativeDrop = Date.now(); addTargets(paths); },
@@ -489,7 +509,8 @@ const App = (window.App = {
       $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
     if (p.state === "paused" && !S.paused) setPausedUi(true);
-    if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) {
+    if (S.paused || S.stopping) renderNotice(p.pause_settling || 0);
+    if (!S.paused && !S.stopping && p.current) {
       // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
       const bars = (p.current_files || []).length > 0;   // 파일별 막대에 이미 보이면 아래 줄은 짧게
       // 파일별 막대가 보이면 같은 내용인 '검사 중: 경로' 줄은 숨겨 결과 칸을 넓게 (D-100). 전체 경로는 막대에 마우스를 올리면.
@@ -502,7 +523,7 @@ const App = (window.App = {
     if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },
   async onDone(summary) {
-    clearInterval(S.poll); S.scanning = false; S.paused = false;
+    clearInterval(S.poll); S.scanning = false; S.paused = false; S.stopping = false; renderNotice(0);
     S.summary = summary;
     await refreshFiles(true);
     layout("result");
@@ -524,7 +545,7 @@ function renderSummaryBar() {
   const hm = (t) => new Date(t * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
   const took = $("sTook");
   took.hidden = !!s.restored_at || !s.finished_at;
-  if (!took.hidden) { took.textContent = `걸린 시간 ${secText(s.elapsed)}`; took.title = `${hm(s.started_at)} 시작 → ${hm(s.finished_at)} ${s.state === "cancelled" ? "중지" : "끝"} (일시 중지한 시간은 빼고 셈)`; }
+  if (!took.hidden) { took.textContent = `걸린 시간 ${secText(s.elapsed)}`; took.title = `${hm(s.started_at)} 시작 → ${hm(s.finished_at)} ${s.state === "cancelled" ? "중지" : "끝"} (일시 중지한 시간${s.slept ? `과 PC 절전 ${secText(s.slept)}` : ""}은 빼고 셈)`; }
   $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
     : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],

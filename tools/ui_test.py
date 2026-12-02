@@ -203,6 +203,30 @@ def run(out, exe):
             check("검토 결과 거름 상자", page.is_visible("#fReview"))
             app.shot("2_file")
 
+            # 끌다가 취소: 강조(검사 대상 칸)가 남지 않아야 함 (사용자 제보 2026-12-02, D-106). 끌기가 창 밖에서 끝나면
+            # 끝 신호가 오지 않을 수 있어(CDP 의 dragCancel 도 아무 신호를 주지 않음), 끝 신호 없이 시작 신호만 낸 뒤
+            # ① 마우스를 움직이면 바로 ② 그냥 두어도 잠시 뒤 사라지는지 실제 창(WebView2)에서 확인
+            try:
+                start = ("(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.txt'));"
+                         " document.body.dispatchEvent(new DragEvent('dragenter', {bubbles: true, dataTransfer: dt}));"
+                         " document.body.dispatchEvent(new DragEvent('dragover', {bubbles: true, dataTransfer: dt})); })()")
+                stuck = "document.body.classList.contains('filedrag') || !document.querySelector('#dropOverlay').hidden"
+                page.evaluate(start)
+                shown = page.evaluate("document.body.classList.contains('filedrag')")
+                app.shot("2b_drag")
+                page.mouse.move(40, 400)
+                page.mouse.move(60, 420)
+                time.sleep(0.2)
+                after_move = page.evaluate(stuck)
+                page.evaluate(start)
+                time.sleep(1.5)
+                after_wait = page.evaluate(stuck)
+                check("끌기 중 검사 대상 칸 강조", shown)
+                check("끌기가 끝 신호 없이 멈춰도 강조가 사라짐(마우스 이동·시간)", not after_move and not after_wait,
+                      f"마우스 이동 뒤 남음={after_move}, 1.5초 뒤 남음={after_wait}")
+            except Exception as e:
+                check("끌기가 끝 신호 없이 멈춰도 강조가 사라짐(마우스 이동·시간)", False, f"{type(e).__name__}: {e}")
+
             # 3) 조치: 한 파일을 '예외(업무상 보관)'로
             ki = page.evaluate(f"S.files.find(f => f.name === '{KEEP_FILE}').index")
             page.check(f'#fileList [data-pick="{ki}"]')

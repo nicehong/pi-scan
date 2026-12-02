@@ -146,7 +146,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         chk = settings.get("_checkpoint")
         progress = FileProgress(settings.get("_sub_progress"), settings.get("_progress_box"))
         progress(text="읽는 중", force=True)
-        src_settings = dict(src_settings, _progress=progress)
+        if chk is None and settings.get("_progress_box") is not None:
+            chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
+        src_settings = dict(src_settings, _progress=progress, _checkpoint=chk)
         for seg in iter_segments(long_path(path), src_settings):
             segs += 1
             if segs % 50 == 0:
@@ -159,6 +161,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     recent.append(seg.text[-80:])
                     del recent[:-2]
                 continue
+            if control is None and chk is not None:
+                chk()                                # 작업자: 일시 중지면 여기서 기다림 (문서·엑셀 등 단위마다, 0.5초에 한 번만 확인)
             if control is not None:
                 control._wait_if_paused()
                 if control.cancel_event.is_set():
@@ -292,12 +296,65 @@ class FileProgress:
         self.rec["at"] = now
         if self.local is not None:
             self.local.update(self.rec)
+        self._push(now)
+
+    def mark_paused(self, on: bool):
+        """작업자가 일시 중지로 기다리기 시작·끝: 주 프로그램이 '멈추는 중'→'일시 중지됨'을 알 수 있게 바로 알림 (D-104)."""
+        self.rec["paused"] = on
+        self.rec["at"] = time.time()
+        if self.box is not None:
+            try:
+                self.box[0][self.box[1]] = dict(self.rec)
+                self.last = time.time()
+            except Exception:
+                self.box = None
+
+    def _push(self, now):
         if self.box is not None and now - self.t0 >= 1.0 and now - self.last >= 0.5:
             self.last = now
             try:
                 self.box[0][self.box[1]] = dict(self.rec)
             except Exception:
                 self.box = None                       # 주 프로세스가 끝났거나 연결이 끊김 — 알림만 그만둔다
+
+
+PAUSE_KEY = "__pause__"
+
+
+def _worker_checkpoint(progress: "FileProgress"):
+    """작업자 프로세스용 중지·일시 중지 확인 (D-104). 주 프로그램이 공유 사전에 PAUSE_KEY 를 켜면 그 자리에서 기다렸다가
+    끄면 이어서 읽는다(읽던 상태가 메모리에 그대로라 처음부터 다시 읽지 않음). 중지는 주 프로그램이 작업자를 끝내므로 늘 False.
+    공유 사전은 0.5초에 한 번만 읽는다(동영상은 수십 프레임마다, PDF 는 쪽마다 부름)."""
+    box = progress.box[0] if progress.box else None
+    state = {"at": 0.0, "paused": False}
+
+    def check() -> bool:
+        if box is None:
+            return False
+        now = time.time()
+        if now - state["at"] < 0.5:
+            return False
+        state["at"] = now
+        try:
+            paused = bool(box.get(PAUSE_KEY))
+        except Exception:
+            return False
+        if not paused:
+            return False
+        progress.mark_paused(True)
+        try:
+            while True:
+                time.sleep(0.3)
+                try:
+                    if not box.get(PAUSE_KEY):
+                        break
+                except Exception:
+                    break                               # 주 프로그램과 연결이 끊김 — 이어서 진행(곧 끝내짐)
+        finally:
+            progress.mark_paused(False)
+            state["at"] = time.time()
+        return False
+    return check
 
 
 def scaled_progress(progress, k: int, n: int, label: str, name: str = ""):
@@ -375,10 +432,13 @@ class Scanner:
         self.in_progress = 0          # 동시에 검사 중인 파일 수(작업자 여러 개)
         self.detail: dict = {}        # 차례로 검사할 때 지금 파일 안 진행 정도 (D-91·D-97)
         self.cur_files = None         # 여러 작업자일 때 파일별 진행 (D-97), None 이면 detail 로 만듦
+        self._held = False            # 차례로 검사: 일시 중지로 읽던 자리에서 기다리는 중 (D-104)
+        self._reading = False         # 차례로 검사: 파일 하나를 읽는 중
         self.total = 0
         self.started_at = self.finished_at = 0.0
         self.listed = 0
         self.paused_total = 0.0
+        self.slept_total = 0.0        # 검사 중 PC 가 절전했던 시간 — 걸린 시간에서 뺌 (D-107)
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
@@ -408,6 +468,27 @@ class Scanner:
         self.pause_event.clear()
         self.thread = threading.Thread(target=self._run, args=(on_progress, on_done, on_error), daemon=True)
         self.thread.start()
+        threading.Thread(target=self._watch, args=(self.thread,), daemon=True, name="pi-scan-watch").start()
+
+    SLEEP_GAP = 30.0          # 1초마다 깨는 감시가 이만큼 넘게 건너뛰면 PC 가 절전(대기·최대 절전)했던 것으로 봄
+
+    def _watch(self, th):
+        """검사 중 감시 (D-107): ① 일시 중지가 아니면 30초마다 PC 자동 절전을 늦춤 ② 절전했던 시간은 걸린 시간에서 뺌.
+        (절전하면 이 감시도 함께 멈추므로, 깨어난 뒤 시계가 크게 건너뛴 만큼을 절전 시간으로 봄. 일시 중지 중이면 이미 빠지므로 더하지 않음)"""
+        from .power import keep_awake_tick
+        last = time.time()
+        last_tick = 0.0
+        while th.is_alive():
+            time.sleep(1.0)
+            now = time.time()
+            gap = now - last
+            last = now
+            if gap > self.SLEEP_GAP and not self.pause_event.is_set():
+                self.slept_total += gap - 1.0
+                log.info("scan: PC 절전으로 %.0f초 멈췄다가 이어서 검사", gap - 1.0)
+            if not self.pause_event.is_set() and now - last_tick >= 30:
+                keep_awake_tick()
+                last_tick = now
 
     def cancel(self):
         self.cancel_event.set()
@@ -431,8 +512,14 @@ class Scanner:
         return self.pause_event.is_set()
 
     def _wait_if_paused(self):
-        while self.pause_event.is_set() and not self.cancel_event.is_set():
-            time.sleep(0.1)
+        if not self.pause_event.is_set():
+            return
+        self._held = True                           # 차례로 검사: 읽던 자리에서 기다리는 중 ('일시 중지됨', D-104)
+        try:
+            while self.pause_event.is_set() and not self.cancel_event.is_set():
+                time.sleep(0.1)
+        finally:
+            self._held = False
 
     def _checkpoint(self) -> bool:
         """같은 프로세스에서 읽는 추출기가 자주 부른다: 일시 중지면 기다리고, 중지면 True (D-92).
@@ -445,7 +532,7 @@ class Scanner:
             return 0.0
         end = self.finished_at or time.time()
         paused_now = (time.time() - self.pause_started) if self.pause_event.is_set() else 0.0
-        return max(0.0, end - self.started_at - self.paused_total - paused_now)
+        return max(0.0, end - self.started_at - self.paused_total - paused_now - self.slept_total)
 
     def _dir_error(self, e: OSError):
         reason = "접근 권한 없음" if isinstance(e, PermissionError) else (e.strerror or type(e).__name__)
@@ -593,8 +680,12 @@ class Scanner:
                         self.current, self.current_since, self.in_progress = p, time.time(), 1
                         self.detail = {"at": time.time()}
                         tick()
-                        res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint,
-                                                                  _ocr_threads=workers), control=self)
+                        self._reading = True
+                        try:
+                            res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint,
+                                                                      _ocr_threads=workers), control=self)
+                        finally:
+                            self._reading = False
                         if res.get("cancelled"):
                             break                    # 중지로 끝까지 읽지 못한 파일은 결과에 넣지 않음 (D-92)
                         self._add(res)
@@ -694,7 +785,8 @@ class Scanner:
                         r = e["recs"][0] if e["recs"] else {}
                         frac, text, t0 = r.get("frac"), r.get("text", ""), e["t0"]
                     where = " · ".join(r.get("where", "") for r in e["recs"] if r.get("where"))
-                    out.append({"path": p, "frac": frac, "text": text, "where": where, "since": t0, "at": at})
+                    held = bool(e["recs"]) and all(r.get("paused") for r in e["recs"])   # 작업자가 일시 중지로 기다리는 중
+                    out.append({"path": p, "frac": frac, "text": text, "where": where, "since": t0, "at": at, "held": held})
                 return out
 
             def part_done(job, res):
@@ -708,7 +800,15 @@ class Scanner:
             started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
             # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
             queue_limit = workers * 2
+            sent_pause = False
             while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
+                want = bool(self.paused) and not self.cancel_event.is_set()
+                if box is not None and want != sent_pause:
+                    try:
+                        box[PAUSE_KEY] = want            # 작업자에게 일시 중지·계속 알림 → 읽던 자리에서 기다림 (D-104)
+                        sent_pause = want
+                    except Exception:
+                        pass
                 if self.cancel_event.is_set() or self.paused:
                     # 아직 시작 전인 작업은 되돌려 둔다 (일시 중지면 재개 때 다시 맡김)
                     for fut in list(pending):
@@ -822,7 +922,15 @@ class Scanner:
                 files.append({"name": os.path.basename(e["path"]), "frac": e.get("frac"), "text": e.get("text", ""),
                               "where": e.get("where", ""),
                               "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
+        # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0 이면 '일시 중지됨', D-104)
+        settling = 0
+        if state == "paused":
+            if getattr(self, "cur_files", None) is not None:
+                settling = sum(1 for e in self.cur_files if not e.get("held"))
+            else:
+                settling = 1 if self._reading and not self._held else 0
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
+                "pause_settling": settling,
                 "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)
                 "current_files": files,                       # 파일별 진행 막대 (최대 4개, D-97): 이름·0~1·설명·경과·마지막 진행 n초 전
                 "done": done, "total": self.total,
@@ -879,6 +987,7 @@ class Scanner:
             "unreadable_dirs_total": len(self.unreadable_dirs),
             "started_at": self.started_at, "finished_at": self.finished_at,
             "elapsed": round(self._elapsed(), 2),
+            "slept": round(self.slept_total),
             "files_reused": sum(1 for f in files if f.get("reused")),
             "restored_at": self.restored_at,
         }
