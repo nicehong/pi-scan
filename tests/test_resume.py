@@ -44,7 +44,8 @@ class ResumeTest(unittest.TestCase):
         shutil.copytree(SAMPLES, cls.src)
         make_blank_video(os.path.join(cls.src, "zz_긴영상.mp4"), seconds=60)   # 끝나기 전에 멈출 시간을 줌
         s = cfg.defaults()
-        s.update(workers=1, video_frame_interval=0.5, keep_last_result=True)
+        # 긴 영상이 끝나기 전에 멈출 시간이 필요 — '같은 장면 빨리 넘기기'(D-116)를 켜면 이 시험 영상은 너무 빨리 끝남
+        s.update(workers=1, video_frame_interval=0.5, keep_last_result=True, video_adaptive=False)
         cfg.save(s)
         cls.opts = s
         base = app.Api("browser")

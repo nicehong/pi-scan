@@ -134,8 +134,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
         zip_stats: dict = {}
         src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
+        vstats: dict = {}
         if video:
-            src_settings = dict(settings, _video_report=video_report)
+            src_settings = dict(settings, _video_report=video_report, _video_stats=vstats)
         # 큰 파일의 한 부분만 검사 (D-77·D-78, pii/partscan.py)
         is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks", "_video_part"))
         vpart = settings.get("_video_part") is not None
@@ -303,6 +304,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if video:
             res["video_scanned"] = True
             res["video_report"] = video_report
+            if vstats.get("stopped_at") is not None:
+                # 글자 인식 상한에 닿아 뒷부분을 읽지 못함 — 눈에 띄게 (D-116, 사용자 제보 2026-12-02: 55분 근방에서 끝남)
+                from .extractors.video import _ts
+                res["partial"] = {"reason": "video_ocr_cap", "at": _ts(vstats["stopped_at"]), "cap": vstats.get("cap", "")}
             if not res["message"] or res["message"] == "읽을 수 있는 글자가 없음":
                 if vfr["dup"]:
                     video_report.append(f"계속 보이던 같은 값 {vfr['dup']}건은 처음 나온 위치만 남김")
@@ -320,6 +325,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                                   + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
+        if res.get("partial"):
+            pt = res["partial"]
+            res["message"] = (f"⚠ 일부만 검사 — {pt['at']} 이후 화면은 글자를 읽지 않음(글자 인식 상한 {pt['cap']}, 설정 › 파일 형식 › 동영상)"
+                              + (" · " + res["message"] if res["message"] else ""))
     except CannotScan as e:
         res["status"] = "cannot"
         res["message"] = str(e)
@@ -479,6 +488,8 @@ def _finish(res: dict, t0: float) -> dict:
             res["status"] = "detected" if res.get("ok_count") else "need_check"
         else:
             res["status"] = "clean"
+        if res["status"] == "clean" and res.get("partial"):
+            res["status"] = "need_check"            # 일부만 검사했는데 '없음'으로 보이지 않게 (D-116)
     res["status_label"] = STATUS_LABEL[res["status"]]
     res["total"] = sum(res["counts"].values())
     res["elapsed"] = round(time.time() - t0, 3)
@@ -873,14 +884,22 @@ class Scanner:
                         v = d.get("ck:" + keys.get(job, ""))
                         if v:
                             self.partials[job] = v
+                # 작업자 묶음은 다음 작업 몇 개를 미리 '실행 중'으로 대기열에 넣어 둠 → 진행을 알려 온 작업이
+                # 작업자 수만큼이면 나머지는 아직 시작 전(대기 중). 알려 오지 않은 작업은 먼저 맡긴 것부터 빈 작업자 몫으로 봄
+                # (사용자 제보 2026-12-02: 시작도 안 한 파일이 '멈추는 중'으로 계속 남음, D-117)
+                live_jobs = [(f, t0, pending[f]) for f, t0 in started.items() if f in pending]
+                reported = {f for f, _, job in live_jobs if d.get(keys.get(job))}
+                free = max(0, workers - len(reported))
+                silent = sorted((f for f, _, _ in live_jobs if f not in reported),
+                                key=lambda f: int(keys.get(pending[f], "j0")[1:] or 0))
+                queued = set(silent[free:])
                 by_path: dict = {}
-                for fut, t0 in started.items():
-                    job = pending.get(fut)
-                    if job is None:
-                        continue
+                for fut, t0, job in live_jobs:
                     p = path_of(job)
-                    e = by_path.setdefault(p, {"t0": t0, "recs": [], "job": job})
+                    e = by_path.setdefault(p, {"t0": t0, "recs": [], "job": job, "queued": True})
                     e["t0"] = min(e["t0"], t0)
+                    if fut not in queued:
+                        e["queued"] = False
                     r = d.get(keys.get(job))
                     if r:
                         e["recs"].append(r)
@@ -900,7 +919,10 @@ class Scanner:
                         frac, text, t0 = r.get("frac"), r.get("text", ""), e["t0"]
                     where = " · ".join(r.get("where", "") for r in e["recs"] if r.get("where"))
                     held = bool(e["recs"]) and all(r.get("paused") for r in e["recs"])   # 작업자가 일시 중지로 기다리는 중
-                    out.append({"path": p, "frac": frac, "text": text, "where": where, "since": t0, "at": at, "held": held})
+                    if e["queued"]:
+                        held = True                                       # 시작 전이라 멈출 것도 없음
+                    out.append({"path": p, "frac": frac, "text": text, "where": where, "since": t0, "at": at, "held": held,
+                                "queued": e["queued"]})
                 return out
 
             def part_done(job, res):
@@ -1047,6 +1069,7 @@ class Scanner:
                               "where": e.get("where", ""), "path": e["path"],
                               # 일시 중지 때 이 파일이 이미 읽던 자리에서 멈췄는지 (여러 작업자: 작업자가 알려 줌, 차례로: 검사기)
                               "held": bool(e["held"]) if "held" in e else bool(self._held),
+                              "queued": bool(e.get("queued")),             # 작업자 대기열에 있음(아직 시작 전, D-117)
                               "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
         # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0 이면 '일시 중지됨', D-104)
         settling = 0
@@ -1115,6 +1138,7 @@ class Scanner:
             "elapsed": round(self._elapsed(), 2),
             "slept": round(self.slept_total),
             "files_reused": sum(1 for f in files if f.get("reused")),
+            "files_partial": sum(1 for f in files if f.get("partial")),      # 일부만 검사한 파일 (동영상 글자 인식 상한, D-116)
             "restored_at": self.restored_at,
         }
 

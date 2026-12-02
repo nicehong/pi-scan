@@ -121,5 +121,94 @@ class AdaptiveVideoTest(unittest.TestCase):
         self.assertEqual(res["total"], full["total"])
 
 
+def make_scattered(path, seconds=120):
+    """화면 여기저기 작은 곳만 바뀌는 화면 녹화(사용자 87분 영상 모양, D-116): 30초마다 슬라이드, 3초마다 자리가 바뀌는
+    작은 표시 3개, 움직이는 마우스, 20초마다 줄이 느는 채팅 창, 6초짜리 알림 창."""
+    import av
+    from PIL import Image, ImageDraw, ImageFont
+    W, H, FPS = 1280, 720, 5
+    font, small = ImageFont.truetype(FONT, 28), ImageFont.truetype(FONT, 18)
+    out = av.open(path, "w")
+    st = out.add_stream("h264", rate=FPS)
+    st.width, st.height, st.pix_fmt = W, H, "yuv420p"
+    st.options = {"preset": "ultrafast", "g": "50"}
+    rnd = random.Random(7)
+    marks = []
+    for i in range(seconds * FPS):
+        sec = i / FPS
+        s = int(sec // 30)
+        img = Image.new("RGB", (W, H), "white")
+        d = ImageDraw.Draw(img)
+        d.text((40, 30), f"회의 자료 {s + 1}쪽", fill="black", font=font)
+        for k in range(3):
+            d.text((40, 100 + k * 60), f"서버 {s}-{k}  담당 010-52{s}{k}-56{s}{k}", fill="black", font=font)
+        if i % (FPS * 3) == 0:
+            marks = [(rnd.randint(40, W - 120), rnd.randint(380, H - 140)) for _ in range(3)]
+        for (x, y) in marks:
+            d.rectangle((x, y, x + 50, y + 24), outline="gray")
+            d.text((x + 4, y + 3), f"{rnd.randint(10, 99)}", fill="gray", font=small)
+        mx, my = int(600 + 400 * ((sec % 7) / 7)), int(420 + 100 * ((sec % 5) / 5))
+        d.polygon([(mx, my), (mx + 12, my + 30), (mx + 20, my + 18)], fill="black")
+        cx = W - 380
+        d.rectangle((cx, 40, W - 20, 330), outline="black")
+        for j in range(int(sec // 20)):
+            d.text((cx + 10, 50 + j * 38), f"참석자{j}: 010-58{j}{j}-12{j}{j}", fill="black", font=small)
+        if 50 <= sec < 56:
+            d.rectangle((40, 620, 680, 700), outline="black", width=3)
+            d.text((60, 640), "알림: 새 연락처 010-5999-1234", fill="black", font=font)
+        for p in st.encode(av.VideoFrame.from_image(img)):
+            out.mux(p)
+    for p in st.encode():
+        out.mux(p)
+    out.close()
+
+
+@unittest.skipUnless((shutil.which("tesseract") or os.name == "nt") and FONT, "글자 인식 구성요소·한글 글꼴 없음")
+class ScatteredChangesAndCapTest(unittest.TestCase):
+    """여기저기 작은 곳만 바뀌는 화면도 간격을 늘려 읽고(놓친 값 없음), 글자 인식 상한에 닿으면 '일부만 검사' (D-116)."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("PyAV 없음")
+        from pii.scanner import _load_exceptions
+        cls.d = tempfile.mkdtemp()
+        cls.v = os.path.join(cls.d, "흩어진변화.mp4")
+        make_scattered(cls.v)
+        cls.opts = dict(cfg.defaults(), reuse_unchanged=False, _exceptions=_load_exceptions(), _ocr_threads=4)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def test_fewer_reads_same_values(self):
+        import re
+        old = scan_file(self.v, dict(self.opts, video_adaptive=False))
+        new = scan_file(self.v, self.opts)
+        vals = lambda r: {(x["type_id"], x["masked"]) for x in r["findings"]}   # noqa: E731
+        self.assertEqual(vals(new), vals(old))
+        self.assertIn(("mobile", "010-****-1234"), vals(new))         # 6초짜리 알림 창
+        read = lambda r: int(re.search(r"바뀐 화면 (\d+)장", r["message"]).group(1))   # noqa: E731
+        self.assertLess(read(new), read(old) * 0.6)
+        self.assertNotIn("partial", new)
+
+    def test_cap_marks_partial(self):
+        r = scan_file(self.v, dict(self.opts, video_max_frames=10))
+        self.assertTrue(r.get("partial"))
+        self.assertTrue(r["message"].startswith("⚠ 일부만 검사"))
+        self.assertIn(r["status"], ("detected", "need_check"))          # '없음'으로 보이지 않음
+
+    def test_auto_cap(self):
+        from pii import settings as st
+        self.assertEqual(st.normalize({"video_max_frames": 0})["video_max_frames"], 0)
+        self.assertEqual(st.normalize({"video_max_frames": -1})["video_max_frames"], -1)
+        self.assertEqual(st.normalize({"video_max_frames": 5})["video_max_frames"], 10)
+        self.assertEqual(st.defaults()["video_max_frames"], 0)
+        r = scan_file(self.v, dict(self.opts, video_adaptive=False, video_frame_interval=0.5, video_max_frames=0))
+        self.assertNotIn("partial", r)                                 # 2분 영상: 자동 상한 600장 안
+
+
 if __name__ == "__main__":
     unittest.main()

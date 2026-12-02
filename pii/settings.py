@@ -85,7 +85,7 @@ DEFAULTS = {
     "video_subs": True,                   # 동영상 내장 자막
     "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)
     "video_frame_interval": 2,            # 화면 뽑는 간격(초)
-    "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)
+    "video_max_frames": 0,                # 영상 1개당 글자 인식 상한(장): 0 = 자동(영상 1시간당 600장, 최소 600장), -1 = 제한 없음 (D-116)
     "video_adaptive": True,               # 같은 장면은 간격을 늘리고 앞 화면과 같은 줄은 다시 검출하지 않음 (D-110)
     "update_check": None,                 # 새 버전 알림 (D-99): None = 아직 묻지 않음(처음 실행 때 물음), True 켬, False 끔
     "update_skip": "",
@@ -130,9 +130,10 @@ def normalize(s: dict | None) -> dict:
         out["video_frame_interval"] = 2
     out["video_frame_interval"] = int(out["video_frame_interval"]) if float(out["video_frame_interval"]).is_integer() else out["video_frame_interval"]
     try:
-        out["video_max_frames"] = max(10, min(100000, int(out["video_max_frames"])))
+        v = int(out["video_max_frames"])
+        out["video_max_frames"] = v if v in (0, -1) else max(10, min(100000, v))
     except (TypeError, ValueError):
-        out["video_max_frames"] = 600
+        out["video_max_frames"] = 0
     try:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):

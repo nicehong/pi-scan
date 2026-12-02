@@ -17,7 +17,7 @@ const secText = (t) => {
 // 파일별 진행 막대 (사용자 요청 2026-12-02, D-97): 막대 + 지금 위치 + '마지막 진행 n초 전'으로 실제로 일하는지 보이게
 // 접은 상태(기본)는 한 줄 요약 + 초록·주황·빨강 활동 표시, 펼치면 파일마다 2줄 (D-100, 사용자 결정 2026-12-02)
 const PF_LIVE = 20, PF_STUCK = 120;              // 초: 이 안에 진행이 있으면 초록, 넘으면 주황, 2분 넘으면 빨강
-const pfState = (f, paused) => paused ? "pause" : (typeof f.frac !== "number" && !f.text) ? "wait"
+const pfState = (f, paused) => f.queued ? "queued" : paused ? "pause" : (typeof f.frac !== "number" && !f.text) ? "wait"
   : f.ago <= PF_LIVE ? "live" : f.ago < PF_STUCK ? "slow" : "stuck";
 function renderFileBars(list, paused) {
   const box = $("pFiles"), btn = $("btnPFiles");
@@ -40,10 +40,12 @@ function renderFileBars(list, paused) {
     const known = list.filter((f) => typeof f.frac === "number");
     const late = known.length ? known.reduce((a, f) => (f.frac < a.frac ? f : a)) : null;
     const dot = stuck ? "stuck" : slow ? "slow" : "";
-    const held = list.filter((f) => f.held).length;
-    const state = paused ? (held < list.length ? `일시 중지 · ${fmt(held)}개 멈춤, ${fmt(list.length - held)}개 멈추는 중` : "일시 중지 · 모두 멈춤") : stuck ? `<span class="pf-stuck">${stuck}개 ${PF_STUCK / 60}분 넘게 진행 없음 — 펼쳐서 확인해 주세요</span>`
+    const nq = list.filter((f) => f.queued).length, run = list.length - nq;
+    const held = list.filter((f) => f.held && !f.queued).length;
+    const qtxt = nq ? ` · ${fmt(nq)}개 대기 중(시작 전)` : "";
+    const state = paused ? (held < run ? `일시 중지 · ${fmt(held)}개 멈춤, ${fmt(run - held)}개 멈추는 중${qtxt}` : `일시 중지 · 읽던 파일 모두 멈춤${qtxt}`) : stuck ? `<span class="pf-stuck">${stuck}개 ${PF_STUCK / 60}분 넘게 진행 없음 — 펼쳐서 확인해 주세요</span>`
       : slow ? `<span class="pf-warn">${slow}개 잠시 진행 없음</span>` : "모두 진행 중";
-    box.innerHTML = `<div class="pf-sum">${paused ? "" : `<span class="pf-live ${dot}" aria-hidden="true"></span>`}${fmt(list.length)}개 검사 중 · ${state}` +
+    box.innerHTML = `<div class="pf-sum">${paused ? "" : `<span class="pf-live ${dot}" aria-hidden="true"></span>`}${fmt(list.filter((f) => !f.queued).length)}개 검사 중 · ${state}` +
       (late && list.length > 1 ? ` · 가장 늦은 파일: ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : late ? ` · ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : "") + `</div>`;
     return;
   }
@@ -51,6 +53,10 @@ function renderFileBars(list, paused) {
     const known = typeof f.frac === "number";
     const pct = known ? Math.min(100, Math.floor(f.frac * 100)) : 0;
     const s = st[i];
+    if (s === "queued") {
+      return `<div class="pf queued" title="${esc(f.name)}"><span class="pf-line"><b class="pf-name">${esc(f.name)}</b>` +
+        `<span class="pf-note">대기 중 — 아직 시작 전 (작업자가 비면 시작)</span></span><span class="pf-pct"></span></div>`;
+    }
     const live = s === "pause" ? (f.held ? "⏸ 멈춤" : `<span class="pf-warn">⏳ 멈추는 중</span> — 지금 하던 글자 인식이 끝나면 멈춤`)
       : s === "wait" ? "준비 중"
       : s === "live" ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
@@ -251,7 +257,8 @@ function renderFileTypes(on) {
   if (ib) { const si = () => { $("imgMeta").disabled = !ib.checked; }; ib.addEventListener("change", si); si(); }
   const vb = document.querySelector('#ftList [data-ft="video"]');
   const sync = () => { document.querySelectorAll("#vidOpts input, #vidOpts select").forEach((x) => (x.disabled = !vb.checked)); syncFrames(); };
-  const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMax").disabled = $("vidAdaptive").disabled = !on; };
+  const syncFrames = () => { const on = vb.checked && $("vidFrames").checked; $("vidInterval").disabled = $("vidMaxMode").disabled = $("vidAdaptive").disabled = !on; $("vidMax").disabled = !on || $("vidMaxMode").value !== "n"; };
+  if ($("vidMaxMode")) $("vidMaxMode").onchange = () => syncFrames();
   if (vb) { vb.onchange = sync; $("vidFrames").onchange = syncFrames; sync(); }
 }
 // 사진 세부 설정 (D-53)
@@ -272,10 +279,13 @@ function videoOptsHtml() {
     <div class="row wrap vidframe">
       <label for="vidInterval" class="small">화면 뽑는 간격</label>
       <select id="vidInterval">${[1, 2, 3, 5, 10, 30].map((n) => `<option value="${n}" ${+iv === n ? "selected" : ""}>${n}초마다${n === 2 ? " (기본)" : n === 1 ? " (가장 꼼꼼, 가장 느림)" : n >= 10 ? " (빠름, 짧게 나온 화면은 놓칠 수 있음)" : ""}</option>`).join("")}</select>
-      <label for="vidMax" class="small">영상 1개당 글자 인식 상한</label>
-      <span class="inl"><input id="vidMax" type="number" min="10" max="100000" value="${s.video_max_frames || 600}"> 장</span>
+      <label for="vidMaxMode" class="small">영상 1개당 글자 인식 상한</label>
+      <select id="vidMaxMode"><option value="0" ${!s.video_max_frames ? "selected" : ""}>자동 (영상 1시간당 600장, 최소 600장)</option>
+        <option value="-1" ${s.video_max_frames === -1 ? "selected" : ""}>제한 없음 (끝까지, 오래 걸릴 수 있음)</option>
+        <option value="n" ${s.video_max_frames > 0 ? "selected" : ""}>직접 정하기</option></select>
+      <span class="inl"><input id="vidMax" type="number" min="10" max="100000" value="${s.video_max_frames > 0 ? s.video_max_frames : 600}"> 장</span>
     </div>
-    <label class="check"><input type="checkbox" id="vidAdaptive" ${s.video_adaptive !== false ? "checked" : ""}> 같은 장면은 빨리 넘기기 <span class="muted small">카메라·영상처럼 늘 움직이는 곳만 바뀌면 간격을 늘려 읽고(2→4→…→32초), 계속 보이던 같은 값은 처음 위치만 남김 — 화면 녹화가 크게 빨라짐. 그 영역 안에 잠깐 나온 글자는 놓칠 수 있음</span></label>
+    <label class="check"><input type="checkbox" id="vidAdaptive" ${s.video_adaptive !== false ? "checked" : ""}> 같은 장면은 빨리 넘기기 <span class="muted small">화면의 큰 부분이 바뀌면 바로 읽고, 카메라처럼 늘 움직이는 곳이나 화면 여기저기 작은 곳만 바뀌면 간격을 늘려 읽음(2→4→…→32초). 계속 보이던 같은 값은 처음 위치만 남김 — 화면 녹화가 크게 빨라짐. 작은 곳에 잠깐(32초 미만) 나온 글자는 놓칠 수 있음</span></label>
     <p class="muted small">앞 화면과 거의 같은 화면은 건너뛰고 바뀐 화면만 읽습니다. '이미지·스캔 PDF 속 글자 읽기'(CSV·글자 인식 탭)를 끄면 화면 속 글자도 읽지 않습니다.</p>
   </div>`;
 }
@@ -571,7 +581,8 @@ function renderSummaryBar() {
   const s = S.summary, found = s.files_detected + s.files_need_check;
   $("sEyebrow").textContent = (s.restored_at ? `보관해 둔 지난 결과 (${fmtWhen(s.restored_at)} 저장)` + (s.state === "cancelled" ? " · 중지한 검사" : "")
     : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
-    (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "");
+    (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "") +
+    (s.files_partial ? ` · ⚠ 일부만 검사한 동영상 ${fmt(s.files_partial)}개` : "");
   $("sEyebrow").title = $("sEyebrow").textContent;     // 좁은 화면에서 줄임표로 잘리면 마우스를 올려 전체를 봄
   // 걸린 시간을 눈에 띄게 (사용자 제보 2026-12-02: 검사가 끝난 뒤 얼마나 걸렸는지 안 보임, D-97)
   const hm = (t) => new Date(t * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
@@ -640,7 +651,7 @@ function renderFileList() {
     return `<div class="frow${S.picked.has(f.index) ? " picked" : ""}">
       ${canPick ? `<label class="pick"><input type="checkbox" data-pick="${f.index}" ${S.picked.has(f.index) ? "checked" : ""} aria-label="${esc(f.name)} 선택"></label>` : ""}
       <button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
-      <span class="t"><span class="n">${esc(f.name)}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
+      <span class="t"><span class="n">${esc(f.name)}${f.partial ? ` <span class="tag warn" title="${esc(f.partial.at)} 이후 화면은 글자를 읽지 않음">⚠ 일부만 검사</span>` : ""}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
       <span class="badge b-${f.status}">${esc(badge)}</span></button></div>`;
   }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
   $("fileFoot").innerHTML = list.length > shown.length ? `${fmt(shown.length)} / ${fmt(list.length)}개 표시 <button class="link" id="moreFiles">더 보기</button>` : "";
@@ -998,7 +1009,8 @@ async function renderFilePane(index) {
   // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50)
   const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
       <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${esc(z.reason)}</li>`).join("")}</ul></details>` : "";
-  const vidNote = f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "";
+  const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(f.partial.at)} 이후 화면은 글자를 읽지 않았습니다(글자 인식 상한 ${esc(f.partial.cap || "")}). 끝까지 검사하려면 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 이 파일을 다시 검사하세요.</div>` : "";
+  const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
   $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
     filtersHtml() +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
@@ -1312,7 +1324,7 @@ $("setSave").onclick = async () => {
     video_subs: $("vidSubs") ? $("vidSubs").checked : true,
     video_frames: $("vidFrames") ? $("vidFrames").checked : true,
     video_frame_interval: $("vidInterval") ? +$("vidInterval").value : 2,
-    video_max_frames: $("vidMax") ? Math.max(10, parseInt($("vidMax").value, 10) || 600) : 600,
+    video_max_frames: !$("vidMaxMode") ? 0 : $("vidMaxMode").value === "n" ? Math.max(10, parseInt($("vidMax").value, 10) || 600) : +$("vidMaxMode").value,
     video_adaptive: $("vidAdaptive") ? $("vidAdaptive").checked : true,
     csv: { delimiter: $("csvDelim").value, header: $("csvHeader").value, encoding: $("csvEnc").value },
     workers: w === "auto" ? "auto" : parseInt(w, 10), ocr_enabled: $("setOcr").checked, theme,

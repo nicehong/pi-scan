@@ -58,6 +58,10 @@ GRID = (THUMB[0] // CELL, THUMB[1] // CELL)
 DYN_WIN, DYN_MIN = 5, 3
 MAX_BACKOFF = 32.0
 DYN_MAX_SHARE = 0.5
+# '큰 변화' 기준 (D-116): 움직이는 영역 밖에서 바뀐 칸이 이만큼(576칸의 약 3%) 이상이면 바로 읽음.
+# 1280×720 화면의 640×80 알림 창(약 5%)은 큰 변화로 잡힘. 그보다 작은 변화만 있으면 간격을 늘려 감
+BIG_CELLS = 17
+AUTO_CAP_PER_HOUR = 600
 
 
 def _diff_pts(a: bytes, b: bytes) -> list:
@@ -224,7 +228,7 @@ def extract_video(path: str, settings: dict):
     do_subs = settings.get("video_subs", True)
     do_frames = settings.get("video_frames", True) and settings.get("ocr_enabled", True)
     interval = max(0.5, float(settings.get("video_frame_interval", 2)))
-    max_ocr = max(1, int(settings.get("video_max_frames", 600)))
+    cap_setting = int(settings.get("video_max_frames", 0))      # 0 자동 · -1 제한 없음 · 그 밖은 장 수 (D-116)
     try:
         container = av.open(path)
     except Exception as e:
@@ -290,6 +294,15 @@ def extract_video(path: str, settings: dict):
             raise CannotScan("이어서 검사할 수 없는 동영상 (자막 트랙이 생김)")  # 보관할 때와 달라짐 — 드묾
         prog = settings.get("_progress")                 # 파일 안 진행 정도 — 화면 위치/전체 길이 (D-91·D-97)
         dur = float(container.duration) / 1_000_000 if container.duration else 0.0
+        if cap_setting == -1:
+            max_ocr, cap_label = 10 ** 9, "제한 없음"
+        elif cap_setting == 0:
+            # 자동: 영상 길이에 맞춰 1시간당 600장(최소 600장) — 고정 600장이면 긴 화면 녹화 뒷부분을 못 읽었음
+            max_ocr = max(600, -(-int(dur * AUTO_CAP_PER_HOUR) // 3600)) if dur else 600
+            cap_label = f"자동 {max_ocr:,}장"
+        else:
+            max_ocr, cap_label = max(1, cap_setting), f"{cap_setting:,}장"
+        vstats = settings.get("_video_stats")
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
         chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 화면이 길게 이어져도 바로 듣게, D-92)
         # 영상은 한 번만 풀고, 바뀐 화면의 글자 인식만 여러 개를 동시에 (Tesseract 는 별도 프로그램이라 스레드로 함께 돌 수 있음, D-96)
@@ -369,18 +382,23 @@ def extract_video(path: str, settings: dict):
                         if not _changed(h, last):
                             continue                            # 앞서 읽은 화면과 거의 같음
                     else:
+                        if not _changed(h, last):
+                            continue                            # 거의 같음
                         dyn = _dynamic(hist)
-                        if not _changed(h, last, dyn):
-                            if not dyn or not _changed(h, last):
-                                continue                        # 거의 같음
+                        big = len(_cells(_diff_pts(h, last)) - dyn) >= BIG_CELLS
+                        if not big:
+                            # 움직이는 영역만, 또는 화면 여기저기 작은 곳만 바뀜(마우스로 가리키기·작은 표시 등)
+                            # — 간격을 두 배씩 늘려 가며 읽음 (Slow Start, D-110·D-116)
                             if t - last_ocr_t < backoff - 1e-6:
                                 n_dyn_skip += 1
-                                continue                        # 움직이는 영역만 바뀜 — 간격을 늘려 가며 읽음 (Slow Start)
+                                continue
                             backoff = min(backoff * 2, MAX_BACKOFF)
                         else:
-                            backoff = interval                  # 다른 곳이 바뀜(새 화면·새 글자) — 처음 간격으로
+                            backoff = interval                  # 화면의 큰 부분이 바뀜(새 화면·새 창·슬라이드) — 처음 간격으로
                 if done >= max_ocr:
                     stopped_at = t
+                    if vstats is not None:
+                        vstats["stopped_at"], vstats["cap"] = t, cap_label
                     break
                 last = h
                 last_ocr_t = t
@@ -403,9 +421,9 @@ def extract_video(path: str, settings: dict):
         if report is not None and vs is not None:
             report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
             if n_dyn_skip:
-                report.append(f"카메라·영상처럼 늘 움직이는 곳만 바뀐 화면 {n_dyn_skip}장은 간격을 늘려 건너뜀")
+                report.append(f"카메라처럼 늘 움직이는 곳이나 작은 곳만 바뀐 화면 {n_dyn_skip}장은 간격을 늘려 건너뜀")
             if stopped_at is not None:
-                report.append(f"글자 인식 상한({max_ocr}장)에 닿아 {_ts(stopped_at)} 이후 화면은 검사하지 않음")
+                report.append(f"글자 인식 상한({cap_label})에 닿아 {_ts(stopped_at)} 이후 화면은 검사하지 않음")
         elif report is not None and container.streams.video:
             report.append("화면 속 글자는 검사하지 않음 (설정에서 꺼짐)")
     except av.error.FFmpegError as e:

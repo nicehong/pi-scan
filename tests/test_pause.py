@@ -34,6 +34,13 @@ class PauseTest(unittest.TestCase):
         make_blank_video(os.path.join(cls.one, "빈화면.mp4"), seconds=90)
         for n in ("a", "b", "c"):
             shutil.copy(os.path.join(cls.one, "빈화면.mp4"), os.path.join(cls.many, n + ".mp4"))
+        cls.queue = os.path.join(cls.d, "queue")                    # 작업자보다 파일이 많음: 동영상 3개 + 작은 파일 6개
+        os.makedirs(cls.queue)
+        for n in ("a", "b", "c"):
+            shutil.copy(os.path.join(cls.one, "빈화면.mp4"), os.path.join(cls.queue, n + ".mp4"))
+        for i in range(6):
+            with open(os.path.join(cls.queue, f"z메모{i}.txt"), "w", encoding="utf-8") as fh:
+                fh.write("연락처 010-5234-5678\n")
 
     @classmethod
     def tearDownClass(cls):
@@ -98,6 +105,25 @@ class PauseTest(unittest.TestCase):
             sm.time = old
         self.assertGreater(sc.slept_total, 90)
         self.assertLess(sc.summary()["elapsed"], 60)
+
+
+    def test_queued_files_are_not_settling(self):
+        """작업자가 모두 멈춘 파일을 읽는 중이면, 대기열에 미리 들어간 파일은 '대기 중'이고 '멈추는 중'이 끝남 (D-117)."""
+        sc = Scanner()
+        sc.start([self.queue], dict(cfg.defaults(), workers=3, reuse_unchanged=False, video_frame_interval=0.5))
+        time.sleep(3)
+        sc.pause()
+        t = time.time()
+        while sc.progress()["pause_settling"] > 0 and time.time() - t < 30:
+            time.sleep(0.2)
+        settle = time.time() - t
+        files = sc.progress()["current_files"]
+        sc.resume()
+        sc.wait(300)
+        self.assertLess(settle, 10)
+        self.assertTrue(any(f["queued"] for f in files), files)
+        self.assertTrue(all(f["held"] for f in files if not f["queued"]))
+        self.assertEqual(len(sc.files), 9)
 
 
 if __name__ == "__main__":
