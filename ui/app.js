@@ -15,23 +15,50 @@ const secText = (t) => {
   return `${Math.floor(t / 3600)}시간 ${Math.floor((t % 3600) / 60)}분`;      // 87분 → 1시간 27분
 };
 // 파일별 진행 막대 (사용자 요청 2026-12-02, D-97): 막대 + 지금 위치 + '마지막 진행 n초 전'으로 실제로 일하는지 보이게
+// 접은 상태(기본)는 한 줄 요약 + 초록·주황·빨강 활동 표시, 펼치면 파일마다 2줄 (D-100, 사용자 결정 2026-12-02)
+const PF_LIVE = 20, PF_STUCK = 120;              // 초: 이 안에 진행이 있으면 초록, 넘으면 주황, 2분 넘으면 빨강
+const pfState = (f, paused) => paused ? "pause" : (typeof f.frac !== "number" && !f.text) ? "wait"
+  : f.ago <= PF_LIVE ? "live" : f.ago < PF_STUCK ? "slow" : "stuck";
 function renderFileBars(list, paused) {
-  const box = $("pFiles");
-  if (!list || !list.length) { box.hidden = true; box.innerHTML = ""; return; }
-  box.hidden = false;
-  box.innerHTML = list.map((f) => {
+  const box = $("pFiles"), btn = $("btnPFiles");
+  S.pf = { list: list || [], paused };
+  if (!list || !list.length) { box.hidden = true; box.innerHTML = ""; btn.hidden = true; return; }
+  const open = !!(S.settings && S.settings.progress_files_open);
+  box.hidden = false; btn.hidden = false;
+  btn.textContent = open ? "파일별 진행 접기 ▴" : `파일별 진행 (${list.length}) ▾`;
+  btn.setAttribute("aria-expanded", String(open));
+  box.classList.toggle("collapsed", !open);
+  const st = list.map((f) => pfState(f, paused));
+  if (!open) {
+    const stuck = st.filter((x) => x === "stuck").length, slow = st.filter((x) => x === "slow").length;
+    const known = list.filter((f) => typeof f.frac === "number");
+    const late = known.length ? known.reduce((a, f) => (f.frac < a.frac ? f : a)) : null;
+    const dot = stuck ? "stuck" : slow ? "slow" : "";
+    const state = paused ? "일시 중지" : stuck ? `<span class="pf-stuck">${stuck}개 ${PF_STUCK / 60}분 넘게 진행 없음 — 펼쳐서 확인해 주세요</span>`
+      : slow ? `<span class="pf-warn">${slow}개 잠시 진행 없음</span>` : "모두 진행 중";
+    box.innerHTML = `<div class="pf-sum">${paused ? "" : `<span class="pf-live ${dot}" aria-hidden="true"></span>`}${fmt(list.length)}개 검사 중 · ${state}` +
+      (late && list.length > 1 ? ` · 가장 늦은 파일: ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : late ? ` · ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : "") + `</div>`;
+    return;
+  }
+  box.innerHTML = list.map((f, i) => {
     const known = typeof f.frac === "number";
     const pct = known ? Math.min(100, Math.floor(f.frac * 100)) : 0;
-    const live = paused ? "일시 중지" : !known && !f.text ? "준비 중"
-      : f.ago <= 5 ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
-      : f.ago < 120 ? `<span class="pf-live slow" aria-hidden="true"></span><span class="pf-warn">마지막 진행 ${secText(f.ago)} 전</span>`
+    const s = st[i];
+    const live = s === "pause" ? "일시 중지" : s === "wait" ? "준비 중"
+      : s === "live" ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
+      : s === "slow" ? `<span class="pf-live slow" aria-hidden="true"></span><span class="pf-warn">마지막 진행 ${secText(f.ago)} 전</span>`
       : `<span class="pf-live stuck" aria-hidden="true"></span><span class="pf-stuck">${secText(f.ago)} 동안 진행 없음 — 작업 관리자에서 tesseract.exe 가 '일시 중단됨'인지 확인해 주세요</span>`;
-    const what = f.text;
-    return `<div class="pf"><span class="pf-name" title="${esc(f.name)}">${esc(f.name)}</span>` +
+    const tip = f.name + (f.where ? ` › ${f.where}` : "");
+    return `<div class="pf" title="${esc(tip)}"><span class="pf-line"><b class="pf-name">${esc(f.name)}</b>` +
+      `<span class="pf-note">${live} · ${secText(f.secs)}째${f.text ? ` · ${esc(f.text)}` : ""}</span></span>` +
       `<span class="pf-pct">${known ? pct + "%" : ""}</span>` +
-      `<div class="bar${known ? "" : " ind"}" role="progressbar" aria-label="${esc(f.name)} 진행률"${known ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="${known ? `width:${pct}%` : ""}"></i></div>` +
-      `<span class="pf-note">${live} · ${secText(f.secs)}째${what ? ` · ${esc(what)}` : ""}</span></div>`;
+      `<div class="bar${known ? "" : " ind"}" role="progressbar" aria-label="${esc(f.name)} 진행률"${known ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="${known ? `width:${pct}%` : ""}"></i></div></div>`;
   }).join("");
+}
+async function togglePFiles() {
+  S.settings.progress_files_open = !S.settings.progress_files_open;
+  if (S.pf) renderFileBars(S.pf.list, S.pf.paused);
+  try { S.settings = await call("save_settings", Object.assign({}, S.settings)); } catch (_) { /* 저장 못 해도 지금 화면은 유지 */ }
 }
 
 // ------------------------------------------------------------------ 통신
@@ -404,9 +431,10 @@ function setPausedUi(p) {
 $("btnPause").onclick = async () => {
   const r = await call(S.paused ? "resume_scan" : "pause_scan");
   setPausedUi(!!r.paused);
-  if (r.paused) $("pNote").textContent = "진행 중이던 파일까지 마치고 멈춥니다. 지금까지의 결과는 왼쪽에서 바로 볼 수 있습니다.";
+  if (r.paused) $("pNote").textContent = "진행 중이던 파일까지 마치고 멈춥니다. 지금까지의 결과는 왼쪽에서 바로 볼 수 있습니다."; $("pNote").hidden = false;
 };
-$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "검사 중인 파일을 끊고 멈추는 중입니다. 끝까지 읽지 못한 파일은 결과에 넣지 않습니다."; };
+$("btnPFiles").onclick = togglePFiles;
+$("btnStop").onclick = async () => { await call("cancel_scan"); $("pState").textContent = "멈추는 중"; $("pNote").textContent = "검사 중인 파일을 끊고 멈추는 중입니다. 끝까지 읽지 못한 파일은 결과에 넣지 않습니다."; $("pNote").hidden = false; };
 
 const App = (window.App = {
   onDropPaths(paths) { lastNativeDrop = Date.now(); addTargets(paths); },
@@ -431,11 +459,13 @@ const App = (window.App = {
     if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) {
       // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
       const bars = (p.current_files || []).length > 0;   // 파일별 막대에 이미 보이면 아래 줄은 짧게
-      $("pNote").textContent = (p.state === "listing" ? "찾는 중: " : "검사 중: ") + p.current +
+      // 파일별 막대가 보이면 같은 내용인 '검사 중: 경로' 줄은 숨겨 결과 칸을 넓게 (D-100). 전체 경로는 막대에 마우스를 올리면.
+      $("pNote").textContent = bars ? "" : (p.state === "listing" ? "찾는 중: " : "검사 중: ") + p.current +
         (!bars && p.current_secs >= 3 ? ` (${secText(p.current_secs)}째)` : "") + (!bars && p.current_detail ? ` — ${p.current_detail}` : "") + (p.in_progress > 1 ? ` 외 ${fmt(p.in_progress - 1)}개 함께 검사 중` : "");
     }
     renderFileBars(p.state === "scanning" || p.state === "paused" ? p.current_files : [], p.state === "paused");
-    if (p.unreadable_dirs) $("pNote").textContent += ` · 열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
+    if (p.unreadable_dirs) $("pNote").textContent += `${$("pNote").textContent ? " · " : ""}열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
+    $("pNote").hidden = !$("pNote").textContent;
     if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },
   async onDone(summary) {

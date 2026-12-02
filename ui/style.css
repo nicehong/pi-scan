@@ -124,10 +124,13 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 /* 파일별 진행 막대 (사용자 요청 2026-12-02, D-97): 큰 파일이 실제로 진행 중인지 보이게 */
 .pfiles { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
 .pf { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
-.pf-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-line { display: flex; gap: 8px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
+.pf-name { font-weight: 600; font-size: 13px; flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .pf-pct { font-size: 13px; font-variant-numeric: tabular-nums; }
-.pf .bar { grid-column: 1 / -1; height: 6px; }
-.pf-note { grid-column: 1 / -1; font-size: 12px; color: var(--muted, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf .bar { grid-column: 1 / -1; height: 5px; }
+.pf-note { font-size: 12px; color: var(--muted, inherit); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pfiles.collapsed { padding: 5px 10px; }
+.pf-sum { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pf-live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--ok); vertical-align: 1px; animation: pulse 1.2s infinite ease-in-out; }
 .pf-live.slow { background: var(--warn); animation: none; }
 .pf-live.stuck { background: var(--danger); animation: none; }

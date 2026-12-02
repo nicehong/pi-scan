@@ -277,10 +277,12 @@ class FileProgress:
     def __init__(self, local=None, box=None):
         self.local, self.box, self.last = local, box, 0.0
         self.t0 = time.time()
-        self.rec = {"frac": None, "text": "", "segs": 0, "at": time.time()}
+        self.rec = {"frac": None, "text": "", "where": "", "segs": 0, "at": time.time()}
 
-    def __call__(self, frac=None, text=None, segs=None, force=False):
+    def __call__(self, frac=None, text=None, segs=None, force=False, where=None):
         now = time.time()
+        if where is not None:
+            self.rec["where"] = where             # 압축·첨부 안에서 지금 읽는 파일 이름 (화면에서 마우스를 올리면, D-100)
         if frac is not None:
             self.rec["frac"] = max(0.0, min(1.0, float(frac)))
         if text is not None:
@@ -298,13 +300,15 @@ class FileProgress:
                 self.box = None                       # 주 프로세스가 끝났거나 연결이 끊김 — 알림만 그만둔다
 
 
-def scaled_progress(progress, k: int, n: int, label: str):
-    """압축 안 k번째(0부터) 파일의 진행을 전체 진행(k+f)/n 으로 바꿔 알리는 함수."""
+def scaled_progress(progress, k: int, n: int, label: str, name: str = ""):
+    """압축 안 k번째(0부터) 파일의 진행을 전체 진행(k+f)/n 으로 바꿔 알리는 함수.
+    설명은 짧게 '1/4 › 3/6 › 16/36쪽', 안의 파일 이름은 where 로 따로 ('a.zip › 문서.pdf', D-100)."""
     if progress is None:
         return None
 
-    def f(frac=None, text=None, segs=None, force=False):
-        progress(frac=(k + (frac or 0.0)) / max(1, n), text=f"{label}" + (f" — {text}" if text else ""), segs=segs, force=force)
+    def f(frac=None, text=None, segs=None, force=False, where=None):
+        progress(frac=(k + (frac or 0.0)) / max(1, n), text=label + (f" › {text}" if text else ""), segs=segs, force=force,
+                 where=name + (f" › {where}" if where else "") if name else where)
     return f
 
 
@@ -689,7 +693,8 @@ class Scanner:
                     else:
                         r = e["recs"][0] if e["recs"] else {}
                         frac, text, t0 = r.get("frac"), r.get("text", ""), e["t0"]
-                    out.append({"path": p, "frac": frac, "text": text, "since": t0, "at": at})
+                    where = " · ".join(r.get("where", "") for r in e["recs"] if r.get("where"))
+                    out.append({"path": p, "frac": frac, "text": text, "where": where, "since": t0, "at": at})
                 return out
 
             def part_done(job, res):
@@ -811,10 +816,11 @@ class Scanner:
         if active:
             src = getattr(self, "cur_files", None)
             if src is None and self.current and d:
-                src = [{"path": self.current, "frac": d.get("frac"), "text": d.get("text", ""),
+                src = [{"path": self.current, "frac": d.get("frac"), "text": d.get("text", ""), "where": d.get("where", ""),
                         "since": self.current_since, "at": d.get("at", self.current_since)}]
             for e in (src or [])[:4]:
                 files.append({"name": os.path.basename(e["path"]), "frac": e.get("frac"), "text": e.get("text", ""),
+                              "where": e.get("where", ""),
                               "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
                 "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)

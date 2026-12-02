@@ -150,8 +150,9 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             inner_settings = settings
             if prog is not None:                     # 안의 파일 진행을 압축 전체 진행으로 바꿔 알림 (D-97)
                 from ..scanner import scaled_progress
-                prog(frac=pos / max(1, n_mine), text=f"{pos + 1}/{n_mine}번째 파일")
-                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, n_mine, f"{pos + 1}/{n_mine}번째 파일"))
+                nm = member_name(info)
+                prog(frac=pos / max(1, n_mine), text=f"{pos + 1}/{n_mine}", where=nm)
+                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, n_mine, f"{pos + 1}/{n_mine}", nm))
             if root:
                 state["rid"] = 0                     # 안의 파일마다 레코드 번호를 새로 (나눠 검사해도 같은 번호)
                 if stats is not None and report is not None:

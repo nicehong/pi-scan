@@ -103,7 +103,7 @@ def _attachments(items, settings: dict, rid_start: int):
                 if settings.get("_progress") is not None:     # 첨부 진행을 메일 전체 진행으로 (D-97)
                     from ..scanner import scaled_progress
                     m = min(len(items), MAX_ATTACH)
-                    sub = dict(settings, _progress=scaled_progress(settings["_progress"], n, m, f"첨부 {n + 1}/{m}"))
+                    sub = dict(settings, _progress=scaled_progress(settings["_progress"], n, m, f"첨부 {n + 1}/{m}", name))
                 inner = extract_archive(tmp, sub, prefix=pref) if ext in ARCHIVE_EXT else EXTRACTORS[ext](tmp, sub)
                 c = 0
                 for seg in inner:

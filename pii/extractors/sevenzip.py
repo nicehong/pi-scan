@@ -143,8 +143,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             inner_settings = settings
             if prog is not None:
                 from ..scanner import scaled_progress
-                prog(frac=pos / len(chosen), text=f"{pos + 1}/{len(chosen)}번째 파일")
-                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, len(chosen), f"{pos + 1}/{len(chosen)}번째 파일"))
+                prog(frac=pos / len(chosen), text=f"{pos + 1}/{len(chosen)}", where=inner)
+                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, len(chosen), f"{pos + 1}/{len(chosen)}", inner))
             tmp = os.path.realpath(os.path.join(out, raw))
             if not tmp.startswith(root + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
                 note(inner, "꺼내지 못함")

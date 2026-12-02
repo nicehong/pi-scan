@@ -24,10 +24,40 @@ class Reporter(unittest.TestCase):
         p = FileProgress(d)
         p(frac=0.5, text="3/6쪽")
         self.assertEqual((d["frac"], d["text"]), (0.5, "3/6쪽"))
-        s = scaled_progress(p, 1, 4, "2/4번째 파일")      # 압축 안 둘째 파일의 절반 → 전체 (1 + 0.5) / 4
+        s = scaled_progress(p, 1, 4, "2/4", "영상.mp4")      # 압축 안 둘째 파일의 절반 → 전체 (1 + 0.5) / 4
         s(frac=0.5, text="화면 00:01:00")
         self.assertAlmostEqual(d["frac"], 0.375)
-        self.assertEqual(d["text"], "2/4번째 파일 — 화면 00:01:00")
+        self.assertEqual(d["text"], "2/4 › 화면 00:01:00")       # 설명은 짧게, 이름은 따로 (D-100)
+        self.assertEqual(d["where"], "영상.mp4")
+
+    def test_nested_zip_label(self):
+        """압축 안 압축 안 PDF: '1/2 › 2/3 › …' 처럼 단계별 번호만, 이름은 where 에 (사용자 제보 2026-12-02)."""
+        import io
+        import zipfile
+        from pii.scanner import scan_file
+        d = tempfile.mkdtemp()
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as z:
+            for i in range(3):
+                z.writestr(f"메모{i}.txt", "연락처 010-5234-5678\n" * 50)
+        outer = os.path.join(d, "바깥.zip")
+        with zipfile.ZipFile(outer, "w") as z:
+            z.writestr("처음.txt", "내용\n")
+            z.writestr("안쪽.zip", inner.getvalue())
+        seen = []
+
+        class Rec(dict):
+            def update(self, r):
+                seen.append((r.get("text"), r.get("where"), r.get("frac")))
+                super().update(r)
+        scan_file(outer, dict(cfg.defaults(), _sub_progress=Rec()))
+        texts = [t for t, _, _ in seen]
+        self.assertIn("2/2 › 3/3", texts)
+        self.assertNotIn("번째 파일", " ".join(t or "" for t in texts))
+        self.assertIn("안쪽.zip › 메모2.txt", [w for _, w, _ in seen])
+        fr = [f for _, _, f in seen if f is not None]
+        self.assertEqual(fr, sorted(fr))                       # 진행 정도는 뒤로 가지 않음
+        shutil.rmtree(d, ignore_errors=True)
 
     def test_box_only_for_slow_files(self):
         box = {}
