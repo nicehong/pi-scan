@@ -132,12 +132,76 @@ async function init() {
     [1, 2, 4, 8].map((n) => `<option value="${n}">작업자 ${n}개${n === 1 ? " (PC 부담 최소)" : ""}</option>`).join("");
   $("ocrNote").textContent = info.ocr_ready ? "글자 인식 프로그램 준비됨" : "글자 인식 프로그램을 찾지 못했습니다. 이미지 파일은 '검사 못함'으로 표시됩니다. 다시 설치해 주세요.";
   renderHelp();
+  initUpdHelp().catch(() => {});
   renderSetSummary();
   try { S.drives = await call("list_drives"); } catch (_) { S.drives = []; }
   renderTargets();
   renderLastBox(info.last_result);
   layout("start");
+  setTimeout(updateOnStart, 1500);              // 새 버전 알림은 화면이 뜬 뒤 뒤에서 (D-99)
   const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
+}
+
+// ------------------------------------------------------------------ 새 버전 알림 (D-99, 사용자 결정 2026-12-02)
+// 받기만 하고 보내는 정보 없음, 설치는 사람이 직접. 처음 실행 때 사용 여부를 묻고, 켜면 켤 때 하루 한 번 확인.
+const fmtDate = (t) => new Date(t * 1000).toLocaleString("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+function updBar(html, crit) { const b = $("updBar"); b.innerHTML = html; b.classList.toggle("crit", !!crit); b.hidden = !html; }
+async function setUpdPref(on) {
+  await call("set_update_pref", on);
+  S.settings.update_check = !!on;                // 설정 저장 때 되돌아가지 않게 화면 쪽 값도 맞춤
+  $("updPref").checked = !!on;
+}
+async function updateOnStart() {
+  try {
+    if (S.settings.update_check === null || S.settings.update_check === undefined) {
+      updBar(`<span><b>새 버전 알림을 받을까요?</b> 켜면 프로그램을 켤 때 하루 한 번 GitHub 에서 버전 번호와 바뀐 점만 받아 옵니다. 검사 내용·PC 정보는 보내지 않고, 설치는 직접 합니다.</span>
+        <span class="grow"></span><button class="btn primary sm" id="updYes">알림 받기</button><button class="btn sm" id="updNo">받지 않기</button>`);
+      $("updYes").onclick = async () => { await setUpdPref(true); updBar(""); showUpdate(await call("check_update", true), false); };
+      $("updNo").onclick = async () => { await setUpdPref(false); updBar(""); toast("새 버전 알림을 끕니다. 도움말 › 버전·새 버전 알림에서 다시 켤 수 있습니다", 5000); };
+      return;
+    }
+    if (S.settings.update_check) showUpdate(await call("check_update", false), false);
+  } catch (_) { /* 알림은 부가 기능 — 실패해도 조용히 */ }
+}
+function showUpdate(r, manual) {
+  renderUpdHelp(r);
+  if (!r || r.status !== "new" || (!manual && r.skipped)) return;
+  const notes = (r.notes || []).length ? `<ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+  updBar(`<span><b>${r.critical ? "중요 수정 — " : ""}새 버전 ${esc(r.version)}이 나왔습니다</b> (지금 ${esc(r.current)}${r.date ? ` · ${esc(r.date)} 공개` : ""})${notes}</span>
+    <span class="grow"></span><button class="btn primary sm" id="updOpen">내려받기 페이지 열기</button>
+    <button class="btn sm" id="updSkip">이 버전 건너뛰기</button><button class="btn sm" id="updClose" aria-label="알림 닫기">닫기</button>`, r.critical);
+  $("updOpen").onclick = () => call("open_release_page", r.page);
+  $("updSkip").onclick = async () => { await call("skip_update", r.version); S.settings.update_skip = r.version; updBar(""); toast(`${r.version} 알림을 더는 보이지 않습니다. 도움말에서 직접 확인할 수 있습니다`, 5000); };
+  $("updClose").onclick = () => updBar("");
+}
+function renderUpdHelp(r) {
+  if (!S.info) return;
+  $("updCur").textContent = S.info.version;
+  $("updPref").checked = S.settings.update_check === true;
+  if (r && r.checked_at) {
+    $("updLast").textContent = `마지막 확인 ${fmtDate(r.checked_at)} — ` + (r.status === "new" ? `새 버전 ${r.version} 있음` : r.status === "latest" ? "최신 버전입니다" : "확인할 수 없음");
+  } else if (!r) $("updLast").textContent = "아직 확인하지 않음";
+}
+async function initUpdHelp() {
+  const st = await call("update_status");
+  renderUpdHelp(st.last || null);
+  $("updPref").onchange = () => setUpdPref($("updPref").checked);
+  $("btnUpdNow").onclick = async () => {
+    $("updMsg").textContent = "확인 중…";
+    const r = await call("check_update", true);
+    $("updMsg").innerHTML = r.status === "new" ? `새 버전 <b>${esc(r.version)}</b>이 있습니다. 위쪽 알림에서 내려받기 페이지를 열 수 있습니다.`
+      : r.status === "latest" ? `최신 버전입니다 (${esc(r.version)}).` : esc(r.message || "확인할 수 없음");
+    showUpdate(r, true);
+  };
+  $("btnUpdVerify").onclick = async () => {
+    $("updMsg").textContent = "설치 파일을 고르세요…";
+    const r = await call("verify_installer");
+    if (!r || r.cancelled) { $("updMsg").textContent = ""; return; }
+    if (r.error) { $("updMsg").textContent = r.error; return; }
+    $("updMsg").innerHTML = r.ok
+      ? `<span class="good">일치</span> — ${esc(r.name)} 는 최신 릴리스에 적힌 값과 같습니다. (내려받다 깨지지 않았음을 확인한 것이며, 같은 곳에서 받은 값끼리의 비교라 배포 계정이 뚫린 경우까지 막지는 못합니다.)`
+      : `<span class="bad">확인 안 됨</span> — ${esc(r.name || "")}: ${esc(r.reason || "")}`;
+  };
 }
 
 // 설정 › 파일 형식 (D-48)

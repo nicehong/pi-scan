@@ -86,6 +86,8 @@ DEFAULTS = {
     "video_frames": True,                 # 동영상 화면 속 글자 (글자 인식, 느림)
     "video_frame_interval": 2,            # 화면 뽑는 간격(초)
     "video_max_frames": 600,              # 영상 1개당 글자 인식 상한(장)
+    "update_check": None,                 # 새 버전 알림 (D-99): None = 아직 묻지 않음(처음 실행 때 물음), True 켬, False 끔
+    "update_skip": "",                    # [이 버전 건너뛰기]로 고른 버전 — 그 버전은 켤 때 알리지 않음
 }
 
 
@@ -107,6 +109,10 @@ def normalize(s: dict | None) -> dict:
             out["csv"].update({kk: vv for kk, vv in v.items() if kk in out["csv"]})
         else:
             out[k] = v
+    if out["update_check"] not in (None, True, False):
+        out["update_check"] = None
+    if not isinstance(out["update_skip"], str) or len(out["update_skip"]) > 20:
+        out["update_skip"] = ""
     if out["theme"] not in ("auto", "light", "dark"):
         out["theme"] = "auto"
     if out["file_groups"] is not None:

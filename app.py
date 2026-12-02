@@ -30,6 +30,10 @@ from pii.extractors import FILE_GROUPS, SUPPORTED_EXT  # noqa: E402
 from pii.legal_basis import (CATEGORIES, DISCLAIMER, GUIDANCE, LAW_BASE_DATE, LAW_TABLE,  # noqa: E402
                              LAW_VERSIONS, TYPE_BASIS)
 from pii.scanner import Scanner  # noqa: E402
+from pii import update as upd  # noqa: E402
+import logging  # noqa: E402
+
+log = logging.getLogger("pi-scan")
 
 for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 출력 (Windows cp1252 대응)
     if _s is not None and hasattr(_s, "reconfigure"):
@@ -63,6 +67,7 @@ class Api:
         self._save_lock = threading.Lock()   # 지난 결과 보관은 뒤에서, 연달은 요청은 한 번으로 묶음
         self._save_pending = False
         self._save_thread = None
+        self._update_url = upd.LATEST_URL     # 새 버전 알림이 읽는 주소 (시험에서만 바꿈, D-99)
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):
@@ -183,6 +188,71 @@ class Api:
             self._flush_save(10.0)       # 하던 보관은 마치고 닫음(원자적 저장이라 멈춰도 앞 보관본은 그대로)
         except Exception:
             pass
+
+    # ---------------------------------------------------------------- 새 버전 알림 (D-99)
+    def update_status(self):
+        """도움말·처음 묻기용: 설정값, 현재 버전, 마지막 확인 결과."""
+        s = cfg.load()
+        st = upd.load_state()
+        return {"pref": s.get("update_check"), "skip": s.get("update_skip", ""), "current": VERSION,
+                "last_check": st.get("last_check"), "last": st.get("last")}
+
+    def check_update(self, manual=False):
+        """manual=False(켤 때): 켜 둔 경우만, 하루에 한 번만. manual=True([새 버전 확인] 버튼): 설정과 관계없이 지금."""
+        s = cfg.load()
+        if not manual:
+            if s.get("update_check") is not True or not upd.due(upd.load_state().get("last_check")):
+                return {"status": "not_checked"}
+        res = upd.check(VERSION, self._update_url, s.get("update_skip", ""))
+        if res.get("status") == "error":
+            log.info("update check: error %s", res.get("kind", ""))
+        else:
+            log.info("update check: %s latest=%s", res["status"], res.get("version", ""))
+        return res
+
+    def set_update_pref(self, on):
+        s = cfg.load()
+        s["update_check"] = bool(on)
+        cfg.save(s)
+        return {"ok": True, "pref": s["update_check"]}
+
+    def skip_update(self, version):
+        s = cfg.load()
+        s["update_skip"] = str(version or "")[:20]
+        cfg.save(s)
+        return {"ok": True}
+
+    def open_release_page(self, url):
+        """기본 브라우저로 릴리스 페이지만 연다 (파일을 직접 받거나 실행하지 않음)."""
+        url = str(url or "")
+        if not url.startswith(upd.PAGE_PREFIX) or any(c in url for c in "\"'<> \n\r\t\\"):
+            return {"ok": False, "error": "릴리스 페이지 주소가 아닙니다"}
+        import webbrowser
+        webbrowser.open(url)
+        return {"ok": True}
+
+    def verify_installer(self):
+        """[설치 파일 확인]: 받은 설치 파일을 골라 SHA-256 을 최신 릴리스에 적힌 값과 비교."""
+        if self._window is not None:
+            types = ("PI-Scan 설치 파일 (*.exe;*.zip)", "모든 파일 (*.*)")
+            r = self._window.create_file_dialog(_dialog_type("open"), allow_multiple=False, file_types=types)
+            paths = list(r or [])
+        else:
+            paths = self._tk("files")
+        if isinstance(paths, dict):
+            return paths
+        if not paths:
+            return {"cancelled": True}
+        known = ((upd.load_state().get("last") or {}).get("sha256")) or {}
+        if not known:
+            try:
+                known = upd.fetch(self._update_url).get("sha256") or {}
+            except Exception:
+                return {"ok": False, "reason": "최신 릴리스 정보를 받지 못해 비교할 수 없습니다 (인터넷 연결 확인)"}
+        try:
+            return upd.verify_installer(paths[0], known)
+        except OSError as e:
+            return {"ok": False, "reason": f"파일을 읽지 못함 ({type(e).__name__})"}
 
     # ---------------------------------------------------------------- 대화상자
     def pick_files(self):

@@ -244,6 +244,14 @@ button.kpi:hover, .kpi.ksplit:hover { border-color: var(--accent); }
 .callout .lab { flex: none; font-size: 12px; font-weight: 700; border-radius: 5px; padding: 1px 7px; background: var(--danger-soft); color: var(--danger); margin-top: 2px; }
 .callout .lab.info { background: var(--surface); color: var(--accent); }
 .callout .law { color: var(--muted); font-size: 12px; }
+/* 새 버전 알림 띠 (D-99) */
+.updbar { flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 20px; background: var(--info-soft); border-bottom: 1px solid var(--line); font-size: 13px; }
+.updbar.crit { background: var(--warn-soft); border-bottom-color: var(--warn-line); }
+.updbar .grow { flex: 1 1 auto; }
+.updbar ul { margin: 2px 0 0; padding-left: 18px; }
+.updhelp .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.updhelp .bad { color: var(--danger); font-weight: 600; }
+.updhelp .good { color: var(--ok); font-weight: 600; }
 .notice { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 16px; line-height: 1.75; }
 .notice.info { border-color: var(--info); background: var(--info-soft); }
 .kgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }

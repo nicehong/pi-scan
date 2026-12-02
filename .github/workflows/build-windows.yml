@@ -93,4 +93,8 @@ jobs:
           $all = $setups + @((Resolve-Path $zip).Path)
           $lines = foreach ($f in $all) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
           $lines | Set-Content -Encoding utf8 SHA256SUMS.txt
-          gh release upload $env:TAG @all SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
+          # 새 버전 알림이 읽는 latest.json (D-99): 버전·바뀐 점(릴리스 설명 글의 글머리 5줄)·파일별 SHA-256
+          gh release view $env:TAG --json body --jq .body --repo $env:GITHUB_REPOSITORY | Set-Content -Encoding utf8 release_body.md
+          python tools/make_latest_json.py --tag $env:TAG --sums SHA256SUMS.txt --body release_body.md -o latest.json
+          if ($LASTEXITCODE -ne 0) { throw "latest.json 만들기 실패" }
+          gh release upload $env:TAG @all SHA256SUMS.txt latest.json --clobber --repo $env:GITHUB_REPOSITORY
