@@ -150,12 +150,15 @@
       </div>
       <label class="search"><span class="sr">파일 이름 검색</span>
         <input type="search" id="fileSearch" placeholder="파일 이름·경로 검색"></label>
+      <div class="lsort"><label for="listSort">정렬</label>
+        <select id="listSort"><option value="">위험도 높은 순</option><option value="count">검출 많은 순</option><option value="name">이름 순</option><option value="folder">폴더 순</option></select></div>
       <div class="list" id="fileList"></div>
       <div class="list-foot muted small" id="fileFoot"></div>
     </aside>
     <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-label="파일 목록 너비 조절 (왼쪽·오른쪽 화살표)" tabindex="0"
          title="끌어서 파일 목록 너비를 조절합니다 · 두 번 누르면 기본 너비"></div>
     <main class="pane" id="pane" tabindex="-1"></main>
+    <button class="btn totop" id="toTop" hidden title="결과 칸 맨 위로">▲ 맨 위로</button>
   </div>
 
   <footer class="statusbar">

@@ -247,7 +247,7 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 .filters select, .filters input { height: 32px; }
 .filters .count { margin-left: auto; }
 
-.tbl { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.tbl { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: clip; }   /* clip: 안의 표 제목을 위에 고정할 수 있게 (hidden 이면 고정 안 됨, 0.5.27) */
 .tbl .th, .tbl .tr { display: grid; grid-template-columns: 112px 128px minmax(0, 1fr) 160px minmax(0, 1.1fr); align-items: center; padding: 9px 14px; gap: 8px; }
 .tbl.all .th, .tbl.all .tr { grid-template-columns: 112px 120px minmax(0, 1.4fr) 150px minmax(0, 1fr); }
 /* 파일별로 묶은 발견 위치 (D-118 ⑤): 파일 머리줄에만 [파일 위치]·[파일 열기]·[파일 상세]·[조치 ▾] (D-119) */
@@ -405,3 +405,27 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .vidopts .vidframe input { width: 80px; }
 .vidopts .muted.small { margin: 6px 0 0; }
 .pnotice.ocrline span .btn { margin-left: 4px; }
+
+/* 0.5.27 쪽 나누기·머리줄 펼침·위에 고정 (사용자 결정 2026-12-02) */
+.pager { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+#pgBot .pager { border-bottom: 0; border-top: 1px solid var(--line); }
+.pager .pg-mid { display: flex; gap: 4px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.pager .pg { min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 6px; background: var(--surface); font-size: 13px; cursor: pointer; }
+.pager .pg.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+.pager .pg[disabled] { opacity: .4; cursor: default; }
+.pager .pg-gap { padding: 0 4px; color: var(--muted); }
+.pager .pg-cnt { justify-self: end; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pager .pg-now { font-size: 13px; padding: 0 6px; }
+.pager.compact { padding: 6px 10px; border: 0; }
+.list-foot .pager { border-top: 1px solid var(--line); }
+.lsort { display: flex; gap: 6px; align-items: center; padding: 0 12px 8px; font-size: 12px; color: var(--muted); }
+.lsort select { height: 28px; font-size: 12px; }
+.fhead { cursor: pointer; flex-wrap: nowrap; }
+.fhead:hover { background: var(--accent-soft); }
+.fhead .fh-meta { flex: 1 1 200px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fhead .fh-name { flex: 0 1 auto; max-width: 42%; }
+.fhead .fh-btns { flex: none; }
+.fmore { padding: 8px 14px 10px 46px; border-bottom: 1px solid var(--line); }
+.filters.sticky { position: sticky; top: -16px; z-index: 6; background: var(--bg); padding-top: 8px; padding-bottom: 8px; }
+.totop { position: fixed; right: 28px; bottom: 52px; z-index: 25; border-radius: 18px; box-shadow: var(--shadow); }
+@media (max-width: 1180px) { .fhead { flex-wrap: wrap; } .fhead .fh-name { max-width: none; } }

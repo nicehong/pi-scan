@@ -90,7 +90,7 @@ function toast(msg, ms = 3000) {
 
 const S = {
   info: null, settings: null, view: "start", targets: [], drives: [], scanning: false, paused: false,
-  summary: null, files: [], tab: "all", search: "", listLimit: 300, sel: "summary",
+  summary: null, files: [], tab: "all", search: "", listPage: 1, sel: "summary",
   pane: { type: "", grade: "", text: "", offset: 0, total: 0 }, poll: null, lastFilesAt: 0, lastDone: -1,
 };
 
@@ -698,7 +698,21 @@ function renderFileList() {
   const q = S.search.toLowerCase();
   const list = S.files.filter((f) => inTab(f, S.tab) && (!q || f.path.toLowerCase().includes(q)) && (!S.listOnly || S.listOnly.idx.has(f.index)));
   S.visibleIdx = list.map((f) => f.index);
-  const shown = list.slice(0, S.listLimit);
+  // 정렬 (0.5.27): 기본은 엔진 순서(상태 → 위험도 → 검출 수) = '위험도 높은 순'
+  const srt = S.listSort || "";
+  if (srt === "count") list.sort((a, b) => b.total - a.total);
+  else if (srt === "name") list.sort((a, b) => a.name.localeCompare(b.name, "ko"));
+  else if (srt === "folder") list.sort((a, b) => a.path.localeCompare(b.path, "ko"));
+  S.visibleIdx = list.map((f) => f.index);
+  // 쪽 나누기 100개씩 — 오른쪽에서 다른 쪽의 파일을 열면 그 파일이 있는 쪽으로 넘어감
+  const LP = 100, lastP = Math.max(1, Math.ceil(list.length / LP));
+  if (typeof S.sel === "number" && S.sel !== S.listSelSeen) {
+    const at = list.findIndex((f) => f.index === S.sel);
+    if (at >= 0) S.listPage = Math.floor(at / LP) + 1;
+  }
+  S.listSelSeen = S.sel;
+  S.listPage = Math.min(Math.max(1, S.listPage || 1), lastP);
+  const shown = list.slice((S.listPage - 1) * LP, S.listPage * LP);
   const summaryItem = `<button class="fitem" data-sel="summary" aria-current="${S.sel === "summary"}">
       <span class="t"><span class="n">${S.scanning ? "검사 진행 요약" : "전체 결과 요약"}</span>
       <span class="s">${fmt(S.files.length)}개 파일${S.summary ? ` · 검출 ${fmt(S.summary.findings_total)}건` : ""}</span></span>
@@ -721,8 +735,7 @@ function renderFileList() {
       <span class="t"><span class="n">${esc(f.name)}${f.partial ? ` <span class="tag warn" title="${esc(partialShort(f.partial))}">⚠ 일부만 검사</span>` : ""}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
       <span class="badge b-${f.status}">${esc(badge)}</span></button></div>`;
   }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
-  $("fileFoot").innerHTML = list.length > shown.length ? `${fmt(shown.length)} / ${fmt(list.length)}개 표시 <button class="link" id="moreFiles">더 보기</button>` : "";
-  const mf = $("moreFiles"); if (mf) mf.onclick = () => { S.listLimit += 300; renderFileList(); };
+  $("fileFoot").innerHTML = lastP > 1 ? pagerHtml(S.listPage, lastP, (S.listPage - 1) * LP + 1, (S.listPage - 1) * LP + shown.length, list.length, "개", true) : "";
   renderSelBar();
 }
 function renderSelBar() {
@@ -742,8 +755,16 @@ $("selAll").onchange = () => {
   renderFileList();
 };
 $("btnSelClear").onclick = () => { S.picked.clear(); renderFileList(); };
-$("fileTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) { S.tab = b.dataset.tab; S.listLimit = 300; renderFileList(); } };
-let stmr; $("fileSearch").oninput = () => { clearTimeout(stmr); stmr = setTimeout(() => { S.search = $("fileSearch").value.trim(); S.listLimit = 300; renderFileList(); }, 200); };
+$("fileTabs").onclick = (e) => { const b = e.target.closest("[data-tab]"); if (b) { S.tab = b.dataset.tab; S.listPage = 1; renderFileList(); } };
+let stmr; $("fileSearch").oninput = () => { clearTimeout(stmr); stmr = setTimeout(() => { S.search = $("fileSearch").value.trim(); S.listPage = 1; renderFileList(); }, 200); };
+$("listSort").onchange = () => { S.listSort = $("listSort").value; S.listPage = 1; renderFileList(); };
+$("fileFoot").onclick = (e) => {
+  const b = e.target.closest("[data-page]"); if (!b || b.disabled) return;
+  S.listPage = +b.dataset.page; renderFileList(); $("fileList").scrollTop = 0;
+};
+// [맨 위로] (0.5.27): 결과 칸을 많이 내리면 오른쪽 아래에 보임
+$("pane").addEventListener("scroll", () => { $("toTop").hidden = $("pane").scrollTop < 400; }, { passive: true });
+$("toTop").onclick = () => $("pane").scrollTo({ top: 0, behavior: "smooth" });
 $("fileList").onchange = (e) => {
   const c = e.target.closest("[data-pick]"); if (!c) return;
   const i = +c.dataset.pick; c.checked ? S.picked.add(i) : S.picked.delete(i);
@@ -812,7 +833,7 @@ function bindNextSteps() {
 }
 function showOnly(label, files) {
   S.listOnly = { label, idx: new Set(files.map((f) => f.index)) };
-  S.tab = "all"; S.listLimit = 300;
+  S.tab = "all"; S.listPage = 1;
   renderFileList();
 }
 function runNextStep(act) {
@@ -859,18 +880,23 @@ async function renderSummaryPane() {
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
     <div class="tbl all"><div class="row wrap" style="padding:10px 14px;border-bottom:1px solid var(--line);row-gap:6px"><strong class="grow" style="white-space:nowrap">위험도 높은 발견 위치</strong>
       <span class="muted small" id="sumNote"></span>
+      ${single ? "" : `<button class="btn sm" data-foldall title="펼친 파일을 모두 접습니다">모두 접기</button>`}
       <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
       <div style="padding:8px 14px 0">${filtersHtml({ noGroup: true, byFile: !single })}</div>
-      ${tableHead(true)}<div id="rows"></div></div>`;
+      ${tableHead(true)}<div id="rows"></div><div id="sumMore"></div></div>`;
   // 요약에도 거름 상자 (D-118 ①): 위험도·등급·검토 결과·검색으로 20줄을 다시 뽑음. 파일별로 묶으면 파일마다 위험도 높은 3줄까지
   const reload = async () => {
-    const byFile = !single && S.byFile !== false, per = byFile ? 3 : 0;
-    const r = await call("get_findings", null, "", S.pane.grade || "", 0, 20, S.pane.text || "", true, S.pane.risk || "", S.pane.review || "",
-      single ? "" : byFile ? "byfile" : "risk", per);
+    // 위험도 높은 파일 20개(파일마다 3줄) — 첫 파일만 펼치고 나머지는 머리줄만 (사용자 결정 2026-12-02, 0.5.27)
+    const byFile = !single && S.byFile !== false, per = byFile ? SUM_PER_FILE : 0;
+    const r = await call("get_findings", null, "", S.pane.grade || "", 0, byFile ? SUM_FILES * SUM_PER_FILE : SUM_ROWS, S.pane.text || "", true,
+      S.pane.risk || "", S.pane.review || "", single ? "" : byFile ? "byfile" : "risk", per, 0, byFile ? SUM_FILES : 0);
     S.pane.lastFi = null;
     $("rows").innerHTML = rowsHtml(r.items, true, byFile, S.pane, per) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
+    if (byFile) openFirstFile();
     S.rows = r.items;
-    $("sumNote").textContent = `${single ? "앞 20줄" : byFile ? "위험도 높은 파일 순 · 파일마다 3줄까지" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)`
+    const restFiles = byFile ? Math.max(0, (r.total_files || 0) - SUM_FILES) : 0;
+    $("sumMore").innerHTML = restFiles ? `<div class="fmore">그 밖의 검출 파일 ${fmt(restFiles)}개 — <button class="btn sm" data-allrows>전체 발견 위치 보기</button></div>` : "";
+    $("sumNote").textContent = `${single ? `앞 ${SUM_ROWS}줄` : byFile ? `위험도 높은 파일 ${fmt(Math.min(SUM_FILES, r.total_files || 0))}개 · 머리줄을 누르면 펼치고 다시 누르면 접음 · 파일마다 ${SUM_PER_FILE}줄까지` : `위험도 높은 순 ${SUM_ROWS}줄`} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)`
       + (S.pane.risk === "ABC" && lowN ? ` · 낮은 위험도(D·E: IP 주소 등) ${fmt(lowN)}건은 빼고 보여 줌 — 위험도에서 '모든 위험도'를 고르면 함께 봅니다` : "");
   };
   bindPane();
@@ -878,7 +904,9 @@ async function renderSummaryPane() {
   bindNextSteps();
   await reload();
   // 전체 발견 위치는 모든 위험도로 (요약의 기본 'D·E 빼기'는 넘기지 않음 — 사용자가 고른 다른 위험도만 넘김)
-  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group, risk: S.pane.risk === "ABC" ? "" : S.pane.risk || "" }; renderPane(); };
+  const goAll = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, page: 1, group: !!S.pane.group, risk: S.pane.risk === "ABC" ? "" : S.pane.risk || "" }; renderPane(); };
+  const ar = $("btnAllRows"); if (ar) ar.onclick = goAll;
+  $("sumMore").onclick = (e) => { if (e.target.closest("[data-allrows]")) goAll(); };
 }
 function tableHead(all) {
   return `<div class="th"><span>등급</span><span>항목</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span></div>`;
@@ -975,14 +1003,14 @@ function fileHeadHtml(fi, shown) {
   const types = Object.entries(f.counts || {}).filter((e) => e[1] > 0)
     .sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1]).slice(0, 3)     // 위험도 높은 항목 먼저 (D-119 A3)
     .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
-  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [결과 상세]` : "";
+  const types2 = types.split(" · ").slice(0, 2).join(" · ");     // 머리줄은 한 줄로 짧게 (0.5.27)
   // 요약·전체 목록에서 바로 조치 (D-119): 파일 상세와 같은 조치 메뉴·확인 창. 조치를 마친 파일은 메뉴 없음
   const act = !S.scanning && f.status && f.status !== "removed" ? `<div class="menu-wrap"><button class="btn sm primary" id="fhAct-${fi}" data-fmenu-btn="${fi}" aria-haspopup="true" aria-expanded="false" title="이 파일을 암호화 보관·삭제·예외 처리합니다 (누르면 확인 창이 먼저 뜹니다)">조치 ▾</button>
         <div class="menu right" id="fhMenu-${fi}" data-fmenu="${fi}" role="menu" hidden>${actionMenu(f.status === "excepted", f.total ? fi : undefined)}</div></div>` : "";
-  return `<div class="fhead" data-fhead="${fi}">
-      <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="true" title="접기·펼치기">▾</button>
+  return `<div class="fhead" data-fhead="${fi}" title="머리줄을 누르면 펼치고, 다시 누르면 접습니다">
+      <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="false" aria-label="${esc(f.name || "")} 펼치기·접기">▸</button>
       <span class="fh-name" title="${esc(f.path || "")}"><b>${esc(f.name || "")}</b> <span class="muted small">${esc(dirName(f.path || ""))}</span></span>
-      <span class="fh-meta small">검출 ${fmt(f.total || 0)}건${types ? ` · ${types}` : ""}${f.max_risk ? ` · 최고 위험도 ${esc(f.max_risk)}` : ""}${more}</span>
+      <span class="fh-meta small" title="검출 ${fmt(f.total || 0)}건${types ? ` · ${esc(types)}` : ""}">검출 ${fmt(f.total || 0)}건${f.max_risk ? ` · 최고 위험도 ${esc(f.max_risk)}` : ""}${types2 ? ` · ${types2}` : ""}</span>
       <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}" title="이 파일의 검사 결과(검출 전부)를 보고, 한 건씩 검토하거나 파일을 조치합니다">결과 상세</button>${act}</span></div>`;
 }
 function rowsHtml(items, all, byFile, st, perFile) {
@@ -992,13 +1020,18 @@ function rowsHtml(items, all, byFile, st, perFile) {
   if (perFile) for (const x of items) counts[x.file_index] = (counts[x.file_index] || 0) + 1;
   for (const x of items) {
     if (x.file_index !== st.lastFi) {
-      if (open) html += "</div>";
-      html += fileHeadHtml(x.file_index, perFile ? counts[x.file_index] : 0) + `<div class="fgrp" data-fgrp="${x.file_index}">`;
+      if (open) html += moreNote(st.lastFi) + "</div>";
+      html += fileHeadHtml(x.file_index, perFile ? counts[x.file_index] : 0) + `<div class="fgrp" data-fgrp="${x.file_index}" hidden>`;
       open = true; st.lastFi = x.file_index;
-    } else if (!open) { html += `<div class="fgrp" data-fgrp="${x.file_index}">`; open = true; }     // 앞 쪽에서 이어지는 같은 파일
+    } else if (!open) { html += `<div class="fgrp" data-fgrp="${x.file_index}" hidden>`; open = true; }     // 앞 쪽에서 이어지는 같은 파일
     html += rowHtml(x, all, true);
   }
-  return html + (open ? "</div>" : "");
+  return html + (open ? moreNote(st.lastFi) + "</div>" : "");
+  // 펼친 파일 맨 아래: 위험도 높은 몇 줄만 보였으면 나머지는 [결과 상세]로 (머리줄에서 옮김, 0.5.27)
+  function moreNote(fi) {
+    const n = counts[fi] || 0, f = S.files.find((y) => y.index === fi) || {};
+    return perFile && f.total > n ? `<div class="fmore muted small">위험도 높은 ${fmt(n)}줄까지만 보임 — 나머지 ${fmt(f.total - n)}건은 <button class="link" data-gofile="${fi}">결과 상세</button>에서</div>` : "";
+  }
 }
 function rowHtml(x, all, inGroup) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
@@ -1049,14 +1082,18 @@ function rowHtml(x, all, inGroup) {
 function bindPane() {
   const pane = $("pane");
   pane.onclick = async (e) => {
-    const ft = e.target.closest("[data-fhtoggle]");
-    if (ft) {                                  // 파일 머리줄 접기·펼치기 (D-118 ⑤)
+    const fhd = e.target.closest(".fhead");
+    if (fhd && (e.target.closest("[data-fhtoggle]") || !e.target.closest("button, a, input, .menu-wrap"))) {
+      // 파일 머리줄을 누르면 펼치고 다시 누르면 접음 — 다른 파일이 펼쳐져 있어도 그대로 둠(나란히 비교, 0.5.27)
       e.stopPropagation();
-      const open = ft.getAttribute("aria-expanded") !== "true";
-      ft.setAttribute("aria-expanded", String(open)); ft.textContent = open ? "▾" : "▸";
-      pane.querySelectorAll(`[data-fgrp="${ft.dataset.fhtoggle}"]`).forEach((g) => (g.hidden = !open));
+      const fi = fhd.dataset.fhead, t = fhd.querySelector("[data-fhtoggle]");
+      setFileOpen(fi, t.getAttribute("aria-expanded") !== "true");
       return;
     }
+    const fall = e.target.closest("[data-foldall]");
+    if (fall) { e.stopPropagation(); pane.querySelectorAll(".fhead").forEach((h) => setFileOpen(h.dataset.fhead, false)); fall.closest(".tbl").scrollIntoView({ block: "start" }); return; }
+    const pg = e.target.closest("[data-page]");
+    if (pg && !pg.disabled) { e.stopPropagation(); S.pane.page = +pg.dataset.page; await S.pane.loadPage(); const t = $("pgTop"); if (t) t.closest(".tbl").scrollIntoView({ block: "start" }); return; }
     const fo = e.target.closest("[data-folder]"), op = e.target.closest("[data-open]");
     if (fo || op) {
       e.stopPropagation();
@@ -1094,7 +1131,7 @@ function bindPane() {
       if (S.sel === "summary") { S.sel = "all"; }
       // 고른 항목이 위험도 거름 범위 밖이면 위험도 거름을 풂 (빈 결과가 되지 않게)
       const risk = cur && S.pane.risk && !S.pane.risk.includes(typeCat(cur)) ? "" : S.pane.risk;
-      S.pane = Object.assign({}, S.pane, { type: cur, offset: 0, risk });
+      S.pane = Object.assign({}, S.pane, { type: cur, offset: 0, page: 1, risk });
       return renderPane();
     }
     const row = e.target.closest("[data-row]");
@@ -1111,7 +1148,7 @@ function bindPane() {
 const RISK_OPTS = [["A", "매우 높음 (A 고유식별)"], ["AB", "높음 이상 (A·B)"], ["ABC", "보통 이상 (A·B·C)"]];
 const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).category || "");
 function filtersHtml(opt = {}) {
-  return `<div class="filters">
+  return `<div class="filters${opt.sticky ? " sticky" : ""}">
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -1119,7 +1156,7 @@ function filtersHtml(opt = {}) {
     ${opt.noGroup ? "" : `<label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>`}
     ${opt.sort ? `<label class="sr" for="fSort">정렬</label><select id="fSort" title="검출을 보여 주는 순서"><option value="">위치 순 (파일 앞에서부터)</option><option value="risk" ${S.fileOrder === "risk" ? "selected" : ""}>위험도 순 (높은 것부터)</option></select>` : ""}
     ${opt.byFile ? `<label class="check small" title="파일마다 머리줄을 두고 그 아래에 검출을 모읍니다. [파일 위치]는 파일마다 한 번 (끄면 위험도 순 한 줄 목록, [파일 위치]는 줄을 펼쳤을 때)"><input type="checkbox" id="fByFile" ${S.byFile !== false ? "checked" : ""}> 파일별로 묶기</label>` : ""}
-    <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
+    ${opt.foldAll ? `<button class="btn sm" data-foldall title="펼친 파일을 모두 접습니다">모두 접기</button>` : ""}</div>`;
 }
 function bindFilters(reload) {
   $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
@@ -1131,19 +1168,68 @@ function bindFilters(reload) {
   };
   if ($("fGroup")) $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
   if ($("fSort")) $("fSort").onchange = () => { S.fileOrder = $("fSort").value; reload(); };   // 다른 파일로 가도 고른 정렬 유지
-  if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; renderPane(); };   // 표 머리도 바뀜
+  if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; S.pane.page = 1; renderPane(); };   // 표 머리도 바뀜
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
 }
-async function loadRows(fileIndex, all, reset) {
-  if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; S.pane.lastFi = null; }
+// ------------------------------------------------------------------ 쪽 나누기 (0.5.27, 사용자 결정 2026-12-02)
+// 스크롤이 끝없이 길어지지 않게 [더 보기] 대신 게시판처럼 쪽 번호: '‹ 이전 1 2 3 … 23 다음 ›   1~100 / 2,215건'
+const ROWS_PER_PAGE = 100, FILES_PER_PAGE = 20, ALL_PER_FILE = 10;
+const SUM_FILES = 20, SUM_PER_FILE = 3, SUM_ROWS = 50;
+function pageList(cur, last) {
+  if (last <= 7) return Array.from({ length: last }, (_, i) => i + 1);
+  const out = [1];
+  for (let i = Math.max(2, cur - 1); i <= Math.min(last - 1, cur + 1); i++) out.push(i);
+  if (cur <= 3) out.push(2, 3, 4);
+  if (cur >= last - 2) out.push(last - 3, last - 2, last - 1);
+  out.push(last);
+  const u = [...new Set(out)].filter((n) => n >= 1 && n <= last).sort((a, b) => a - b), res = [];
+  u.forEach((n, i) => { if (i && n - u[i - 1] > 1) res.push(0); res.push(n); });
+  return res;
+}
+function pagerHtml(cur, last, from, to, total, unit, compact) {
+  if (!total) return "";
+  const nums = compact ? `<b class="pg-now">${fmt(cur)}/${fmt(last)}</b>`
+    : pageList(cur, last).map((n) => n ? `<button class="pg${n === cur ? " on" : ""}" data-page="${n}" ${n === cur ? 'aria-current="page"' : ""}>${fmt(n)}</button>` : `<span class="pg-gap">…</span>`).join("");
+  return `<div class="pager${compact ? " compact" : ""}"><span></span><span class="pg-mid">
+      <button class="pg" data-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""} aria-label="이전 쪽">‹${compact ? "" : " 이전"}</button>${nums}
+      <button class="pg" data-page="${cur + 1}" ${cur >= last ? "disabled" : ""} aria-label="다음 쪽">${compact ? "" : "다음 "}›</button></span>
+    <span class="pg-cnt">${fmt(from)}~${fmt(to)} / ${fmt(total)}${unit}</span></div>`;
+}
+// 파일 머리줄 펼침·접힘 (처음엔 첫 파일만 펼침)
+function setFileOpen(fi, open) {
+  document.querySelectorAll(`#pane [data-fhead="${fi}"]`).forEach((h) => {
+    h.classList.toggle("open", open);
+    const t = h.querySelector("[data-fhtoggle]"); t.setAttribute("aria-expanded", String(open)); t.textContent = open ? "▾" : "▸";
+  });
+  document.querySelectorAll(`#pane [data-fgrp="${fi}"]`).forEach((g) => (g.hidden = !open));
+}
+function openFirstFile() { const h = document.querySelector("#pane .fhead"); if (h) setFileOpen(h.dataset.fhead, true); }
+// 전체 발견 위치·결과 상세: 지금 쪽(S.pane.page)만 그림. 파일별로 묶으면 파일 20개씩, 아니면 100줄씩
+async function loadRows(fileIndex, all) {
   const byFile = all && S.byFile !== false;
-  const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
-    all ? (byFile ? "byfile" : "") : S.fileOrder === "risk" ? "risk" : "", byFile ? 10 : 0);       // 파일별 보기: 파일마다 위험도 높은 10줄까지(검출 많은 파일 하나가 목록을 다 차지하지 않게)
-  S.pane.offset += r.items.length; S.pane.total = r.total;
-  $("rows").insertAdjacentHTML("beforeend", rowsHtml(r.items, all, byFile, S.pane, byFile ? 10 : 0) || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
-  $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}${r.grouped ? "줄(묶음)" : "건"}`;
-  $("rowMore").hidden = S.pane.offset >= r.total;
+  let page = Math.max(1, S.pane.page || 1), r;
+  for (let tries = 0; tries < 2; tries++) {
+    r = byFile
+      ? await call("get_findings", null, S.pane.type, S.pane.grade, 0, FILES_PER_PAGE * ALL_PER_FILE, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
+        "byfile", ALL_PER_FILE, (page - 1) * FILES_PER_PAGE, FILES_PER_PAGE)
+      : await call("get_findings", fileIndex, S.pane.type, S.pane.grade, (page - 1) * ROWS_PER_PAGE, ROWS_PER_PAGE, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
+        all ? "" : S.fileOrder === "risk" ? "risk" : "", 0);
+    const units = byFile ? r.total_files || 0 : r.total, last = Math.max(1, Math.ceil(units / (byFile ? FILES_PER_PAGE : ROWS_PER_PAGE)));
+    if (page <= last) break;
+    page = last;                                // 조치·거름으로 줄어 지금 쪽이 비면 마지막 쪽으로
+  }
+  S.pane.page = page;
+  S.pane.lastFi = null;
+  $("rows").innerHTML = rowsHtml(r.items, all, byFile, S.pane, byFile ? ALL_PER_FILE : 0) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
+  if (byFile) openFirstFile();
+  const per = byFile ? FILES_PER_PAGE : ROWS_PER_PAGE, units = byFile ? r.total_files || 0 : r.total;
+  const last = Math.max(1, Math.ceil(units / per)), from = units ? (page - 1) * per + 1 : 0, to = Math.min(units, page * per);
+  const unit = byFile ? `개 파일 (${r.grouped ? "같은 값 묶음 " : "검출 "}${fmt(r.total_all || 0)}${r.grouped ? "줄" : "건"})` : r.grouped ? "줄(같은 값 묶음)" : "건";
+  $("pgTop").innerHTML = $("pgBot").innerHTML = pagerHtml(page, last, from, to, units, unit);
+  // 표 제목도 거름 상자 바로 아래에 고정 (거름 상자는 위에 고정, 0.5.27)
+  const fl = document.querySelector("#pane .filters.sticky"), th = document.querySelector("#pane .tbl .th");
+  if (fl && th) th.style.cssText = `position:sticky;top:${fl.offsetHeight - 16}px;z-index:5`;
 }
 
 async function renderAllPane() {
@@ -1151,15 +1237,14 @@ async function renderAllPane() {
   $("pane").innerHTML = `<div class="pane-head"><div class="ttl"><button class="link" id="backSum">← 전체 결과 요약</button>
       <div style="margin-top:6px"><strong>전체 발견 위치</strong></div><div class="path">${fmt(s.files_total)}개 파일 · 검출 ${fmt(s.findings_total)}건 · 파일 머리줄의 [파일 위치]로 탐색기에서 파일을 찾습니다</div></div></div>
     ${typeChips(s.by_type, S.pane.type, null, true)}
-    ${filtersHtml({ byFile: true })}
-    <div class="tbl all">${tableHead(true)}<div id="rows"></div>
-      <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
+    ${filtersHtml({ byFile: true, foldAll: S.byFile !== false, sticky: true })}
+    <div class="tbl all"><div id="pgTop"></div>${tableHead(true)}<div id="rows"></div><div id="pgBot"></div>
+      <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다${S.byFile !== false ? " · 파일 머리줄을 누르면 펼치고 다시 누르면 접습니다" : ""}</span></div></div>`;
   $("backSum").onclick = () => { S.sel = "summary"; renderFileList(); renderPane(); };
   bindPane();
-  const reload = () => loadRows(null, true, true);
-  bindFilters(reload);
-  $("rowMore").onclick = () => loadRows(null, true, false);
-  await reload();
+  S.pane.loadPage = () => loadRows(null, true);
+  bindFilters(() => { S.pane.page = 1; return loadRows(null, true); });     // 거름을 바꾸면 1쪽부터
+  await loadRows(null, true);                                               // 조치 뒤 다시 그릴 때는 보던 쪽 그대로
 }
 
 async function renderFilePane(index) {
@@ -1198,15 +1283,13 @@ async function renderFilePane(index) {
   const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(partialLong(f.partial))}</div>` : "";
   const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
   $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
-    filtersHtml({ sort: true }) +
-    `<div class="tbl">${tableHead(false)}<div id="rows"></div>
-      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>
-      <button class="btn sm" id="rowMore">더 보기</button></div></div>`;
+    filtersHtml({ sort: true, sticky: true }) +
+    `<div class="tbl"><div id="pgTop"></div>${tableHead(false)}<div id="rows"></div><div id="pgBot"></div>
+      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span></div></div>`;
   bindPane();
-  const reload = () => loadRows(index, false, true);
-  bindFilters(reload);
-  $("rowMore").onclick = () => loadRows(index, false, false);
-  await reload();
+  S.pane.loadPage = () => loadRows(index, false);
+  bindFilters(() => { S.pane.page = 1; return loadRows(index, false); });
+  await loadRows(index, false);
 }
 
 // ------------------------------------------------------------------ 조치·오탐 (D-31)

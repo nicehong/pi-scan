@@ -496,11 +496,12 @@ class Api:
         return self._scanner.top_findings(int(n))
 
     def get_findings(self, file_index=None, type_id="", grade="", offset=0, limit=60, text="", group=False, risk="",
-                     review="", order="", per_file=0):
+                     review="", order="", per_file=0, file_offset=0, file_limit=0):
         return self._scanner.get_findings(file_index, type_id or "", grade or "", int(offset or 0),
                                           int(limit or 60), text or "", order=order if order in ("risk", "byfile") else "file",
                                           group=bool(group), risk=risk or "", review=review or "",
-                                          per_file=int(per_file or 0))
+                                          per_file=int(per_file or 0), file_offset=int(file_offset or 0),
+                                          file_limit=int(file_limit or 0))
 
     def poll_events(self):
         """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js 로 바로 부름)."""

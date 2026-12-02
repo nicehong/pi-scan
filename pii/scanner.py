@@ -1444,7 +1444,7 @@ class Scanner:
 
     def get_findings(self, file_index=None, type_id: str = "", grade: str = "", offset: int = 0, limit: int = 60,
                      text: str = "", order: str = "file", group: bool = False, risk: str = "", review: str = "",
-                     per_file: int = 0) -> dict:
+                     per_file: int = 0, file_offset: int = 0, file_limit: int = 0) -> dict:
         """group=True: 같은 파일·같은 항목·같은 값을 한 줄로 묶고 위치를 모두 붙인다 (B-01 ①③).
         모든 줄에 '이 파일 안 같은 값 N곳', '같은 값이 있는 다른 파일'을 붙인다 (B-01 ②).
         거르기·정렬·묶기는 (파일, 번호)만으로 하고, 화면에 보낼 쪽의 줄만 사전으로 만든다 (D-79)."""
@@ -1455,6 +1455,7 @@ class Scanner:
         cats = set(RISK_LEVELS.get(risk, ""))         # 위험도 거름: "A" / "AB" / "ABC" (빈 값이면 모두)
         tl = text.lower() if text else ""
         refs = self._refs(files, type_id, cats, grade, tl, order, group, review)
+        total_all = len(refs)                          # 거름 조건에 맞는 전체 줄 수 (파일마다 줄이기 전)
         if per_file > 0:                               # 요약: 파일마다 앞 몇 줄만 (한 파일이 목록을 다 차지하지 않게)
             cnt: dict = {}
             kept = []
@@ -1464,6 +1465,18 @@ class Scanner:
                     cnt[fi] = cnt.get(fi, 0) + 1
                     kept.append(r)
             refs = kept
+        total_files = None
+        if file_limit > 0:                             # 파일 단위 쪽 나누기 (0.5.27): 파일 순서대로 file_offset 부터 file_limit 개
+            order_fi: list = []
+            seen_fi: set = set()
+            for r in refs:
+                fi = r >> 32
+                if fi not in seen_fi:
+                    seen_fi.add(fi)
+                    order_fi.append(fi)
+            total_files = len(order_fi)
+            want = set(order_fi[file_offset: file_offset + file_limit])
+            refs = [r for r in refs if (r >> 32) in want]
         total = len(refs)
         page = []
         for r in refs[offset: offset + limit]:
@@ -1494,7 +1507,10 @@ class Scanner:
             x["other_file_list"] = [{"index": i, "name": self.files[i]["name"], "count": per_file[i]}
                                     for i in sorted(others, key=lambda i: -per_file[i])[:5]]
             x.pop("vh", None)                                   # 값 지문은 화면에 보내지 않는다
-        return {"total": total, "offset": offset, "limit": limit, "items": page, "grouped": bool(group)}
+        out = {"total": total, "offset": offset, "limit": limit, "items": page, "grouped": bool(group)}
+        if total_files is not None:
+            out.update(total_files=total_files, file_offset=file_offset, file_limit=file_limit, total_all=total_all)
+        return out
 
     # ------------------------------------------------------------ 검출 값 보기 (D-45)
     REVEAL_CONTEXT = 30
