@@ -65,6 +65,8 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("****", text)                 # 가린 값도 넣지 않음
         self.assertNotIn("홍*동", text)
         self.assertLess(size, 1_500_000)               # 글꼴을 줄여 넣음
+        self.assertIn("검사 범위: 검사 못함 0개", text)   # 검사하지 못한 범위도 한 장에 (D-119 B6)
+        self.assertIn("일부만 검사 0개", text)
 
     def test_clean_and_empty(self):
         src = os.path.join(self.d, "src")

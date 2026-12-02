@@ -61,6 +61,19 @@ class _Sha:
         return self.value
 
 
+def partial_message(res: dict):
+    """'일부만 검사'인 파일의 안내 문구를 앞에 붙인다 (D-116 동영상 글자 인식 상한, D-119 B1 글자 인식 응답 없음)."""
+    pt = res.get("partial")
+    if not pt:
+        return
+    if pt.get("reason") == "ocr_timeout":
+        head = (f"⚠ 일부만 검사 — 글자 인식 응답 없음 {pt['count']}번(보안 프로그램이 글자 인식을 멈췄을 수 있음), "
+                "그 화면·쪽은 검사하지 않음")
+    else:
+        head = f"⚠ 일부만 검사 — {pt['at']} 이후 화면은 글자를 읽지 않음(글자 인식 상한 {pt['cap']}, 설정 › 파일 형식 › 동영상)"
+    res["message"] = head + (" · " + res["message"] if res.get("message") else "")
+
+
 def scan_file(path: str, settings: dict, control=None) -> dict:
     """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다.
     control: 같은 프로세스에서 검사할 때 일시 중지·중지를 파일 도중에도 반영하기 위한 Scanner (작업자 프로세스는 None)"""
@@ -147,6 +160,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         chk = settings.get("_checkpoint")
         progress = FileProgress(settings.get("_sub_progress"), settings.get("_progress_box"))
         progress(text="읽는 중", force=True)
+        ocr_stats: dict = {}                             # 글자 인식 응답 없음 수 (D-119 B1)
+        src_settings = dict(src_settings, _ocr_stats=ocr_stats)
         if chk is None and settings.get("_progress_box") is not None:
             chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
         src_settings = dict(src_settings, _progress=progress, _checkpoint=chk)
@@ -315,7 +330,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if is_part:                                        # 큰 파일의 한 부분 — 합칠 때 쓸 값
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
             res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
-                            "ocr_failed": zip_stats.get("ocr_failed"),
+                            "ocr_failed": zip_stats.get("ocr_failed"), "ocr_timeouts": ocr_stats.get("timeouts", 0),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
@@ -325,10 +340,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                                   + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
-        if res.get("partial"):
-            pt = res["partial"]
-            res["message"] = (f"⚠ 일부만 검사 — {pt['at']} 이후 화면은 글자를 읽지 않음(글자 인식 상한 {pt['cap']}, 설정 › 파일 형식 › 동영상)"
-                              + (" · " + res["message"] if res["message"] else ""))
+        if ocr_stats.get("timeouts") and not res.get("partial"):
+            # 글자 인식이 응답 없어 일부 화면·쪽·이미지를 읽지 못함 — '일부만 검사'로 (D-119 B1)
+            res["partial"] = {"reason": "ocr_timeout", "count": ocr_stats["timeouts"]}
+        partial_message(res)
     except CannotScan as e:
         res["status"] = "cannot"
         res["message"] = str(e)

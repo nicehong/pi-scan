@@ -248,7 +248,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res.pop("pii_file_reason", None)
     cap = int(settings.get("max_findings_per_file", 2000))
     segs = scanned = 0
-    report, findings, sens, rows, ocr_failed = [], [], set(), {}, None
+    report, findings, sens, rows, ocr_failed, timeouts = [], [], set(), {}, None, 0
     for r in parts:
         info = r["_part"]
         segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
@@ -257,6 +257,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.extend(r["findings"])
         for t, c in (info.get("rows") or {}).items():
             rows[t] = rows.get(t, 0) + c
+        timeouts += int(info.get("ocr_timeouts") or 0)
         if info.get("ocr_failed") and (ocr_failed is None or info["ocr_failed"][0] > ocr_failed[0]):
             ocr_failed = info["ocr_failed"]
         res["truncated"] = res["truncated"] or r["truncated"]
@@ -306,6 +307,10 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
                               + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
     if res["truncated"]:
         res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
+    if timeouts:                             # 부분 어딘가에서 글자 인식 응답 없음 (D-119 B1)
+        from .scanner import partial_message
+        res["partial"] = {"reason": "ocr_timeout", "count": timeouts}
+        partial_message(res)
     return done(_finish(res, 0))
 
 

@@ -199,8 +199,8 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 /* 목록 + 상세 */
 .split { flex: 1; min-height: 0; display: flex; }
 .filelist { width: var(--list-w, 360px); flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); }
-.tabs { display: flex; gap: 4px; padding: 10px 12px 6px; flex-wrap: wrap; }
-.tabs button { height: 30px; padding: 0 10px; border: 1px solid var(--line2); border-radius: 6px; background: var(--surface); font-size: 12px; }
+.tabs { display: flex; gap: 2px; padding: 10px 8px 6px; flex-wrap: wrap; }   /* 360px 폭에서 한 줄 (D-119 A4) */
+.tabs button { height: 30px; padding: 0 5px; white-space: nowrap; letter-spacing: -0.2px; border: 1px solid var(--line2); border-radius: 6px; background: var(--surface); font-size: 12px; }
 .tabs button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 .search { display: block; padding: 0 12px 8px; } .search input { width: 100%; height: 32px; }
 .list { flex: 1; overflow: auto; }
@@ -250,7 +250,7 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 .tbl { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
 .tbl .th, .tbl .tr { display: grid; grid-template-columns: 112px 128px minmax(0, 1fr) 160px minmax(0, 1.1fr); align-items: center; padding: 9px 14px; gap: 8px; }
 .tbl.all .th, .tbl.all .tr { grid-template-columns: 112px 120px minmax(0, 1.4fr) 150px minmax(0, 1fr); }
-/* 파일별로 묶은 발견 위치 (D-118 ⑤): 파일 머리줄에만 [파일 위치]·[파일 열기]·[이 파일만 보기] */
+/* 파일별로 묶은 발견 위치 (D-118 ⑤): 파일 머리줄에만 [파일 위치]·[파일 열기]·[파일 상세]·[조치 ▾] (D-119) */
 .fhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: var(--surface2); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); }
 .fhead .fh-toggle { border: 0; background: none; font-size: 14px; width: 22px; cursor: pointer; color: var(--muted, inherit); }
 .fhead .fh-name { min-width: 0; flex: 1 1 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -299,7 +299,7 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 .drawer.wide { width: 760px; }
 .drawer-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
 .drawer-head h2 { flex: 1; margin: 0; font-size: 18px; }
-.drawer-tabs { flex: none; display: flex; gap: 2px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.drawer-tabs { flex: none; display: flex; flex-wrap: wrap; gap: 2px; padding: 8px 16px 0; border-bottom: 1px solid var(--line); }   /* 탭이 많으면 두 줄로 — 화면 밖으로 밀리지 않게 (D-119 A1) */
 .drawer-tabs button { border: 0; background: none; padding: 8px 10px; color: var(--muted); border-bottom: 2px solid transparent; white-space: nowrap; }
 .drawer-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
 .drawer-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px; }
@@ -326,8 +326,20 @@ table.plain th { color: var(--muted); }
 
 .drop-overlay { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .drop-overlay div { border: 3px dashed var(--accent); background: var(--surface); color: var(--text); padding: 40px 60px; border-radius: 16px; font-size: 18px; font-weight: 700; }
-.toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 8px; opacity: 0; transition: .25s; pointer-events: none; z-index: 90; max-width: 80vw; }
+.toast { position: fixed; right: 20px; bottom: 44px;   /* 오른쪽 아래 — 결과 표·단추를 가리지 않게 (D-119 A5) */ background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 8px; opacity: 0; transition: .25s; pointer-events: none; z-index: 90; max-width: min(440px, 80vw); }
 .toast.show { opacity: 1; }
+
+/* 좁은 창: 요약 막대를 한 줄로 — 요약 칸은 작게, 저장 단추는 오른쪽 (D-119 A2) */
+@media (max-width: 1180px) {
+  .summarybar { gap: 10px 14px; padding: 8px 14px; }
+  .headline { flex-basis: 180px; } .headline strong { font-size: 15px; }
+  .kpis { gap: 4px; }
+  .kpi { min-width: 0; padding: 3px 7px; }
+  .kpi span { font-size: 12px; white-space: nowrap; }
+  .save-group { gap: 6px; } .save-group .btn { padding-left: 10px; padding-right: 10px; }
+  .wide-only { display: none; }
+  .kpi b { font-size: 15px; } .kpi b small { font-size: 12px; }
+}
 
 /* 맑은 고딕은 11px 이하에서 한글 획이 뭉개져 보여(Windows 점검으로 확인, D-46) 화면 글자는 12px 이상으로 쓴다 */
 @media (max-width: 960px) {

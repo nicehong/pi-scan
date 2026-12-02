@@ -577,12 +577,33 @@ const App = (window.App = {
 });
 
 // ------------------------------------------------------------------ 요약 막대
+// 검사 못함 사유의 내부 오류 이름('(InvalidDataError)' 등)은 화면 글에서 빼고 마우스를 올리면 보이게 (D-119 A6)
+const ERR_RE = /\s*\(((?:[a-z_]+\.)*(?:[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Timeout|Failure)|[A-Z][a-z]+[A-Z][A-Za-z0-9]*))\)/;
+function plainMsg(m) {
+  const g = ERR_RE.exec(m || "");
+  return g ? { text: (m.slice(0, g.index) + m.slice(g.index + g[0].length)).trim(), code: g[1] } : { text: m || "", code: "" };
+}
+function msgHtml(m) {
+  const p = plainMsg(m);
+  return p.code ? `<span title="오류 이름: ${esc(p.code)} (문의할 때 알려 주세요)">${esc(p.text)}</span>` : esc(p.text);
+}
+
+// '일부만 검사' 이유 (D-116 동영상 글자 인식 상한 · D-119 B1 글자 인식 응답 없음)
+function partialShort(p) {
+  return p.reason === "ocr_timeout" ? `글자 인식 응답 없음 ${p.count}번 — 그 화면·쪽은 읽지 않음` : `${p.at} 이후 화면은 글자를 읽지 않음`;
+}
+function partialLong(p) {
+  if (p.reason === "ocr_timeout")
+    return `글자 인식이 ${p.count}번 응답하지 않아(2분 넘게 끝나지 않음) 그 화면·쪽은 읽지 않았습니다. 보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있습니다 — 정보보안 담당자에게 확인한 뒤 이 파일을 다시 검사하세요.`;
+  return `${p.at} 이후 화면은 글자를 읽지 않았습니다(글자 인식 상한 ${p.cap || ""}). 끝까지 검사하려면 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 이 파일을 다시 검사하세요.`;
+}
+
 function renderSummaryBar() {
   const s = S.summary, found = s.files_detected + s.files_need_check;
   $("sEyebrow").textContent = (s.restored_at ? `보관해 둔 지난 결과 (${fmtWhen(s.restored_at)} 저장)` + (s.state === "cancelled" ? " · 중지한 검사" : "")
     : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
     (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "") +
-    (s.files_partial ? ` · ⚠ 일부만 검사한 동영상 ${fmt(s.files_partial)}개` : "");
+    (s.files_partial ? ` · ⚠ 일부만 검사한 파일 ${fmt(s.files_partial)}개` : "");
   $("sEyebrow").title = $("sEyebrow").textContent;     // 좁은 화면에서 줄임표로 잘리면 마우스를 올려 전체를 봄
   // 걸린 시간을 눈에 띄게 (사용자 제보 2026-12-02: 검사가 끝난 뒤 얼마나 걸렸는지 안 보임, D-97)
   const hm = (t) => new Date(t * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
@@ -641,9 +662,11 @@ function renderFileList() {
       <span class="badge b-summary">요약</span></button>`;
   const onlyChip = S.listOnly ? `<div class="listonly"><span>'${esc(S.listOnly.label)}' 파일 ${fmt(S.listOnly.idx.size)}개만 보는 중</span><button class="link" data-listonly-clear>모두 보기 ✕</button></div>` : "";
   $("fileList").innerHTML = onlyChip + summaryItem + shown.map((f) => {
-    const top = Object.entries(f.counts).sort((a, b) => b[1] - a[1])[0];
+    // 위험도 높은 항목을 먼저 (주민등록번호가 있으면 성명이 더 많아도 주민등록번호) — 같은 위험도면 많은 쪽 (D-119 A3)
+    const top = Object.entries(f.counts).filter((e) => e[1] > 0)
+      .sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1])[0];
     const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
-    const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? f.message
+    const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? plainMsg(f.message).text
       : `${dirName(f.path)}${typeName ? ` · ${typeName} ${fmt(top[1])}` : ""}${f.sensitive.length ? " · 민감정보 동반" : ""}`;
     const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.video ? "동영상" : f.protected ? "DRM·암호" : "검사 못함")
       : f.status === "excepted" ? "예외" : f.status === "removed" ? "조치 완료" : "없음";
@@ -652,7 +675,7 @@ function renderFileList() {
     return `<div class="frow${S.picked.has(f.index) ? " picked" : ""}">
       ${canPick ? `<label class="pick"><input type="checkbox" data-pick="${f.index}" ${S.picked.has(f.index) ? "checked" : ""} aria-label="${esc(f.name)} 선택"></label>` : ""}
       <button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
-      <span class="t"><span class="n">${esc(f.name)}${f.partial ? ` <span class="tag warn" title="${esc(f.partial.at)} 이후 화면은 글자를 읽지 않음">⚠ 일부만 검사</span>` : ""}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
+      <span class="t"><span class="n">${esc(f.name)}${f.partial ? ` <span class="tag warn" title="${esc(partialShort(f.partial))}">⚠ 일부만 검사</span>` : ""}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
       <span class="badge b-${f.status}">${esc(badge)}</span></button></div>`;
   }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
   $("fileFoot").innerHTML = list.length > shown.length ? `${fmt(shown.length)} / ${fmt(list.length)}개 표시 <button class="link" id="moreFiles">더 보기</button>` : "";
@@ -727,7 +750,7 @@ function nextSteps(s) {
   if (s.sensitive_files) add("sensitive", "민감정보", false, [["파일 보기", "list:sensitive"]]);
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true, [["의심 목록 보기", "loc:grade:suspect"]]);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿아 뒷부분을 읽지 못한 동영상 ${fmt(s.files_partial)}개 — 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 다시 검사하면 끝까지 읽습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
+  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일 상세에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
   if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
@@ -783,6 +806,12 @@ function typeChips(byType, active, counts, withAll) {
 async function renderSummaryPane() {
   const s = S.summary;
   const single = s.files_total === 1;
+  // 낮은 위험도(D·E: IP·MAC·위경도 등)는 요약에서 기본으로 빼고 봄 — A·B·C 가 있을 때만 (D-119 B3).
+  // 사용자가 위험도를 바꾸면 그 선택을 요약에서 계속 씀
+  const bc = s.by_category || {}, lowN = (bc.D || 0) + (bc.E || 0), hasABC = (bc.A || 0) + (bc.B || 0) + (bc.C || 0) > 0;
+  const runKey = `${s.started_at}|${s.restored_at || ""}`;    // 같은 검사 결과면 조치 뒤 요약이 새로 와도 고른 위험도 유지
+  if (S.sumRisk === undefined || S.sumRiskFor !== runKey) { S.sumRisk = lowN && hasABC ? "ABC" : ""; S.sumRiskFor = runKey; }
+  S.pane.risk = S.sumRisk;
   $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
     <div class="tbl all"><div class="row wrap" style="padding:10px 14px;border-bottom:1px solid var(--line);row-gap:6px"><strong class="grow" style="white-space:nowrap">위험도 높은 발견 위치</strong>
@@ -798,13 +827,15 @@ async function renderSummaryPane() {
     S.pane.lastFi = null;
     $("rows").innerHTML = rowsHtml(r.items, true, byFile, S.pane, per) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
     S.rows = r.items;
-    $("sumNote").textContent = `${single ? "앞 20줄" : byFile ? "위험도 높은 파일 순 · 파일마다 3줄까지" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)`;
+    $("sumNote").textContent = `${single ? "앞 20줄" : byFile ? "위험도 높은 파일 순 · 파일마다 3줄까지" : "위험도 높은 순 20줄"} · 같은 파일의 같은 값은 한 줄로 묶음 · 검출 ${fmt(s.findings_total)}건 (서로 다른 값 ${fmt(s.distinct_values || 0)}개)`
+      + (S.pane.risk === "ABC" && lowN ? ` · 낮은 위험도(D·E: IP 주소 등) ${fmt(lowN)}건은 빼고 보여 줌 — 위험도에서 '모든 위험도'를 고르면 함께 봅니다` : "");
   };
   bindPane();
   bindFilters(reload);
   bindNextSteps();
   await reload();
-  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group, risk: S.pane.risk || "" }; renderPane(); };
+  // 전체 발견 위치는 모든 위험도로 (요약의 기본 'D·E 빼기'는 넘기지 않음 — 사용자가 고른 다른 위험도만 넘김)
+  const ar = $("btnAllRows"); if (ar) ar.onclick = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!S.pane.group, risk: S.pane.risk === "ABC" ? "" : S.pane.risk || "" }; renderPane(); };
 }
 function tableHead(all) {
   return `<div class="th"><span>등급</span><span>항목</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span></div>`;
@@ -895,17 +926,21 @@ function riskName(x) {
   const c = x.category === "A" ? "risk-a" : x.category === "B" ? "risk-b" : "";
   return c ? `<span class="riskpill ${c}" title="${esc(x.category)} ${esc((S.info.categories[x.category] || {}).name || "")} · 위험도 ${esc(x.risk)}">${esc(x.type_name)}</span>` : esc(x.type_name);
 }
-// 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[이 파일만 보기]는 여기에만
+// 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[파일 상세]·[조치 ▾]는 여기에만 (D-119)
 function fileHeadHtml(fi, shown) {
   const f = S.files.find((y) => y.index === fi) || {};
-  const types = Object.entries(f.counts || {}).sort((a, b) => b[1] - a[1]).slice(0, 3)
+  const types = Object.entries(f.counts || {}).filter((e) => e[1] > 0)
+    .sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1]).slice(0, 3)     // 위험도 높은 항목 먼저 (D-119 A3)
     .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
-  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [이 파일만 보기]` : "";
+  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [파일 상세]` : "";
+  // 요약·전체 목록에서 바로 조치 (D-119): 파일 상세와 같은 조치 메뉴·확인 창. 조치를 마친 파일은 메뉴 없음
+  const act = !S.scanning && f.status && f.status !== "removed" ? `<div class="menu-wrap"><button class="btn sm primary" id="fhAct-${fi}" data-fmenu-btn="${fi}" aria-haspopup="true" aria-expanded="false" title="이 파일을 암호화 보관·삭제·예외 처리합니다 (누르면 확인 창이 먼저 뜹니다)">조치 ▾</button>
+        <div class="menu right" id="fhMenu-${fi}" data-fmenu="${fi}" role="menu" hidden>${actionMenu(f.status === "excepted", f.total ? fi : undefined)}</div></div>` : "";
   return `<div class="fhead" data-fhead="${fi}">
       <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="true" title="접기·펼치기">▾</button>
       <span class="fh-name" title="${esc(f.path || "")}"><b>${esc(f.name || "")}</b> <span class="muted small">${esc(dirName(f.path || ""))}</span></span>
       <span class="fh-meta small">검출 ${fmt(f.total || 0)}건${types ? ` · ${types}` : ""}${f.max_risk ? ` · 최고 위험도 ${esc(f.max_risk)}` : ""}${more}</span>
-      <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}">이 파일만 보기</button></span></div>`;
+      <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}" title="이 파일의 검출을 모두 보고, 파일 단위로 검토·조치합니다">파일 상세</button>${act}</span></div>`;
 }
 function rowsHtml(items, all, byFile, st, perFile) {
   if (!byFile) return items.map((x) => rowHtml(x, all, false)).join("");
@@ -991,13 +1026,22 @@ function bindPane() {
     if (urv) { e.stopPropagation(); return hideReveal(urv.closest(".reveal")); }
     if (e.target.closest(".reveal")) return;
     const gf = e.target.closest("[data-gofile]");
-    if (gf) { e.stopPropagation(); S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group, risk: S.pane.risk || "" }; renderFileList(); return renderPane(); }
+    if (gf) {                                  // 요약의 기본 위험도(D·E 빼기)는 파일 상세로 넘기지 않음 (D-119 B3)
+      e.stopPropagation(); const risk = S.sel === "summary" ? "" : S.pane.risk || "";
+      S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group, risk }; renderFileList(); return renderPane();
+    }
+    const fmb = e.target.closest("[data-fmenu-btn]");
+    if (fmb) { e.stopPropagation(); return toggleMenu(fmb.id, "fhMenu-" + fmb.dataset.fmenuBtn); }
     const fpb = e.target.closest("[data-fp]");
     if (fpb) { e.stopPropagation(); return confirmFp(fpb.dataset.fp, +fpb.dataset.fi, +fpb.dataset.seq, fpb.closest(".more")); }
     const okb = e.target.closest("[data-ok]");
     if (okb) { e.stopPropagation(); document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return confirmOk(okb.dataset.ok, +okb.dataset.fi, +okb.dataset.seq); }
     const am = e.target.closest("[data-act]");
-    if (am) { e.stopPropagation(); document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return confirmAction(am.dataset.act, [S.sel]); }
+    if (am) {                                  // 파일 머리줄의 메뉴면 그 파일, 아니면 지금 보는 파일
+      e.stopPropagation(); document.querySelectorAll(".menu").forEach((m) => (m.hidden = true));
+      const fm = am.closest("[data-fmenu]");
+      return confirmAction(am.dataset.act, [fm ? +fm.dataset.fmenu : S.sel]);
+    }
     const amb = e.target.closest("#btnFileAct");
     if (amb) { e.stopPropagation(); return toggleMenu("btnFileAct", "fileActMenu"); }
     if (e.target.closest(".acts")) return;
@@ -1037,6 +1081,7 @@ function bindFilters(reload) {
   $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
   $("fRisk").onchange = () => {
     S.pane.risk = $("fRisk").value;
+    if (S.sel === "summary") S.sumRisk = S.pane.risk;      // 요약에서 고른 위험도는 요약에 계속 (D-119 B3)
     if (S.pane.type && S.pane.risk && !S.pane.risk.includes(typeCat(S.pane.type))) S.pane.type = "";   // 범위 밖 항목은 풂
     renderPane();                         // 항목 단추도 위험도 범위에 맞게 다시 그림
   };
@@ -1095,7 +1140,7 @@ async function renderFilePane(index) {
   if (f.status === "cannot" || f.status === "clean") {
     const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
     const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
-      : `<strong>검사하지 못했습니다</strong><br>${esc(f.message)}${f.protected ? drm : ""}`;
+      : `<strong>검사하지 못했습니다</strong><br>${msgHtml(f.message)}${f.protected ? drm : ""}`;
     $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>`;
     bindPane();
     return;
@@ -1104,8 +1149,8 @@ async function renderFilePane(index) {
   const list = byType.filter((t) => f.counts[t.id]).map((t) => ({ id: t.id, name: t.name, category: t.category, count: f.counts[t.id] }));
   // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50)
   const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
-      <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${esc(z.reason)}</li>`).join("")}</ul></details>` : "";
-  const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(f.partial.at)} 이후 화면은 글자를 읽지 않았습니다(글자 인식 상한 ${esc(f.partial.cap || "")}). 끝까지 검사하려면 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 이 파일을 다시 검사하세요.</div>` : "";
+      <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${msgHtml(z.reason)}</li>`).join("")}</ul></details>` : "";
+  const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(partialLong(f.partial))}</div>` : "";
   const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
   $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
     filtersHtml() +

@@ -93,6 +93,14 @@ def export_pdf(scanner, path: str):
     y += 13
     c.text(L, y, f"조치 현황: 조치 완료 {_n(s.get('files_removed'))}개 · 예외 {_n(s.get('files_excepted'))}개 · "
                  f"오탐 처리 {_n(s.get('fp_total'))}건 (자세한 내용은 엑셀 '조치 이력' 시트)", 8.5, False, MUTED)
+    # 검사하지 못한 범위 — 결재용 한 장에서 결과를 과대평가하지 않게 (D-119 B6)
+    scope = [f"검사 못함 {_n(s['files_skipped'])}개" + (f"(DRM·암호화 {_n(s['files_protected'])})" if s.get("files_protected") else ""),
+             f"일부만 검사 {_n(s.get('files_partial'))}개",
+             f"열지 못한 폴더 {_n(s.get('unreadable_dirs_total'))}개",
+             f"형식 설정으로 뺀 파일 {_n(s.get('skipped_by_type_total'))}개"]
+    y += 13
+    c.text(L, y, c.ellipsis("검사 범위: " + " · ".join(scope) + " (목록은 엑셀 '파일별 결과'·'검사 못한 폴더' 시트)", Wd, 8.5),
+           8.5, False, MUTED)
     if s.get("ok_total"):                  # 사람 검토 결과 (D-84)
         y += 13
         c.text(L, y, f"사람 검토: 개인정보 맞음으로 확인 {_n(s.get('ok_total'))}건 (등급은 프로그램 판정 그대로, "
@@ -144,6 +152,9 @@ def export_pdf(scanner, path: str):
         todo.append((f"검사하지 못한 파일 {_n(s['files_skipped'])}개(DRM·암호·손상 등)는 따로 확인하세요."
                      + (f" DRM 으로 읽지 못한 파일 {_n(s['files_protected'])}개는 PI-Scan 을 DRM 허용 프로그램으로 등록하면 검사할 수 있습니다."
                         if s.get("files_protected") else ""), ""))
+    if s.get("files_partial"):
+        todo.append((f"일부만 검사한 파일 {_n(s['files_partial'])}개(동영상 글자 인식 상한·글자 인식 응답 없음)는 "
+                     "프로그램에서 이유를 확인하고 다시 검사하세요.", ""))
     if not s["findings_total"]:
         todo.append(GUIDANCE["clean"])
     todo_lines = [c.wrap(t + (f" ({law})" if law else ""), Wd - 14, 9) for t, law in todo[:5]]
@@ -166,9 +177,10 @@ def export_pdf(scanner, path: str):
     if not tops:
         c.text(L + 4, y + 5, "개인정보가 검출된 파일이 없습니다.", 9, False, MUTED)
         y += 20
-    from .detectors import TYPE_NAMES
+    from .detectors import TYPE_NAMES, catalog
+    cat_of = {t["id"]: t["category"] for t in catalog()}
     for i, f in enumerate(tops, 1):
-        main = sorted(f["counts"].items(), key=lambda kv: -kv[1])[:2]
+        main = sorted(f["counts"].items(), key=lambda kv: (cat_of.get(kv[0], "Z"), -kv[1]))[:2]   # 위험도 높은 항목 먼저 (D-119 A3)
         vals = [str(i), f["name"], os.path.dirname(f["path"]),
                 ", ".join(f"{TYPE_NAMES.get(t, t)} {n}" for t, n in main), _n(f["total"]), f["status_label"]]
         x = L

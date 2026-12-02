@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections import deque
 
-from .base import CannotScan, Segment, context_only, resume_marker
+from .base import CannotScan, OcrTimeout, Segment, context_only, resume_marker
 
 FRAME_NOTE = "동영상 화면 글자 인식(OCR) 결과"
 SKIP_META = {"major_brand", "minor_version", "compatible_brands", "encoder", "handler_name", "vendor_id",
@@ -137,10 +137,18 @@ def _changed(a: bytes, b: bytes, ignore: set = None) -> bool:
     return False
 
 
-def _frame_segments(frame, t, settings, lines=None):
+def _ocr_or_skip(img, settings):
+    """글자 인식이 응답 없으면(D-119 B1) 그 화면만 건너뜀 — 동영상 전체를 '검사 못함'으로 만들지 않음."""
     from .binary import ocr_lines
+    try:
+        return ocr_lines(img, settings)
+    except OcrTimeout:
+        return []
+
+
+def _frame_segments(frame, t, settings, lines=None):
     n = 0
-    for line in (lines if lines is not None else ocr_lines(frame.to_image(), settings)):
+    for line in (lines if lines is not None else _ocr_or_skip(frame.to_image(), settings)):
         if not line.strip():
             continue
         n += 1
@@ -273,7 +281,6 @@ def extract_video(path: str, settings: dict):
                 report.append("화면 속 글자는 검사하지 않음 (설정에서 꺼짐)")
             return
         if vs is not None:
-            from .binary import ocr_lines
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
         adaptive = bool(settings.get("video_adaptive", True)) and part is None
@@ -411,7 +418,7 @@ def extract_video(path: str, settings: dict):
                       "dyn_skip": n_dyn_skip}
                 if part is None or (done - 1) % part[1] == part[0]:
                     if pool is not None:
-                        pending.append((ev, t, pool.submit(ocr_lines, frame.to_image(), settings), st))
+                        pending.append((ev, t, pool.submit(_ocr_or_skip, frame.to_image(), settings), st))
                         yield from flush(threads * 2)
                     else:
                         yield from frame_out(ev, t, list(_frame_segments(frame, t, settings)), st)

@@ -461,7 +461,7 @@ class BundledOcr(unittest.TestCase):
         from pii.extractors import binary
         seen = {}
 
-        def fake(img, lang=None, config=""):
+        def fake(img, lang=None, config="", timeout=0):
             seen["config"] = config
             seen["split_win"] = shlex.split(config, posix=False)
             seen["prefix"] = os.environ.get("TESSDATA_PREFIX")

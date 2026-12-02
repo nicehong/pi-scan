@@ -10,7 +10,10 @@ import struct
 import sys
 import zlib
 
-from .base import CannotScan, Segment, context_only, resume_marker
+from .base import CannotScan, OcrTimeout, Segment, context_only, resume_marker
+
+OCR_TIMEOUT = 120          # 글자 인식 한 번의 시간 제한(초) — 넘으면 그 프로그램을 끝내고 '응답 없음' (D-119 B1)
+OCR_TIMEOUT_LIMIT = 3      # 한 파일에서 이만큼 응답 없으면 그 파일의 나머지 글자 인식은 바로 건너뜀
 
 OCR_NOTE = "이미지 글자 인식(OCR) 결과"
 
@@ -50,11 +53,22 @@ def ocr_lines(img, settings: dict) -> list[str]:
     # 기다리며 크게 느려진다(측정: 3장 동시 20~30초 → 0.3초, 결과 같음). 한 장 단독은 차이 없음 → 1개로 (B-25)
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     # 여러 스레드가 동시에 부를 수 있어(동영상, D-96): 처음 쓰는 쪽이 설정하고 마지막으로 끝나는 쪽이 되돌린다
+    stats = settings.get("_ocr_stats")
+    if stats is not None and stats.get("timeouts", 0) >= OCR_TIMEOUT_LIMIT:
+        raise OcrTimeout(f"글자 인식 응답 없음이 {OCR_TIMEOUT_LIMIT}번 넘어 이 파일의 나머지 글자 인식은 건너뜀")
     use = os.path.isdir(tessdata)
     if use:
         _env_enter(tessdata)
     try:
-        text = pytesseract.image_to_string(img, lang="kor+eng", config=config)
+        text = pytesseract.image_to_string(img, lang="kor+eng", config=config,
+                                           timeout=float(settings.get("ocr_timeout", OCR_TIMEOUT)))
+    except RuntimeError as e:
+        if "timeout" not in str(e).lower():
+            raise
+        if stats is not None:
+            stats["timeouts"] = stats.get("timeouts", 0) + 1
+        raise OcrTimeout(f"글자 인식 응답 없음 ({int(float(settings.get('ocr_timeout', OCR_TIMEOUT)))}초 넘게 끝나지 않음 — "
+                         "보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있음)")
     except pytesseract.TesseractNotFoundError:
         raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")
     except pytesseract.TesseractError as e:
