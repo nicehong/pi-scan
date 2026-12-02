@@ -53,6 +53,17 @@ EXPORT_TYPES = {"xlsx": "엑셀 파일 (*.xlsx)", "csv": "CSV 파일 (*.csv)", "
                 "pdf": "PDF 파일 (*.pdf)"}
 
 
+def _cleanup_temp():
+    """켤 때: 강제 종료 등으로 남은 임시 폴더(압축·첨부에서 꺼낸 원본)를 덮어써 지운다 (D-103). 수만 기록."""
+    try:
+        from pii.tempfiles import cleanup_orphans
+        n = cleanup_orphans()
+        if n:
+            log.info("temp cleanup: removed %d leftover folder(s)", n)
+    except Exception:
+        log.warning("temp cleanup failed", exc_info=True)
+
+
 class Api:
     """화면에서 부르는 함수 (pywebview js_api). 밑줄로 시작하는 이름은 화면에 노출되지 않는다."""
 
@@ -68,6 +79,7 @@ class Api:
         self._save_pending = False
         self._save_thread = None
         self._update_url = upd.LATEST_URL     # 새 버전 알림이 읽는 주소 (시험에서만 바꿈, D-99)
+        threading.Thread(target=_cleanup_temp, daemon=True, name="pi-scan-tmpclean").start()
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):

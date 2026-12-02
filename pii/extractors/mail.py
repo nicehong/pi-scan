@@ -11,7 +11,6 @@ import os
 import re
 import secrets
 import shutil
-import tempfile
 
 from .base import CannotScan, Segment
 
@@ -64,11 +63,8 @@ def _attachments(items, settings: dict, rid_start: int):
         if report is not None:
             report.append((f"첨부 '{name}'", why))
 
-    tmpdir = tempfile.mkdtemp(prefix="piscan_")
-    try:
-        os.chmod(tmpdir, 0o700)
-    except OSError:
-        pass
+    from ..tempfiles import make_dir
+    tmpdir = make_dir()                          # 주인 프로세스 번호를 적어 둠 — 강제 종료로 남으면 다음 실행 때 지움 (D-103)
     try:
         only = settings.get("_mail_attach")          # [검출 값 보기]: 그 첨부만 다시 읽음 (D-95)
         for n, (name, data) in enumerate(items):

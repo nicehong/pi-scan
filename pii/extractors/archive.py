@@ -129,11 +129,8 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
         zf = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, OSError) as e:
         raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
-    tmpdir = tempfile.mkdtemp(prefix="piscan_")
-    try:
-        os.chmod(tmpdir, 0o700)
-    except OSError:
-        pass
+    from ..tempfiles import make_dir
+    tmpdir = make_dir()                          # 주인 프로세스 번호를 적어 둠 — 강제 종료로 남으면 다음 실행 때 지움 (D-103)
     try:
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if len(infos) > MAX_MEMBERS:

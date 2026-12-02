@@ -24,6 +24,11 @@ EXIT_CLEAN, EXIT_FOUND, EXIT_ERROR = 0, 1, 2
 
 def main(argv=None) -> int:
     try:
+        from pii.tempfiles import cleanup_orphans
+        cleanup_orphans()                        # 강제 종료로 남은 임시 폴더(꺼낸 원본) 지우기 (D-103)
+    except Exception:
+        pass
+    try:
         return _main(argv)
     except SystemExit as e:                      # argparse 의 잘못된 옵션 등
         return EXIT_ERROR if e.code not in (0, None) else EXIT_CLEAN

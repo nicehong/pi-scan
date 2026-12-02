@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tempfile
 
 from .base import CannotScan
 
@@ -122,11 +121,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if top and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
         return
-    tmpdir = tempfile.mkdtemp(prefix="piscan_")
-    try:
-        os.chmod(tmpdir, 0o700)
-    except OSError:
-        pass
+    from ..tempfiles import make_dir
+    tmpdir = make_dir()                          # 주인 프로세스 번호를 적어 둠 — 강제 종료로 남으면 다음 실행 때 지움 (D-103)
     listfile = os.path.join(tmpdir, "_list.txt")
     out = os.path.join(tmpdir, "x")
     try:
