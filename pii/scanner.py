@@ -510,16 +510,30 @@ class Scanner:
             # 파일이 1~2개라도 나눠 검사할 수 있는 형식이 있으면 병렬로 (D-77·D-78)
             from .partscan import splittable
             if workers <= 1 or (len(paths) <= 2 and not any(splittable(p) for p in paths)):
-                for p in paths:
-                    while self.paused and not self.cancel_event.is_set():
+                # 파일 하나를 오래 읽는 동안에도 경과 시간·진행 정도가 바뀌도록 1초마다 알린다
+                # (사용자 제보 2026-12-02: 250MB 동영상 하나를 검사하는 동안 '경과 0초'에 멈춰 보임, D-91)
+                beat_stop = threading.Event()
+
+                def beat():
+                    while not beat_stop.wait(1.0):
+                        tick(True)
+                hb = threading.Thread(target=beat, daemon=True)
+                hb.start()
+                try:
+                    for p in paths:
+                        while self.paused and not self.cancel_event.is_set():
+                            tick()
+                            time.sleep(0.1)
+                        if self.cancel_event.is_set():
+                            break
+                        self.current, self.current_since, self.in_progress = p, time.time(), 1
+                        self.detail = {}
                         tick()
-                        time.sleep(0.1)
-                    if self.cancel_event.is_set():
-                        break
-                    self.current, self.current_since, self.in_progress = p, time.time(), 1
-                    tick()
-                    self._add(self._reuse(p) or scan_file(p, opts, control=self))
-                    tick()
+                        self._add(self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail), control=self))
+                        self.detail = {}
+                        tick()
+                finally:
+                    beat_stop.set()
             else:
                 # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
                 ctx = multiprocessing.get_context("spawn")
@@ -642,7 +656,9 @@ class Scanner:
             found = sum(f["total"] for f in self.files)
         state = "paused" if (self.pause_event.is_set() and self.running) else self.state
         cur_secs = round(time.time() - self.current_since) if self.current_since and state in ("scanning", "paused") else 0
+        detail = (getattr(self, "detail", None) or {}).get("text", "") if state in ("scanning", "paused") else ""
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
+                "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)
                 "done": done, "total": self.total,
                 "listed": self.listed, "findings": found, "unreadable_dirs": len(self.unreadable_dirs),
                 "elapsed": round(self._elapsed(), 1)}

@@ -137,6 +137,8 @@ def extract_video(path: str, settings: dict):
             from .binary import ocr_lines
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
+        prog = settings.get("_sub_progress")             # 같은 프로세스에서 검사할 때 화면에 보일 진행 정도 (D-91)
+        dur = float(container.duration) / 1_000_000 if container.duration else 0.0
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
         for pkt in container.demux(*(subs + ([vs] if vs is not None else []))):
             st = pkt.stream
@@ -157,6 +159,8 @@ def extract_video(path: str, settings: dict):
                     continue
                 nxt = t + interval
                 sampled += 1
+                if prog is not None:
+                    prog["text"] = f"화면 {_ts(t)}" + (f" / {_ts(dur)}" if dur else "") + f" · 글자 읽은 화면 {done}장"
                 h = _thumb(frame)
                 if last is not None and not _changed(h, last):
                     continue                                    # 앞서 읽은 화면과 거의 같음
