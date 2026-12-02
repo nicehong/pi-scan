@@ -138,7 +138,13 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if r.returncode >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
         root = os.path.realpath(out)
-        for raw, inner, ext, nested, size, k in chosen:
+        prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
+        for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
+            inner_settings = settings
+            if prog is not None:
+                from ..scanner import scaled_progress
+                prog(frac=pos / len(chosen), text=f"{pos + 1}/{len(chosen)}번째 파일")
+                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, len(chosen), f"{pos + 1}/{len(chosen)}번째 파일"))
             tmp = os.path.realpath(os.path.join(out, raw))
             if not tmp.startswith(root + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
                 note(inner, "꺼내지 못함")
@@ -147,7 +153,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip 과 같게, D-95)
                 if nested:
-                    for seg in extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state):
+                    for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                         seg.zidx, seg.zj = (k if root else -1), -1
                         yield seg
                     continue
@@ -158,7 +164,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     note(inner, why)
                     continue
                 state["scanned"] += 1
-                for seg in EXTRACTORS[ext](tmp, settings):
+                for seg in EXTRACTORS[ext](tmp, inner_settings):
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
                     seg.member = prefix + inner
                     yield relabel(seg, k, root, state, ext)

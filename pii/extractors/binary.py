@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 import re
 import shutil
 import struct
@@ -48,9 +49,10 @@ def ocr_lines(img, settings: dict) -> list[str]:
     # Tesseract 가 한 장마다 여러 스레드(OpenMP)를 띄우면, 작업자 여러 개가 동시에 인식할 때 스레드끼리 CPU 를 두고
     # 기다리며 크게 느려진다(측정: 3장 동시 20~30초 → 0.3초, 결과 같음). 한 장 단독은 차이 없음 → 1개로 (B-25)
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
-    old_prefix = os.environ.get("TESSDATA_PREFIX")
-    if os.path.isdir(tessdata):
-        os.environ["TESSDATA_PREFIX"] = tessdata
+    # 여러 스레드가 동시에 부를 수 있어(동영상, D-96): 처음 쓰는 쪽이 설정하고 마지막으로 끝나는 쪽이 되돌린다
+    use = os.path.isdir(tessdata)
+    if use:
+        _env_enter(tessdata)
     try:
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config)
     except pytesseract.TesseractNotFoundError:
@@ -58,11 +60,31 @@ def ocr_lines(img, settings: dict) -> list[str]:
     except pytesseract.TesseractError as e:
         raise CannotScan(f"글자 인식 실패 ({str(e)[:300]})")
     finally:
-        if old_prefix is None:
-            os.environ.pop("TESSDATA_PREFIX", None)
-        else:
-            os.environ["TESSDATA_PREFIX"] = old_prefix
+        if use:
+            _env_exit()
     return [ln for ln in text.splitlines()]
+
+
+_ENV_LOCK = threading.Lock()
+_ENV = {"n": 0, "old": None}
+
+
+def _env_enter(tessdata):
+    with _ENV_LOCK:
+        if _ENV["n"] == 0:
+            _ENV["old"] = os.environ.get("TESSDATA_PREFIX")
+        os.environ["TESSDATA_PREFIX"] = tessdata
+        _ENV["n"] += 1
+
+
+def _env_exit():
+    with _ENV_LOCK:
+        _ENV["n"] -= 1
+        if _ENV["n"] == 0:
+            if _ENV["old"] is None:
+                os.environ.pop("TESSDATA_PREFIX", None)
+            else:
+                os.environ["TESSDATA_PREFIX"] = _ENV["old"]
 
 
 # ------------------------------------------------------------------ 사진 부가 정보 (EXIF·PNG 글자 칸, D-53)
@@ -233,11 +255,17 @@ def extract_pdf(path: str, settings: dict):
         with PDFIUM_LOCK:
             n_pages = len(pdf)
         chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 쪽이 길게 이어져도 바로 듣게, D-92)
+        prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
+        mine = sorted(only) if only is not None else None
         for pno in range(n_pages):
             if only is not None and pno not in only:
                 continue
             if chk is not None and chk():
                 return
+            if prog is not None:
+                k = mine.index(pno) if mine is not None else pno
+                tot = len(mine) if mine is not None else n_pages
+                prog(frac=k / max(1, tot), text=f"{pno + 1}/{n_pages}쪽")
             rid = 0
             with PDFIUM_LOCK:
                 page = pdf[pno]

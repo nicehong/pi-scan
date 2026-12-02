@@ -76,7 +76,7 @@ PDF_SAMPLE = 6               # 글자 있는 쪽인지 미리 보는 쪽 수
 def splittable(path: str) -> bool:
     from .extractors import TEXT_EXT, VIDEO_EXT
     ext = os.path.splitext(path)[1].lower()
-    return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT or ext in VIDEO_EXT
+    return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT   # 동영상은 한 프로세스에서 글자 인식만 동시에 (D-96)
 
 
 VIDEO_OCR_SEC = 0.3          # 바뀐 화면 한 장 글자 인식 (초, 리눅스 4코어 측정)
@@ -119,8 +119,10 @@ def plan(path: str, settings: dict, workers: int):
     if workers < 2:
         return None
     from .extractors import VIDEO_EXT
-    if ext in VIDEO_EXT:                     # 동영상은 크기 상한이 없음(차례로 풀어 읽음)
-        return _plan_video(path, settings, workers)
+    if ext in VIDEO_EXT:
+        # D-94(부분마다 영상 전체를 풀기)는 긴 영상에서 풀기를 작업자 수만큼 되풀이해 오히려 느려 쓰지 않음.
+        # 대신 한 프로세스에서 한 번만 풀고 글자 인식을 여러 개 동시에 (D-96). _plan_video 는 비교 시험용으로 남김
+        return None
     try:
         size = os.path.getsize(long_path(path))
     except OSError:

@@ -140,9 +140,18 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(infos):,}개, 상한 {MAX_MEMBERS:,}개)")
         if infos and all(i.flag_bits & 0x1 for i in infos):
             raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+        prog = settings.get("_progress")
+        n_mine = len(infos) if only is None else len([k for k in range(len(infos)) if k in only])
+        pos = -1
         for k, info in enumerate(infos):
             if only is not None and k not in only:
                 continue
+            pos += 1
+            inner_settings = settings
+            if prog is not None:                     # 안의 파일 진행을 압축 전체 진행으로 바꿔 알림 (D-97)
+                from ..scanner import scaled_progress
+                prog(frac=pos / max(1, n_mine), text=f"{pos + 1}/{n_mine}번째 파일")
+                inner_settings = dict(settings, _progress=scaled_progress(prog, pos, n_mine, f"{pos + 1}/{n_mine}번째 파일"))
             if root:
                 state["rid"] = 0                     # 안의 파일마다 레코드 번호를 새로 (나눠 검사해도 같은 번호)
                 if stats is not None and report is not None:
@@ -178,7 +187,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 with zf.open(info) as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
                 if nested:
-                    for seg in extract_archive(tmp, settings, prefix + inner + SEP, depth + 1, state):
+                    for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                         yield mark(seg, k)
                     continue
                 if info.file_size == 0:
@@ -188,7 +197,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     note(inner, why)
                     continue
                 state["scanned"] += 1
-                for seg in EXTRACTORS[ext](tmp, settings):
+                for seg in EXTRACTORS[ext](tmp, inner_settings):
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
                     seg.member = prefix + inner
                     yield relabel(seg, k, root, state, ext)

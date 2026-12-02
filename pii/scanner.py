@@ -144,8 +144,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
         member = None
         chk = settings.get("_checkpoint")
+        progress = FileProgress(settings.get("_sub_progress"), settings.get("_progress_box"))
+        progress(text="읽는 중", force=True)
+        src_settings = dict(src_settings, _progress=progress)
         for seg in iter_segments(long_path(path), src_settings):
             segs += 1
+            if segs % 50 == 0:
+                progress(segs=segs)
             if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
                 member = getattr(seg, "member", None)
                 recent = []
@@ -263,6 +268,46 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     return _finish(res, t0)
 
 
+class FileProgress:
+    """파일 안 진행 정도 알림 (사용자 요청 2026-12-02, D-97).
+    추출기·scan_file 이 progress(frac=0~1, text="…", segs=N) 로 부르면, 같은 프로세스면 local 사전에,
+    작업자 프로세스면 Manager 사전(box=(사전, 열쇠))에 {frac, text, segs, at} 을 적는다. 작업자 쪽은 1초 넘게 걸리는
+    파일만, 0.5초에 한 번만 (작은 파일 수만 개를 검사할 때 주고받기가 늘지 않게)."""
+
+    def __init__(self, local=None, box=None):
+        self.local, self.box, self.last = local, box, 0.0
+        self.t0 = time.time()
+        self.rec = {"frac": None, "text": "", "segs": 0, "at": time.time()}
+
+    def __call__(self, frac=None, text=None, segs=None, force=False):
+        now = time.time()
+        if frac is not None:
+            self.rec["frac"] = max(0.0, min(1.0, float(frac)))
+        if text is not None:
+            self.rec["text"] = text
+        if segs is not None:
+            self.rec["segs"] = segs
+        self.rec["at"] = now
+        if self.local is not None:
+            self.local.update(self.rec)
+        if self.box is not None and now - self.t0 >= 1.0 and now - self.last >= 0.5:
+            self.last = now
+            try:
+                self.box[0][self.box[1]] = dict(self.rec)
+            except Exception:
+                self.box = None                       # 주 프로세스가 끝났거나 연결이 끊김 — 알림만 그만둔다
+
+
+def scaled_progress(progress, k: int, n: int, label: str):
+    """압축 안 k번째(0부터) 파일의 진행을 전체 진행(k+f)/n 으로 바꿔 알리는 함수."""
+    if progress is None:
+        return None
+
+    def f(frac=None, text=None, segs=None, force=False):
+        progress(frac=(k + (frac or 0.0)) / max(1, n), text=f"{label}" + (f" — {text}" if text else ""), segs=segs, force=force)
+    return f
+
+
 def _fdict(f, seg, order: int = 0) -> dict:
     d = f.to_dict()
     if getattr(seg, "zidx", -1) >= 0:
@@ -324,6 +369,8 @@ class Scanner:
         self.current = ""
         self.current_since = 0.0      # 지금 보여 주는 파일을 검사하기 시작한 시각
         self.in_progress = 0          # 동시에 검사 중인 파일 수(작업자 여러 개)
+        self.detail: dict = {}        # 차례로 검사할 때 지금 파일 안 진행 정도 (D-91·D-97)
+        self.cur_files = None         # 여러 작업자일 때 파일별 진행 (D-97), None 이면 detail 로 만듦
         self.total = 0
         self.started_at = self.finished_at = 0.0
         self.listed = 0
@@ -540,10 +587,10 @@ class Scanner:
                         if self.cancel_event.is_set():
                             break
                         self.current, self.current_since, self.in_progress = p, time.time(), 1
-                        self.detail = {}
+                        self.detail = {"at": time.time()}
                         tick()
-                        res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint),
-                                                          control=self)
+                        res = self._reuse(p) or scan_file(p, dict(opts, _sub_progress=self.detail, _checkpoint=self._checkpoint,
+                                                                  _ocr_threads=workers), control=self)
                         if res.get("cancelled"):
                             break                    # 중지로 끝까지 읽지 못한 파일은 결과에 넣지 않음 (D-92)
                         self._add(res)
@@ -554,109 +601,24 @@ class Scanner:
             else:
                 # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
                 ctx = multiprocessing.get_context("spawn")
-                with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
-                    remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip 의 한 부분: (묶음 번호, 부분 번호))
-                    pending: dict = {}             # 작업자에게 맡긴 파일·부분
-                    groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
-                    gid_seq = itertools.count()
-                    killed = False
-
-                    def path_of(job):
-                        return groups[job[0]]["path"] if isinstance(job, tuple) else job
-
-                    def submit(job):
-                        if isinstance(job, tuple):
-                            g = groups[job[0]]
-                            return ex.submit(scan_file, g["path"], dict(opts, **g["members"][job[1]]))
-                        return ex.submit(scan_file, job, opts)
-
-                    def part_done(job, res):
-                        g = groups[job[0]]
-                        g["results"][job[1]] = res
-                        if len(g["results"]) == len(g["members"]):
-                            del groups[job[0]]
-                            from .partscan import kind_of, merge
-                            self._add(merge([g["results"][i] for i in range(len(g["members"]))], opts,
-                                            time.time() - g["t0"], kind_of(g["members"][0])))
-                    started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
-                    # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
-                    queue_limit = workers * 2
-                    while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
-                        if self.cancel_event.is_set() or self.paused:
-                            # 아직 시작 전인 작업은 되돌려 둔다 (일시 중지면 재개 때 다시 맡김)
-                            for fut in list(pending):
-                                if fut.cancel():
-                                    back = pending.pop(fut)
-                                    if not self.cancel_event.is_set():
-                                        remaining.appendleft(back)
-                            if self.cancel_event.is_set() and pending and not killed:
-                                # 중지: 검사 중인 작업자를 끝까지 기다리지 않고 바로 끝낸다 (큰 동영상 등, D-92)
-                                killed = True
-                                for proc in list(getattr(ex, "_processes", {}).values()):
-                                    try:
-                                        proc.terminate()
-                                    except Exception:
-                                        pass
-                        else:
-                            while remaining and len(pending) < queue_limit:
-                                job = remaining.popleft()
-                                if not isinstance(job, tuple):
-                                    again = self._reuse(job)
-                                    if again:
-                                        self._add(again)
-                                        continue
-                                    if splittable(job):
-                                        from .partscan import plan
-                                        members = plan(job, opts, workers)
-                                        if members:
-                                            gid = next(gid_seq)
-                                            groups[gid] = {"path": job, "members": members, "results": {},
-                                                           "t0": time.time()}
-                                            log.info("split path=%s parts=%d", job, len(members))
-                                            jobs = [(gid, i) for i in range(len(members))]
-                                            remaining.extendleft(reversed(jobs[1:]))
-                                            job = jobs[0]
-                                pending[submit(job)] = job
-                        if not pending:
-                            # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
-                            tick()
-                            time.sleep(0.1)
-                            continue
-                        done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-                        # 화면의 '현재'는 끝난 파일이 아니라 지금 가장 오래 검사 중인 파일 (전에는 마지막으로 끝난 파일이
-                        # 남아, 금방 끝난 DRM 파일이 오래 걸리는 것처럼 보였음)
-                        now = time.time()
-                        for fut in pending:
-                            if fut not in started and fut.running():
-                                started[fut] = now
-                        for fut in done:
-                            started.pop(fut, None)
-                        live = [(t0, path_of(pending[f])) for f, t0 in started.items() if f in pending and f not in done]
-                        self.in_progress = len({p for _, p in live})
-                        if live:
-                            self.current_since, self.current = min(live)
-                        for fut in done:
-                            job = pending.pop(fut)
-                            p = path_of(job)
-                            try:
-                                res = fut.result()
-                            except Exception as e:  # 작업자 프로세스 비정상 종료 등
-                                if self.cancel_event.is_set():
-                                    continue             # 중지로 끝낸 작업은 결과에 넣지 않음 (D-92)
-                                res = _finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
-                                                   "size": 0, "status": "cannot", "message": f"검사 중 오류 ({type(e).__name__})",
-                                                   "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
-                                                   "findings": [], "truncated": False, "record_combos": 0,
-                                                   "is_pii_file": False, "masked_count": 0, "sensitive": [],
-                                                   "max_risk": "", "a_count": 0, "protected": False}, time.time())
-                            if isinstance(job, tuple):
-                                part_done(job, res)
-                            else:
-                                self._add(res)
-                        tick()
-                if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
-                    from .extractors.archive import cleanup_leftovers
-                    cleanup_leftovers(self.started_at)
+                # 작업자가 파일 안 진행 정도를 알려 줄 공유 사전 (파일별 진행 막대, D-97). 못 만들면 막대 없이 검사.
+                try:
+                    mgr = ctx.Manager()
+                    box = mgr.dict()
+                except Exception:
+                    log.warning("진행 공유 사전을 만들지 못함", exc_info=True)
+                    mgr = box = None
+                keys: dict = {}                    # 작업 → 공유 사전 열쇠
+                key_seq = itertools.count()
+                try:
+                    self._parallel(ctx, paths, workers, opts, splittable, tick, box, keys, key_seq)
+                finally:
+                    if mgr is not None:
+                        try:
+                            mgr.shutdown()
+                        except Exception:
+                            pass
+                    self.cur_files = []
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
             log.exception("검사 오류")
@@ -670,6 +632,160 @@ class Scanner:
                 on_progress(self.progress())
             if on_done:
                 on_done(self.summary())
+
+    def _parallel(self, ctx, paths, workers, opts, splittable, tick, box, keys, key_seq):
+        """여러 작업자 검사 (run 에서 분리, D-97)."""
+        with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
+            remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip 의 한 부분: (묶음 번호, 부분 번호))
+            pending: dict = {}             # 작업자에게 맡긴 파일·부분
+            groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
+            gid_seq = itertools.count()
+            killed = False
+
+            def path_of(job):
+                return groups[job[0]]["path"] if isinstance(job, tuple) else job
+
+            def submit(job):
+                k = keys[job] = f"j{next(key_seq)}"
+                o = dict(opts, _progress_box=(box, k)) if box is not None else opts
+                if isinstance(job, tuple):
+                    g = groups[job[0]]
+                    return ex.submit(scan_file, g["path"], dict(o, **g["members"][job[1]]))
+                return ex.submit(scan_file, job, o)
+
+            snap_box = {"at": 0.0, "d": {}}
+
+            def live_files(now):
+                """지금 검사 중인 파일별 진행 (파일 하나를 나눠 검사하면 부분들을 합쳐 하나로)."""
+                if box is not None and now - snap_box["at"] >= 0.5:
+                    snap_box["at"] = now
+                    try:
+                        snap_box["d"] = box.copy()
+                    except Exception:
+                        snap_box["d"] = {}
+                d = snap_box["d"]
+                by_path: dict = {}
+                for fut, t0 in started.items():
+                    job = pending.get(fut)
+                    if job is None:
+                        continue
+                    p = path_of(job)
+                    e = by_path.setdefault(p, {"t0": t0, "recs": [], "job": job})
+                    e["t0"] = min(e["t0"], t0)
+                    r = d.get(keys.get(job))
+                    if r:
+                        e["recs"].append(r)
+                out = []
+                for p, e in sorted(by_path.items(), key=lambda kv: kv[1]["t0"]):
+                    at = max([r.get("at", 0) for r in e["recs"]] + [e["t0"]])
+                    job = e["job"]
+                    if isinstance(job, tuple) and job[0] in groups:
+                        g = groups[job[0]]
+                        n = len(g["members"])
+                        fin = len(g["results"])
+                        frac = (fin + sum((r.get("frac") or 0) for r in e["recs"])) / n
+                        text = f"{n}부분으로 나눠 검사 · {fin}부분 끝남"
+                        t0 = g["t0"]
+                    else:
+                        r = e["recs"][0] if e["recs"] else {}
+                        frac, text, t0 = r.get("frac"), r.get("text", ""), e["t0"]
+                    out.append({"path": p, "frac": frac, "text": text, "since": t0, "at": at})
+                return out
+
+            def part_done(job, res):
+                g = groups[job[0]]
+                g["results"][job[1]] = res
+                if len(g["results"]) == len(g["members"]):
+                    del groups[job[0]]
+                    from .partscan import kind_of, merge
+                    self._add(merge([g["results"][i] for i in range(len(g["members"]))], opts,
+                                    time.time() - g["t0"], kind_of(g["members"][0])))
+            started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
+            # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
+            queue_limit = workers * 2
+            while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
+                if self.cancel_event.is_set() or self.paused:
+                    # 아직 시작 전인 작업은 되돌려 둔다 (일시 중지면 재개 때 다시 맡김)
+                    for fut in list(pending):
+                        if fut.cancel():
+                            back = pending.pop(fut)
+                            if not self.cancel_event.is_set():
+                                remaining.appendleft(back)
+                    if self.cancel_event.is_set() and pending and not killed:
+                        # 중지: 검사 중인 작업자를 끝까지 기다리지 않고 바로 끝낸다 (큰 동영상 등, D-92)
+                        killed = True
+                        for proc in list(getattr(ex, "_processes", {}).values()):
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
+                else:
+                    while remaining and len(pending) < queue_limit:
+                        job = remaining.popleft()
+                        if not isinstance(job, tuple):
+                            again = self._reuse(job)
+                            if again:
+                                self._add(again)
+                                continue
+                            if splittable(job):
+                                from .partscan import plan
+                                members = plan(job, opts, workers)
+                                if members:
+                                    gid = next(gid_seq)
+                                    groups[gid] = {"path": job, "members": members, "results": {},
+                                                   "t0": time.time()}
+                                    log.info("split path=%s parts=%d", job, len(members))
+                                    jobs = [(gid, i) for i in range(len(members))]
+                                    remaining.extendleft(reversed(jobs[1:]))
+                                    job = jobs[0]
+                        pending[submit(job)] = job
+                if not pending:
+                    # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
+                    tick()
+                    time.sleep(0.1)
+                    continue
+                done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                # 화면의 '현재'는 끝난 파일이 아니라 지금 가장 오래 검사 중인 파일 (전에는 마지막으로 끝난 파일이
+                # 남아, 금방 끝난 DRM 파일이 오래 걸리는 것처럼 보였음)
+                now = time.time()
+                for fut in pending:
+                    if fut not in started and fut.running():
+                        started[fut] = now
+                for fut in done:
+                    started.pop(fut, None)
+                live = [(t0, path_of(pending[f])) for f, t0 in started.items() if f in pending and f not in done]
+                self.in_progress = len({p for _, p in live})
+                if live:
+                    self.current_since, self.current = min(live)
+                self.cur_files = live_files(now)
+                for fut in done:
+                    job = pending.pop(fut)
+                    k = keys.pop(job, None)
+                    if box is not None and k in snap_box["d"]:
+                        try:
+                            del box[k]       # 1초 넘게 걸려 알림을 남긴 파일만 지움 (작은 파일은 남기지 않음)
+                        except Exception:
+                            pass
+                    p = path_of(job)
+                    try:
+                        res = fut.result()
+                    except Exception as e:  # 작업자 프로세스 비정상 종료 등
+                        if self.cancel_event.is_set():
+                            continue             # 중지로 끝낸 작업은 결과에 넣지 않음 (D-92)
+                        res = _finish({"path": p, "name": os.path.basename(p), "ext": "", "format": "",
+                                           "size": 0, "status": "cannot", "message": f"검사 중 오류 ({type(e).__name__})",
+                                           "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
+                                           "findings": [], "truncated": False, "record_combos": 0,
+                                           "is_pii_file": False, "masked_count": 0, "sensitive": [],
+                                           "max_risk": "", "a_count": 0, "protected": False}, time.time())
+                    if isinstance(job, tuple):
+                        part_done(job, res)
+                    else:
+                        self._add(res)
+                tick()
+        if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
+            from .extractors.archive import cleanup_leftovers
+            cleanup_leftovers(self.started_at)
 
     def _add(self, res: dict):
         compact_file(res)                      # 검출을 작게 보관 (D-79)
@@ -687,9 +803,22 @@ class Scanner:
             found = sum(f["total"] for f in self.files)
         state = "paused" if (self.pause_event.is_set() and self.running) else self.state
         cur_secs = round(time.time() - self.current_since) if self.current_since and state in ("scanning", "paused") else 0
-        detail = (getattr(self, "detail", None) or {}).get("text", "") if state in ("scanning", "paused") else ""
+        active = state in ("scanning", "paused")
+        d = getattr(self, "detail", None) or {}
+        detail = d.get("text", "") if active else ""
+        now = time.time()
+        files = []
+        if active:
+            src = getattr(self, "cur_files", None)
+            if src is None and self.current and d:
+                src = [{"path": self.current, "frac": d.get("frac"), "text": d.get("text", ""),
+                        "since": self.current_since, "at": d.get("at", self.current_since)}]
+            for e in (src or [])[:4]:
+                files.append({"name": os.path.basename(e["path"]), "frac": e.get("frac"), "text": e.get("text", ""),
+                              "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
                 "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)
+                "current_files": files,                       # 파일별 진행 막대 (최대 4개, D-97): 이름·0~1·설명·경과·마지막 진행 n초 전
                 "done": done, "total": self.total,
                 "listed": self.listed, "findings": found, "unreadable_dirs": len(self.unreadable_dirs),
                 "elapsed": round(self._elapsed(), 1)}

@@ -8,7 +8,31 @@ const baseName = (p) => String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ||
 const dirName = (p) => { const s = String(p); const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/")); return i > 0 ? s.slice(0, i) : s; };
 const GRADE = { sure: ["●", "확실"], likely: ["◐", "가능성 높음"], suspect: ["○", "의심"] };
 const gradeCell = (g) => `<span class="g-${g}">${GRADE[g][0]} ${GRADE[g][1]}</span>`;
-const secText = (t) => (t < 60 ? `${Math.round(t)}초` : `${Math.floor(t / 60)}분 ${Math.round(t % 60)}초`);
+const secText = (t) => {
+  t = Math.round(t || 0);
+  if (t < 60) return `${t}초`;
+  if (t < 3600) return `${Math.floor(t / 60)}분 ${t % 60}초`;
+  return `${Math.floor(t / 3600)}시간 ${Math.floor((t % 3600) / 60)}분`;      // 87분 → 1시간 27분
+};
+// 파일별 진행 막대 (사용자 요청 2026-12-02, D-97): 막대 + 지금 위치 + '마지막 진행 n초 전'으로 실제로 일하는지 보이게
+function renderFileBars(list, paused) {
+  const box = $("pFiles");
+  if (!list || !list.length) { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  box.innerHTML = list.map((f) => {
+    const known = typeof f.frac === "number";
+    const pct = known ? Math.min(100, Math.floor(f.frac * 100)) : 0;
+    const live = paused ? "일시 중지" : !known && !f.text ? "준비 중"
+      : f.ago <= 5 ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
+      : f.ago < 120 ? `<span class="pf-live slow" aria-hidden="true"></span><span class="pf-warn">마지막 진행 ${secText(f.ago)} 전</span>`
+      : `<span class="pf-live stuck" aria-hidden="true"></span><span class="pf-stuck">${secText(f.ago)} 동안 진행 없음 — 작업 관리자에서 tesseract.exe 가 '일시 중단됨'인지 확인해 주세요</span>`;
+    const what = f.text;
+    return `<div class="pf"><span class="pf-name" title="${esc(f.name)}">${esc(f.name)}</span>` +
+      `<span class="pf-pct">${known ? pct + "%" : ""}</span>` +
+      `<div class="bar${known ? "" : " ind"}" role="progressbar" aria-label="${esc(f.name)} 진행률"${known ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="${known ? `width:${pct}%` : ""}"></i></div>` +
+      `<span class="pf-note">${live} · ${secText(f.secs)}째${what ? ` · ${esc(what)}` : ""}</span></div>`;
+  }).join("");
+}
 
 // ------------------------------------------------------------------ 통신
 const TOKEN = new URLSearchParams(location.search).get("t");
@@ -264,7 +288,7 @@ async function startScan() {
   S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
   setPausedUi(false);
-  $("pTitle").textContent = "검사할 파일을 찾는 중…"; $("pTime").textContent = ""; $("pNote").textContent = "";
+  $("pTitle").textContent = "검사할 파일을 찾는 중…"; $("pTime").textContent = ""; $("pNote").textContent = ""; renderFileBars([]);
   $("pBar").classList.add("ind");
   renderFileList(); renderPane();
   if (!window.pywebview) { clearInterval(S.poll); S.poll = setInterval(pollEvents, 250); }
@@ -331,7 +355,9 @@ const App = (window.App = {
       $("pTitle").textContent = `검사할 파일을 찾는 중… (${fmt(p.listed)}개)`;
     } else {
       bar.classList.remove("ind");
-      const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+      // 검사 중인 파일의 진행 정도도 더해 전체 막대가 큰 파일 하나에서 0%에 멈춰 보이지 않게 (D-97)
+      const part = (p.current_files || []).reduce((a, f) => a + (typeof f.frac === "number" ? f.frac : 0), 0);
+      const pct = p.total ? Math.min(100, Math.floor(((p.done + part) / p.total) * 100)) : 0;
       bar.querySelector("i").style.width = pct + "%"; bar.setAttribute("aria-valuenow", String(pct));
       $("pTitle").textContent = `${fmt(p.total)}개 중 ${fmt(p.done)}개 검사 · 개인정보 ${fmt(p.findings)}건 발견`;
       const left = p.done && p.total > p.done ? (p.elapsed / p.done) * (p.total - p.done) : 0;
@@ -340,9 +366,11 @@ const App = (window.App = {
     if (p.state === "paused" && !S.paused) setPausedUi(true);
     if (!S.paused && p.current && !$("pState").textContent.startsWith("멈추는")) {
       // 지금 가장 오래 검사 중인 파일과 걸린 시간 (작업자 여러 개면 나머지 수도)
+      const bars = (p.current_files || []).length > 0;   // 파일별 막대에 이미 보이면 아래 줄은 짧게
       $("pNote").textContent = (p.state === "listing" ? "찾는 중: " : "검사 중: ") + p.current +
-        (p.current_secs >= 3 ? ` (${secText(p.current_secs)}째)` : "") + (p.current_detail ? ` — ${p.current_detail}` : "") + (p.in_progress > 1 ? ` 외 ${fmt(p.in_progress - 1)}개 함께 검사 중` : "");
+        (!bars && p.current_secs >= 3 ? ` (${secText(p.current_secs)}째)` : "") + (!bars && p.current_detail ? ` — ${p.current_detail}` : "") + (p.in_progress > 1 ? ` 외 ${fmt(p.in_progress - 1)}개 함께 검사 중` : "");
     }
+    renderFileBars(p.state === "scanning" || p.state === "paused" ? p.current_files : [], p.state === "paused");
     if (p.unreadable_dirs) $("pNote").textContent += ` · 열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
     if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
   },
@@ -365,6 +393,11 @@ function renderSummaryBar() {
     : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
     (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "");
   $("sEyebrow").title = $("sEyebrow").textContent;     // 좁은 화면에서 줄임표로 잘리면 마우스를 올려 전체를 봄
+  // 걸린 시간을 눈에 띄게 (사용자 제보 2026-12-02: 검사가 끝난 뒤 얼마나 걸렸는지 안 보임, D-97)
+  const hm = (t) => new Date(t * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+  const took = $("sTook");
+  took.hidden = !!s.restored_at || !s.finished_at;
+  if (!took.hidden) { took.textContent = `걸린 시간 ${secText(s.elapsed)}`; took.title = `${hm(s.started_at)} 시작 → ${hm(s.finished_at)} ${s.state === "cancelled" ? "중지" : "끝"} (일시 중지한 시간은 빼고 셈)`; }
   $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
     : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
@@ -508,9 +541,14 @@ function nextSteps(s) {
   if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
   return out.join("");
 }
-function typeChips(byType, active, counts) {
-  return `<div class="tchips">` + byType.filter((t) => !counts || counts[t.id]).map((t) =>
-    `<button class="cat-${t.category}" data-type="${t.id}" aria-pressed="${active === t.id}">${esc(t.name)}<b>${fmt(counts ? counts[t.id] : t.count)}</b></button>`).join("") + `</div>`;
+// 항목 단추 — 목록 화면에서는 이것이 항목 거름 (아래 '모든 항목' 선택 상자는 같은 일을 해 없앰, 사용자 지적 2026-12-02, D-98).
+// withAll: 맨 앞 '전체' 단추로 거름을 풂. 위험도 거름 범위 밖 항목은 흐리게 (누르면 위험도 거름을 풂).
+function typeChips(byType, active, counts, withAll) {
+  const shown = byType.filter((t) => !counts || counts[t.id]);
+  const all = withAll ? `<button data-type="" aria-pressed="${!active}" title="항목 거름을 풉니다">전체<b>${fmt(shown.reduce((a, t) => a + (counts ? counts[t.id] : t.count), 0))}</b></button>` : "";
+  const out = (t) => withAll && S.pane.risk && !S.pane.risk.includes(t.category);
+  return `<div class="tchips" role="group" aria-label="항목">` + all + shown.map((t) =>
+    `<button class="cat-${t.category}${out(t) ? " dim" : ""}" data-type="${t.id}" aria-pressed="${active === t.id}"${out(t) ? ` title="위험도 거름 범위 밖 — 누르면 위험도 거름을 풀고 이 항목을 봅니다"` : ""}>${esc(t.name)}<b>${fmt(counts ? counts[t.id] : t.count)}</b></button>`).join("") + `</div>`;
 }
 async function renderSummaryPane() {
   const s = S.summary;
@@ -702,24 +740,21 @@ function bindPane() {
 // 위험도 거름: 분류 기호만으로는 뜻이 잘 안 보여 위험도 말과 분류를 함께 적는다
 const RISK_OPTS = [["A", "매우 높음 (A 고유식별)"], ["AB", "높음 이상 (A·B)"], ["ABC", "보통 이상 (A·B·C)"]];
 const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).category || "");
-function filtersHtml(typesForSelect) {
-  if (S.pane.risk) typesForSelect = typesForSelect.filter((t) => S.pane.risk.includes(typeCat(t.id)));
+function filtersHtml() {
   return `<div class="filters">
-    <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-    <label class="sr" for="fType">항목</label><select id="fType"><option value="">모든 항목</option>${typesForSelect.map((t) => `<option value="${t.id}" ${S.pane.type === t.id ? "selected" : ""}>${esc(t.name)} (${fmt(t.n)})</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
     <label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>
     <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
 }
 function bindFilters(reload) {
-  $("fType").onchange = () => { S.pane.type = $("fType").value; reload(); };
   $("fGrade").onchange = () => { S.pane.grade = $("fGrade").value; reload(); };
   $("fRisk").onchange = () => {
     S.pane.risk = $("fRisk").value;
     if (S.pane.type && S.pane.risk && !S.pane.risk.includes(typeCat(S.pane.type))) S.pane.type = "";   // 범위 밖 항목은 풂
-    renderPane();                         // 항목 상자도 위험도 범위에 맞게 다시 그림
+    renderPane();                         // 항목 단추도 위험도 범위에 맞게 다시 그림
   };
   $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
@@ -738,8 +773,8 @@ async function renderAllPane() {
   const s = S.summary;
   $("pane").innerHTML = `<div class="pane-head"><div class="ttl"><button class="link" id="backSum">← 전체 결과 요약</button>
       <div style="margin-top:6px"><strong>전체 발견 위치</strong></div><div class="path">${fmt(s.files_total)}개 파일 · 검출 ${fmt(s.findings_total)}건 · 줄마다 [파일 위치]로 탐색기에서 파일을 찾습니다</div></div></div>
-    ${typeChips(s.by_type, S.pane.type)}
-    ${filtersHtml(s.by_type.map((t) => ({ id: t.id, name: t.name, n: t.count })))}
+    ${typeChips(s.by_type, S.pane.type, null, true)}
+    ${filtersHtml()}
     <div class="tbl all">${tableHead(true)}<div id="rows"></div>
       <div class="foot"><span class="grow">줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span><button class="btn sm" id="rowMore">더 보기</button></div></div>`;
   $("backSum").onclick = () => { S.sel = "summary"; renderFileList(); renderPane(); };
@@ -784,8 +819,8 @@ async function renderFilePane(index) {
   const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
       <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${esc(z.reason)}</li>`).join("")}</ul></details>` : "";
   const vidNote = f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "";
-  $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts) +
-    filtersHtml(list.map((t) => ({ id: t.id, name: t.name, n: f.counts[t.id] }))) +
+  $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
+    filtersHtml() +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
       <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>
       <button class="btn sm" id="rowMore">더 보기</button></div></div>`;

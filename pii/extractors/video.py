@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 
 from .base import CannotScan, Segment
 
@@ -30,29 +31,55 @@ def _ts(sec: float) -> str:
     return f"{sec // 3600:02d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
 
 
-THUMB = (64, 36)
-PIX_DIFF, MIN_CHANGED = 40, 6     # 작은 회색 화면에서 밝기가 40 넘게 바뀐 점이 6개 이상이면 '바뀐 화면'
+THUMB = (320, 180)
+# 바뀐 화면 판정 (D-96): 320×180 회색 축소본에서 밝기가 PIX_DIFF 넘게 바뀐 점이 MIN_CHANGED 개 이상이고,
+# 바뀐 점들이 '작은 덩어리 몇 개'(마우스 포인터의 옛·새 자리, 작업 표시줄 시계)만이 아니면 '바뀐 화면'.
+# 전에는 64×36 이라 1080p 화면에서 연락처 몇 줄이 바뀌어도 점 3개뿐이라 놓쳤음(사용자 제보 2026-12-02 측정).
+# 비교는 늘 마지막으로 글자를 읽은 화면과 하므로, 조금씩 입력하는 글자는 쌓여서 결국 '바뀐 화면'이 된다.
+PIX_DIFF, MIN_CHANGED = 40, 4
+SMALL_BLOB = (10, 12)              # 이보다 작은 덩어리(축소본 기준 폭×높이, 1080p 에서 약 60×72)는 포인터·시계로 봄
+MAX_SMALL_BLOBS = 3
 
 
 def _thumb(frame) -> bytes:
-    """화면이 바뀌었는지 보려고 만든 64×36 회색 축소본 (numpy 없이 Pillow 로)."""
-    return frame.reformat(width=THUMB[0], height=THUMB[1], format="gray").to_image().tobytes()
+    """화면이 바뀌었는지 보려고 만든 회색 축소본 (numpy 없이)."""
+    img = frame.reformat(width=THUMB[0], height=THUMB[1], format="gray").to_image()
+    return img.convert("L").tobytes()                      # 점 하나에 1바이트 (to_image 가 RGB 로 줄 때가 있음)
 
 
 def _changed(a: bytes, b: bytes) -> bool:
-    n = 0
-    for x, y in zip(a, b):
-        if abs(x - y) > PIX_DIFF:
-            n += 1
-            if n >= MIN_CHANGED:
-                return True
+    w = THUMB[0]
+    pts = [i for i, (x, y) in enumerate(zip(a, b)) if abs(x - y) > PIX_DIFF]
+    if len(pts) < MIN_CHANGED:
+        return False
+    # 바뀐 점을 이웃끼리 묶어 덩어리로 (8방향, 한 칸 틈은 이어 봄)
+    left = set(pts)
+    blobs = 0
+    while left:
+        start = left.pop()
+        stack, x0, x1, y0, y1 = [start], start % w, start % w, start // w, start // w
+        while stack:
+            p = stack.pop()
+            px, py = p % w, p // w
+            x0, x1, y0, y1 = min(x0, px), max(x1, px), min(y0, py), max(y1, py)
+            for dy in (-2, -1, 0, 1, 2):
+                for dx in (-2, -1, 0, 1, 2):
+                    q = p + dy * w + dx
+                    if q in left and abs((q % w) - px) <= 2:
+                        left.discard(q)
+                        stack.append(q)
+        if x1 - x0 + 1 > SMALL_BLOB[0] or y1 - y0 + 1 > SMALL_BLOB[1]:
+            return True                                    # 큰 덩어리: 화면 내용이 바뀜
+        blobs += 1
+        if blobs > MAX_SMALL_BLOBS:
+            return True                                    # 작은 덩어리가 여럿: 글자가 바뀜
     return False
 
 
-def _frame_segments(frame, t, settings):
+def _frame_segments(frame, t, settings, lines=None):
     from .binary import ocr_lines
     n = 0
-    for line in ocr_lines(frame.to_image(), settings):
+    for line in (lines if lines is not None else ocr_lines(frame.to_image(), settings)):
         if not line.strip():
             continue
         n += 1
@@ -183,18 +210,35 @@ def extract_video(path: str, settings: dict):
             from .binary import ocr_lines
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
-        prog = settings.get("_sub_progress")             # 같은 프로세스에서 검사할 때 화면에 보일 진행 정도 (D-91)
+        prog = settings.get("_progress")                 # 파일 안 진행 정도 — 화면 위치/전체 길이 (D-91·D-97)
         dur = float(container.duration) / 1_000_000 if container.duration else 0.0
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
         chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 화면이 길게 이어져도 바로 듣게, D-92)
+        # 영상은 한 번만 풀고, 바뀐 화면의 글자 인식만 여러 개를 동시에 (Tesseract 는 별도 프로그램이라 스레드로 함께 돌 수 있음, D-96)
+        threads = max(1, int(settings.get("_ocr_threads", 1)))
+        pool = None
+        if threads > 1 and vs is not None:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=threads)
+        pending = deque()                                # (ev, 시각, 글자 인식 작업) — 나온 차례대로 내보냄
+
+        def flush(keep):
+            while len(pending) > keep:
+                pev, pt, fut = pending.popleft()
+                for seg in _frame_segments(None, pt, settings, fut.result()):
+                    seg.order = pev * 10000 + seg.record_id
+                    yield seg
         for npk, pkt in enumerate(container.demux(*(subs + ([vs] if vs is not None else [])))):
             if chk is not None and npk % 20 == 0 and chk():
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
                 return
             st = pkt.stream
             if st.type == "subtitle":
                 if pkt.pts is None:
                     continue
                 t0 = float(pkt.pts * st.time_base)
+                yield from flush(0)                      # 자막보다 앞선 화면 글자를 먼저 (나오는 차례 유지)
                 for sub in pkt.decode():
                     ev += 1
                     for i, ln in enumerate(_sub_text(sub), 1):
@@ -213,7 +257,8 @@ def extract_video(path: str, settings: dict):
                 nxt = t + interval
                 sampled += 1
                 if prog is not None:
-                    prog["text"] = f"화면 {_ts(t)}" + (f" / {_ts(dur)}" if dur else "") + f" · 글자 읽은 화면 {done}장"
+                    prog(frac=(t / dur) if dur else None,
+                         text=f"화면 {_ts(t)}" + (f" / {_ts(dur)}" if dur else "") + f" · 글자 읽은 화면 {done}장")
                 h = _thumb(frame)
                 if last is not None and not _changed(h, last):
                     continue                                    # 앞서 읽은 화면과 거의 같음
@@ -226,9 +271,16 @@ def extract_video(path: str, settings: dict):
                 # 화면 글자의 레코드 번호는 그 화면 안에서 1부터, zidx = 화면 시각(밀리초) — [검출 값 보기]가 그 화면으로 바로 건너뜀 (D-93)
                 ev += 1
                 if part is None or (done - 1) % part[1] == part[0]:
-                    for seg in _frame_segments(frame, t, settings):
-                        seg.order = ev * 10000 + seg.record_id
-                        yield seg
+                    if pool is not None:
+                        pending.append((ev, t, pool.submit(ocr_lines, frame.to_image(), settings)))
+                        yield from flush(threads * 2)
+                    else:
+                        for seg in _frame_segments(frame, t, settings):
+                            seg.order = ev * 10000 + seg.record_id
+                            yield seg
+        yield from flush(0)
+        if pool is not None:
+            pool.shutdown(wait=True)
         if report is not None and vs is not None:
             report.append(f"화면 {sampled}장을 {interval:g}초 간격으로 보고, 바뀐 화면 {done}장의 글자를 읽음")
             if stopped_at is not None:
