@@ -188,8 +188,14 @@ class ScatteredChangesAndCapTest(unittest.TestCase):
         old = scan_file(self.v, dict(self.opts, video_adaptive=False))
         new = scan_file(self.v, self.opts)
         vals = lambda r: {(x["type_id"], x["masked"]) for x in r["findings"]}   # noqa: E731
-        self.assertEqual(vals(new), vals(old))
-        self.assertIn(("mobile", "010-****-1234"), vals(new))         # 6초짜리 알림 창
+        # 영상에 실제로 넣은 번호(슬라이드 4장×3줄, 채팅 5줄, 6초짜리 알림 창)를 빨리 넘겨도 모두 찾는지로 본다.
+        # 두 결과를 그대로 같다고 보면 글자 인식 오인식에 흔들림 — Windows 0.5.26 빌드에서 끈 쪽이 알림 창을 한 화면 더 읽어
+        # '070-…-1234'(010-5999-1234 를 잘못 읽음)가 하나 더 나와 실패. 오인식은 '빨리 넘기기'가 늘리지 않으면 됨
+        truth = ({("mobile", f"010-****-56{s}{k}") for s in range(4) for k in range(3)}
+                 | {("mobile", f"010-****-12{j}{j}") for j in range(5)} | {("mobile", "010-****-1234")})
+        self.assertEqual(truth - vals(old), set())                   # 시험 영상 자체가 읽히는지
+        self.assertEqual(truth - vals(new), set())                   # 빨리 넘겨도 놓친 값 없음
+        self.assertLessEqual(len(vals(new) - truth), len(vals(old) - truth))   # 오인식이 늘지 않음
         read = lambda r: int(re.search(r"바뀐 화면 (\d+)장", r["message"]).group(1))   # noqa: E731
         self.assertLess(read(new), read(old) * 0.6)
         self.assertNotIn("partial", new)
