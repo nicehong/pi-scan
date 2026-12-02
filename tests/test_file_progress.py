@@ -119,5 +119,36 @@ class LiveProgress(unittest.TestCase):
         self.assertGreater(max(f["frac"] for f in got), 0)
 
 
+
+class SplitProgressNeverBackwards(unittest.TestCase):
+    """나눠 검사하는 큰 파일의 막대가 한 부분이 끝나는 순간 잠깐 내려가던 문제 (사용자 제보 2026-12-02, D-114)."""
+
+    def test_split_csv_monotonic(self):
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, "큰표.csv"), "w", encoding="utf-8") as fh:
+                fh.write("이름,연락처,메모\n")
+                for i in range(300000):
+                    fh.write(f"가{i % 97},010-5{i % 1000:03d}-{(i * 7) % 10000:04d},메모 {i} {'x' * 20}\n")
+            sc = Scanner()
+            sc.start([d], dict(cfg.defaults(), workers=3, reuse_unchanged=False))
+            last, back, seen = {}, [], 0
+            while sc.running:
+                for f in sc.progress()["current_files"]:
+                    fr = f["frac"]
+                    if fr is None:
+                        continue
+                    seen += 1
+                    if fr < last.get(f["name"], 0) - 1e-9:
+                        back.append((last[f["name"]], fr))
+                    last[f["name"]] = fr
+                time.sleep(0.05)
+            sc.wait(60)
+            self.assertGreater(seen, 5)
+            self.assertEqual(back, [])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

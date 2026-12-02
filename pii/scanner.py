@@ -977,7 +977,6 @@ class Scanner:
                 self.in_progress = len({p for _, p in live})
                 if live:
                     self.current_since, self.current = min(live)
-                self.cur_files = live_files(now)
                 for fut in done:
                     job = pending.pop(fut)
                     k = keys.pop(job, None)
@@ -1008,6 +1007,9 @@ class Scanner:
                         part_done(job, res)
                     else:
                         self._add(res)
+                # 파일별 진행은 끝난 작업을 반영한 뒤에 (전에는 나눠 검사하는 큰 파일의 한 부분이 끝나는 순간
+                # 그 부분 진행은 빠지고 '끝난 부분 수'엔 아직 안 들어가 막대가 잠깐 내려갔다 올라왔음, D-114)
+                self.cur_files = live_files(time.time())
                 tick()
         if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
             from .extractors.archive import cleanup_leftovers
@@ -1040,9 +1042,11 @@ class Scanner:
             if src is None and self.current and d:
                 src = [{"path": self.current, "frac": d.get("frac"), "text": d.get("text", ""), "where": d.get("where", ""),
                         "since": self.current_since, "at": d.get("at", self.current_since)}]
-            for e in (src or [])[:4]:
+            for e in (src or [])[:8]:              # 작업자 수(최대 8)만큼 — 전에는 4개만 보여 줄이 밀려 올라갔음
                 files.append({"name": os.path.basename(e["path"]), "frac": e.get("frac"), "text": e.get("text", ""),
-                              "where": e.get("where", ""),
+                              "where": e.get("where", ""), "path": e["path"],
+                              # 일시 중지 때 이 파일이 이미 읽던 자리에서 멈췄는지 (여러 작업자: 작업자가 알려 줌, 차례로: 검사기)
+                              "held": bool(e["held"]) if "held" in e else bool(self._held),
                               "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
         # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0 이면 '일시 중지됨', D-104)
         settling = 0

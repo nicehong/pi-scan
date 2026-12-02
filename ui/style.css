@@ -136,6 +136,11 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 .pf .bar { grid-column: 1 / -1; height: 5px; }
 .pf-note { font-size: 12px; color: var(--muted, inherit); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pfiles.collapsed { padding: 5px 10px; }
+/* 진행 정도를 알 수 없는 파일(사진 한 장·엑셀 등): 좌우로 움직이는 막대 대신 제자리 빗금 (오르내리는 것처럼 보였음, D-114) */
+.pf .bar.unk i { width: 100%; opacity: .35; background: repeating-linear-gradient(-45deg, var(--accent) 0 6px, transparent 6px 12px); animation: unkpulse 2s ease-in-out infinite; }
+@keyframes unkpulse { 0%, 100% { opacity: .2; } 50% { opacity: .45; } }
+.progressbar.paused .pf .bar.unk i { animation: none; background: repeating-linear-gradient(-45deg, var(--warn) 0 6px, transparent 6px 12px); }
+@media (prefers-reduced-motion: reduce) { .pf .bar.unk i { animation: none; } }
 .pf-sum { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pf-live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--ok); vertical-align: 1px; animation: pulse 1.2s infinite ease-in-out; }
 .pf-live.slow { background: var(--warn); animation: none; }

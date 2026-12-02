@@ -21,6 +21,12 @@ const pfState = (f, paused) => paused ? "pause" : (typeof f.frac !== "number" &&
   : f.ago <= PF_LIVE ? "live" : f.ago < PF_STUCK ? "slow" : "stuck";
 function renderFileBars(list, paused) {
   const box = $("pFiles"), btn = $("btnPFiles");
+  // 줄 순서 고정: 전에 보이던 파일은 그 자리에, 새 파일은 아래에 (파일이 끝날 때마다 줄이 밀려 같은 자리 막대가
+  // 다른 파일 것으로 바뀌어 오르내리는 것처럼 보였음, D-114)
+  const prev = (S.pfOrder || []).filter((p) => (list || []).some((f) => (f.path || f.name) === p));
+  for (const f of list || []) if (!prev.includes(f.path || f.name)) prev.push(f.path || f.name);
+  S.pfOrder = prev;
+  list = (list || []).slice().sort((a, b) => prev.indexOf(a.path || a.name) - prev.indexOf(b.path || b.name));
   S.pf = { list: list || [], paused };
   if (!list || !list.length) { box.hidden = true; box.innerHTML = ""; btn.hidden = true; return; }
   const open = !!(S.settings && S.settings.progress_files_open);
@@ -34,7 +40,8 @@ function renderFileBars(list, paused) {
     const known = list.filter((f) => typeof f.frac === "number");
     const late = known.length ? known.reduce((a, f) => (f.frac < a.frac ? f : a)) : null;
     const dot = stuck ? "stuck" : slow ? "slow" : "";
-    const state = paused ? "일시 중지" : stuck ? `<span class="pf-stuck">${stuck}개 ${PF_STUCK / 60}분 넘게 진행 없음 — 펼쳐서 확인해 주세요</span>`
+    const held = list.filter((f) => f.held).length;
+    const state = paused ? (held < list.length ? `일시 중지 · ${fmt(held)}개 멈춤, ${fmt(list.length - held)}개 멈추는 중` : "일시 중지 · 모두 멈춤") : stuck ? `<span class="pf-stuck">${stuck}개 ${PF_STUCK / 60}분 넘게 진행 없음 — 펼쳐서 확인해 주세요</span>`
       : slow ? `<span class="pf-warn">${slow}개 잠시 진행 없음</span>` : "모두 진행 중";
     box.innerHTML = `<div class="pf-sum">${paused ? "" : `<span class="pf-live ${dot}" aria-hidden="true"></span>`}${fmt(list.length)}개 검사 중 · ${state}` +
       (late && list.length > 1 ? ` · 가장 늦은 파일: ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : late ? ` · ${esc(late.name)} ${Math.floor(late.frac * 100)}%` : "") + `</div>`;
@@ -44,7 +51,8 @@ function renderFileBars(list, paused) {
     const known = typeof f.frac === "number";
     const pct = known ? Math.min(100, Math.floor(f.frac * 100)) : 0;
     const s = st[i];
-    const live = s === "pause" ? "일시 중지" : s === "wait" ? "준비 중"
+    const live = s === "pause" ? (f.held ? "⏸ 멈춤" : `<span class="pf-warn">⏳ 멈추는 중</span> — 지금 하던 글자 인식이 끝나면 멈춤`)
+      : s === "wait" ? "준비 중"
       : s === "live" ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
       : s === "slow" ? `<span class="pf-live slow" aria-hidden="true"></span><span class="pf-warn">마지막 진행 ${secText(f.ago)} 전</span>`
       : `<span class="pf-live stuck" aria-hidden="true"></span><span class="pf-stuck">${secText(f.ago)} 동안 진행 없음 — 작업 관리자에서 tesseract.exe 가 '일시 중단됨'인지 확인해 주세요</span>`;
@@ -52,7 +60,7 @@ function renderFileBars(list, paused) {
     return `<div class="pf" title="${esc(tip)}"><span class="pf-line"><b class="pf-name">${esc(f.name)}</b>` +
       `<span class="pf-note">${live} · ${secText(f.secs)}째${f.text ? ` · ${esc(f.text)}` : ""}</span></span>` +
       `<span class="pf-pct">${known ? pct + "%" : ""}</span>` +
-      `<div class="bar${known ? "" : " ind"}" role="progressbar" aria-label="${esc(f.name)} 진행률"${known ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="${known ? `width:${pct}%` : ""}"></i></div></div>`;
+      `<div class="bar${known ? "" : " unk"}" role="progressbar" aria-label="${esc(f.name)} 진행률"${known ? ` aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="${known ? `width:${pct}%` : ""}"></i></div></div>`;
   }).join("");
 }
 async function togglePFiles() {
@@ -494,7 +502,7 @@ function renderNotice(settling) {
   } else if (S.paused) {
     n.className = "pnotice"; n.hidden = false;
     n.innerHTML = settling > 0
-      ? `<b>⏳ 멈추는 중</b><span>읽던 파일 ${fmt(settling)}개가 지금 자리에서 멈추는 중입니다 — 보통 수 초 걸립니다.</span>`
+      ? `<b>⏳ 멈추는 중</b><span>읽던 파일 ${fmt(settling)}개가 지금 자리에서 멈추는 중입니다 — 보통 수 초 걸리며, 사진 한 장이나 스캔한 쪽 하나처럼 글자 인식 한 번이 오래 걸리면 그 인식이 끝난 뒤 멈춥니다. 파일마다 상태는 [파일별 진행]에서 볼 수 있습니다.</span>`
       : `<b>⏸ 일시 중지했습니다</b><span>지금까지 찾은 결과는 왼쪽 목록에서 바로 볼 수 있습니다. [계속]을 누르면 멈춘 자리부터 이어서 검사합니다.</span>`;
     $("pState").textContent = settling > 0 ? "멈추는 중" : "일시 중지됨";
   } else { n.hidden = true; n.innerHTML = ""; }
