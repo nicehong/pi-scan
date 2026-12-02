@@ -998,7 +998,8 @@ class Scanner:
         파일 결과는 추가·통째 교체만 하고 고치지 않으므로 목록만 복사해 두면 잠금 밖에서 써도 된다 (D-79)."""
         with self.lock:
             files = list(self.files)
-        return {"state": self.state, "targets": list(self.targets), "fingerprint": self.fingerprint,
+        st = "paused" if (self.state == "scanning" and self.pause_event.is_set()) else self.state
+        return {"state": st, "targets": list(self.targets), "fingerprint": self.fingerprint,
                 "options": {k: v for k, v in self.options.items() if not k.startswith("_")},
                 "files": files, "skipped_by_type": dict(self.skipped_by_type),
                 "unreadable_dirs": list(self.unreadable_dirs), "started_at": self.started_at,
@@ -1022,7 +1023,9 @@ class Scanner:
         self.unreadable_dirs = list(data.get("unreadable_dirs") or [])
         self.finished_at = float(data.get("finished_at") or data.get("saved_at") or time.time())
         self.started_at = self.finished_at - float(data.get("elapsed") or 0)
-        self.state = data.get("state") if data.get("state") in ("done", "cancelled") else "done"
+        st = data.get("state")
+        # 검사 중에 보관한 것(프로그램이 꺼져 끝나지 못함)은 '중지한 검사'처럼 연다 (D-108)
+        self.state = st if st in ("done", "cancelled") else ("cancelled" if st in ("scanning", "paused", "listing") else "done")
         self.restored_at = float(data.get("saved_at") or 0)
         self._gen += 1
 

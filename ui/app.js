@@ -414,6 +414,9 @@ async function startScan() {
   const opts = Object.assign({}, S.settings, { include_subfolders: document.querySelector(".optSub").checked });
   const r = await call("start_scan", S.targets.map((t) => t.path), opts);
   if (r && r.error) return toast(r.error, 4500);
+  beginScanUi();
+}
+function beginScanUi() {
   S.scanning = true; S.paused = false; S.stopping = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
   S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
@@ -432,7 +435,15 @@ function renderLastBox(lr) {
   const box = $("lastBox");
   if (!lr || !lr.exists) { box.hidden = true; return; }
   const where = (lr.targets || []).slice(0, 2).map(baseName).join(", ") + ((lr.targets || []).length > 2 ? ` 외 ${lr.targets.length - 2}곳` : "");
-  $("lastText").innerHTML = `<strong>지난 검사 결과</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · 파일 ${fmt(lr.files_total)}개 중 개인정보 ${fmt(lr.files_found)}개${lr.state === "cancelled" ? " · 중지한 검사" : ""}</span>`;
+  // 끝나지 않은 검사(중지·닫기·강제 종료·PC 꺼짐)는 [이어서 검사] (사용자 결정 2026-12-02, D-108)
+  const unfinished = lr.state && lr.state !== "done";
+  const how = lr.state === "paused" ? "일시 중지한 채 꺼짐" : lr.state === "cancelled" ? "중지함" : "검사 중에 꺼짐";
+  $("lastText").innerHTML = unfinished
+    ? `<strong>지난 검사가 끝나지 않았습니다</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · ${esc(how)} · 파일 ${fmt(lr.files_total)}개까지 검사함(개인정보 ${fmt(lr.files_found)}개)</span>`
+    : `<strong>지난 검사 결과</strong> <span class="muted">${esc(fmtWhen(lr.saved_at))} · ${esc(where)} · 파일 ${fmt(lr.files_total)}개 중 개인정보 ${fmt(lr.files_found)}개</span>`;
+  $("btnResumeLast").hidden = $("btnRestartLast").hidden = !unfinished;
+  $("btnOpenLast").textContent = unfinished ? "결과만 보기" : "지난 결과 열기";
+  box.classList.toggle("unfinished", !!unfinished);
   box.hidden = false;
 }
 $("btnOpenLast").onclick = async () => {
@@ -447,6 +458,18 @@ $("btnOpenLast").onclick = async () => {
   renderSummaryBar();
   renderPane();
 };
+async function resumeLast(fresh) {
+  const r = await call("resume_last", fresh);
+  if (r && r.error) return toast(r.error, 5000);
+  S.targets = [];
+  await addTargets(r.targets || []);
+  document.querySelectorAll(".optSub").forEach((c) => (c.checked = r.include_subfolders !== false));
+  beginScanUi();
+  if (r.missing) toast(`지난 검사 대상 중 ${r.missing}곳은 찾을 수 없어 빼고 검사합니다`, 5000);
+  else if (!fresh) toast("끝난 파일은 건너뛰고 나머지 파일을 검사합니다", 3500);
+}
+$("btnResumeLast").onclick = () => resumeLast(false);
+$("btnRestartLast").onclick = () => resumeLast(true);
 $("btnForgetLast").onclick = async () => {
   await call("forget_last_result");
   renderLastBox(null);

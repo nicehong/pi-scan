@@ -150,6 +150,11 @@ def load(compact: bool = False, fingerprint: str = None) -> dict | None:
     return _read(False, compact, fingerprint)
 
 
+def header() -> dict | None:
+    """보관본 머리(검사 대상·설정·상태) — 이어서 검사용 (D-108)."""
+    return _read(True, False)
+
+
 def info() -> dict:
     """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다."""
     d = _read(True, False)

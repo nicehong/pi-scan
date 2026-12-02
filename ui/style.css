@@ -123,6 +123,7 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 @keyframes ind { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
 /* 파일별 진행 막대 (사용자 요청 2026-12-02, D-97): 큰 파일이 실제로 진행 중인지 보이게 */
 /* 일시 중지·중지 알림 상자 (D-105): 작은 회색 줄 대신 세로줄 + 굵은 제목 + 설명 */
+.lastres.unfinished { border-left: 4px solid var(--warn); }
 .pnotice { border-left: 4px solid var(--warn); background: var(--surface); border-radius: 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 2px; }
 .pnotice b { font-size: 15px; }
 .pnotice span { font-size: 13px; }

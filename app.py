@@ -79,6 +79,9 @@ class Api:
         self._save_pending = False
         self._save_thread = None
         self._update_url = upd.LATEST_URL     # 새 버전 알림이 읽는 주소 (시험에서만 바꿈, D-99)
+        self._store_lock = threading.Lock()   # 보관 파일 쓰기는 한 번에 하나 (검사 중 자동 보관과 끝난 뒤 보관이 겹치지 않게, D-108)
+        self._autosave_now = threading.Event()
+        self.AUTOSAVE_EVERY = 30.0
         threading.Thread(target=_cleanup_temp, daemon=True, name="pi-scan-tmpclean").start()
 
     # ---------------------------------------------------------------- 정보·설정
@@ -143,7 +146,9 @@ class Api:
                 if not self._save_pending:
                     return
                 self._save_pending = False
-            if session_store.save(self._scanner.snapshot()):
+            with self._store_lock:
+                ok = session_store.save(self._scanner.snapshot())
+            if ok:
                 self._unsaved = False
 
     def _flush_save(self, timeout=30.0):
@@ -183,7 +188,10 @@ class Api:
         if self._scanner.running and self._scanner.state in ("done", "cancelled"):
             self._scanner.wait(5)          # 검사는 끝났고 마무리(결과 알림·보관 시작) 중 — 잠깐 기다림
         if self._scanner.running:
-            return "검사가 진행 중입니다. 닫으면 검사를 멈추며, 지금까지의 결과는 보관되지 않을 수 있습니다.\n\n그래도 닫을까요?"
+            if cfg.load().get("keep_last_result", True):
+                return ("검사가 진행 중입니다. 닫으면 검사를 멈춥니다.\n\n지금까지 끝난 파일의 결과는 보관되며, 다음에 켜서 "
+                        "[이어서 검사]를 누르면 나머지 파일만 검사합니다.\n\n그래도 닫을까요?")
+            return ("검사가 진행 중입니다. 닫으면 검사를 멈추며, 결과 보관이 꺼져 있어 이번 결과는 남지 않습니다.\n\n그래도 닫을까요?")
         if self._unsaved and cfg.load().get("keep_last_result", True):
             self._flush_save(15)           # 뒤에서 보관 중이면 끝날 때까지 (끝나자마자 닫을 때 잘못 묻던 문제, 0.5.14 화면 시험)
         if self._unsaved:
@@ -193,8 +201,11 @@ class Api:
 
     def _shutdown(self):
         """창을 닫을 때: 검사·암호화를 멈춘다(작업자 프로세스가 남지 않게)."""
+        self._closing = True
         try:
-            self._scanner.cancel()
+            if self._scanner.running:
+                self._scanner.cancel()
+                self._scanner.wait(15)       # 작업자를 끝내고 끝난 파일까지의 결과를 보관하도록 (이어서 검사, D-108)
             if self._enc_running():
                 self.cancel_encrypt()
             self._flush_save(10.0)       # 하던 보관은 마치고 닫음(원자적 저장이라 멈춰도 앞 보관본은 그대로)
@@ -378,7 +389,61 @@ class Api:
                 previous = lambda fp: session_store.load(compact=True, fingerprint=fp)  # noqa: E731
         self._events.clear()
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous)
+        self._start_autosave()
         return {"ok": True}
+
+    # ---------------------------------------------------------------- 이어서 검사 (D-108, 사용자 결정 2026-12-02 ⑥)
+    def _start_autosave(self):
+        """검사 중에도 끝난 파일 결과를 보관한다: 30초마다(보관이 오래 걸리면 그 5배마다), 일시 중지할 때 바로.
+        프로그램이 강제로 꺼지거나 PC 가 꺼져도 다음에 켜서 [이어서 검사]로 끝난 파일은 건너뛸 수 있게."""
+        if not cfg.load().get("keep_last_result", True):
+            return
+        self._autosave_now.clear()
+
+        def loop(th=self._scanner.thread):
+            last, every, count = time.time(), self.AUTOSAVE_EVERY, -1
+            while th and th.is_alive():
+                now_flag = self._autosave_now.wait(1.0)
+                if not (th.is_alive() and self._scanner.state in ("scanning", "paused")):
+                    break
+                n = len(self._scanner.files)
+                # 일시 중지 때는 끝난 파일 수가 같아도 보관(상태가 '일시 중지'로 바뀜), 평소에는 새로 끝난 파일이 있을 때만
+                if n and (now_flag or (time.time() - last >= every and n != count)):
+                    self._autosave_now.clear()
+                    t0 = time.time()
+                    with self._store_lock:
+                        if th.is_alive() and self._scanner.state in ("scanning", "paused"):
+                            session_store.save(self._scanner.snapshot())
+                    took = time.time() - t0
+                    every = max(self.AUTOSAVE_EVERY, took * 5)       # 결과가 아주 크면 덜 자주 (보관 1회가 수 초 걸림)
+                    last, count = time.time(), n
+                elif now_flag:
+                    self._autosave_now.clear()
+        threading.Thread(target=loop, daemon=True, name="pi-scan-autosave").start()
+
+    def resume_last(self, fresh=False):
+        """보관해 둔 '중간에 멈춘 검사'를 같은 대상·같은 설정으로 다시 시작한다.
+        fresh=False([이어서 검사]): 끝난 파일(그 사이 바뀌지 않은 것)은 보관한 결과를 다시 쓰고 나머지만 검사.
+        fresh=True([처음부터]): 같은 대상을 처음부터 모두 검사."""
+        if self._scanner.running:
+            return {"error": "이미 검사가 진행 중입니다."}
+        if self._enc_running():
+            return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
+        self._flush_save()
+        h = session_store.header()
+        if not h or not h.get("targets"):
+            return {"error": "이어서 검사할 지난 검사가 없습니다."}
+        targets = [p for p in h["targets"] if os.path.exists(p)]
+        if not targets:
+            return {"error": "지난 검사 대상을 찾을 수 없습니다 (옮겼거나 지웠거나 연결이 끊긴 드라이브)."}
+        s = cfg.normalize(dict(cfg.load(), **{k: v for k, v in (h.get("options") or {}).items()}))   # 그때 설정 그대로 → 조건 지문이 같음
+        s["reuse_unchanged"] = not fresh
+        previous = None if fresh else (lambda fp: session_store.load(compact=True, fingerprint=fp))   # noqa: E731
+        self._events.clear()
+        self._scanner.start(targets, s, self._on_progress, self._on_done, self._on_error, previous=previous)
+        self._start_autosave()
+        return {"ok": True, "targets": targets, "missing": len(h["targets"]) - len(targets),
+                "include_subfolders": s.get("include_subfolders", True)}
 
     def cancel_scan(self):
         self._scanner.cancel()
@@ -386,6 +451,7 @@ class Api:
 
     def pause_scan(self):
         self._scanner.pause()
+        self._autosave_now.set()          # 일시 중지하면 바로 보관 (그대로 꺼도 이어서 할 수 있게, D-108)
         return {"ok": True, "paused": self._scanner.paused}
 
     def resume_scan(self):
@@ -417,6 +483,8 @@ class Api:
         return ev
 
     def _emit(self, name, payload):
+        if getattr(self, "_closing", False):
+            return                           # 닫는 중: 창에 알리지 않음 (닫기 처리가 검사 끝을 기다리는 동안 서로 기다리지 않게)
         if self._window is not None:
             try:
                 self._window.evaluate_js(f"App.{name}({json.dumps(payload, ensure_ascii=False, default=jsonable)})")
