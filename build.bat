@@ -7,7 +7,7 @@ rem ======================================================================
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-set VERSION=0.5.24
+set VERSION=0.5.25
 set DIST=dist\PI-SCAN
 set TESS=third_party\tesseract
 set SEVENZ=third_party\7zip
