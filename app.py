@@ -79,6 +79,9 @@ class Api:
         self._save_pending = False
         self._save_thread = None
         self._update_url = upd.LATEST_URL     # 새 버전 알림이 읽는 주소 (시험에서만 바꿈, D-99)
+        import queue
+        self._ui_queue = queue.Queue()
+        threading.Thread(target=self._ui_loop, daemon=True, name="pi-scan-ui").start()
         self._store_lock = threading.Lock()   # 보관 파일 쓰기는 한 번에 하나 (검사 중 자동 보관과 끝난 뒤 보관이 겹치지 않게, D-108)
         self._autosave_now = threading.Event()
         self.AUTOSAVE_EVERY = 30.0
@@ -488,14 +491,40 @@ class Api:
             ev, self._events = self._events, []
         return ev
 
+    def _ui_loop(self):
+        while True:
+            js = self._ui_queue.get()
+            if getattr(self, "_closing", False) or self._window is None:
+                continue
+            # 진행 알림이 밀려 있으면 마지막 것만 (화면이 바쁠 때 쌓이지 않게)
+            if js.startswith("App.onProgress("):
+                try:
+                    while True:
+                        nxt = self._ui_queue.get_nowait()
+                        if nxt.startswith("App.onProgress("):
+                            js = nxt
+                        else:
+                            self._eval(js)
+                            js = nxt
+                            break
+                except Exception:
+                    pass
+            self._eval(js)
+
+    def _eval(self, js):
+        try:
+            self._window.evaluate_js(js)
+        except Exception:
+            pass
+
     def _emit(self, name, payload):
         if getattr(self, "_closing", False):
             return                           # 닫는 중: 창에 알리지 않음 (닫기 처리가 검사 끝을 기다리는 동안 서로 기다리지 않게)
         if self._window is not None:
-            try:
-                self._window.evaluate_js(f"App.{name}({json.dumps(payload, ensure_ascii=False, default=jsonable)})")
-            except Exception:
-                pass
+            # 창에 알리기는 알림 전담 스레드가 차례대로 한다: 검사 스레드가 창의 응답을 기다리며 멈추지 않게.
+            # (검사가 끝나자마자 창을 닫으면, 닫기 처리가 검사 스레드 끝을 기다리고 검사 스레드는 창에 '끝남'을
+            #  알리려 기다려 서로 기다리다 '검사 중'으로 잘못 물었음 — 0.5.23 화면 자동 시험)
+            self._ui_queue.put(f"App.{name}({json.dumps(payload, ensure_ascii=False, default=jsonable)})")
         else:
             with self._lock:
                 if name == "onProgress":
