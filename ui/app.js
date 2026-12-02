@@ -750,7 +750,7 @@ function nextSteps(s) {
   if (s.sensitive_files) add("sensitive", "민감정보", false, [["파일 보기", "list:sensitive"]]);
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true, [["의심 목록 보기", "loc:grade:suspect"]]);
   if (!s.findings_total) add("clean", "미검출", true);
-  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일 상세에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
+  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
   if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
@@ -926,13 +926,13 @@ function riskName(x) {
   const c = x.category === "A" ? "risk-a" : x.category === "B" ? "risk-b" : "";
   return c ? `<span class="riskpill ${c}" title="${esc(x.category)} ${esc((S.info.categories[x.category] || {}).name || "")} · 위험도 ${esc(x.risk)}">${esc(x.type_name)}</span>` : esc(x.type_name);
 }
-// 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[파일 상세]·[조치 ▾]는 여기에만 (D-119)
+// 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[결과 상세]·[조치 ▾]는 여기에만 (D-119·D-120)
 function fileHeadHtml(fi, shown) {
   const f = S.files.find((y) => y.index === fi) || {};
   const types = Object.entries(f.counts || {}).filter((e) => e[1] > 0)
     .sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1]).slice(0, 3)     // 위험도 높은 항목 먼저 (D-119 A3)
     .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
-  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [파일 상세]` : "";
+  const more = shown && f.total > shown ? ` · 위험도 높은 ${fmt(shown)}줄까지만 — 나머지는 [결과 상세]` : "";
   // 요약·전체 목록에서 바로 조치 (D-119): 파일 상세와 같은 조치 메뉴·확인 창. 조치를 마친 파일은 메뉴 없음
   const act = !S.scanning && f.status && f.status !== "removed" ? `<div class="menu-wrap"><button class="btn sm primary" id="fhAct-${fi}" data-fmenu-btn="${fi}" aria-haspopup="true" aria-expanded="false" title="이 파일을 암호화 보관·삭제·예외 처리합니다 (누르면 확인 창이 먼저 뜹니다)">조치 ▾</button>
         <div class="menu right" id="fhMenu-${fi}" data-fmenu="${fi}" role="menu" hidden>${actionMenu(f.status === "excepted", f.total ? fi : undefined)}</div></div>` : "";
@@ -940,7 +940,7 @@ function fileHeadHtml(fi, shown) {
       <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="true" title="접기·펼치기">▾</button>
       <span class="fh-name" title="${esc(f.path || "")}"><b>${esc(f.name || "")}</b> <span class="muted small">${esc(dirName(f.path || ""))}</span></span>
       <span class="fh-meta small">검출 ${fmt(f.total || 0)}건${types ? ` · ${types}` : ""}${f.max_risk ? ` · 최고 위험도 ${esc(f.max_risk)}` : ""}${more}</span>
-      <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}" title="이 파일의 검출을 모두 보고, 파일 단위로 검토·조치합니다">파일 상세</button>${act}</span></div>`;
+      <span class="fh-btns"><button class="btn sm loc" data-folder="${esc(f.path || "")}">파일 위치</button><button class="btn sm" data-open="${esc(f.path || "")}">파일 열기</button><button class="btn sm" data-gofile="${fi}" title="이 파일의 검사 결과(검출 전부)를 보고, 한 건씩 검토하거나 파일을 조치합니다">결과 상세</button>${act}</span></div>`;
 }
 function rowsHtml(items, all, byFile, st, perFile) {
   if (!byFile) return items.map((x) => rowHtml(x, all, false)).join("");
@@ -979,7 +979,7 @@ function rowHtml(x, all, inGroup) {
   const badges = (x.ok ? `<span class="rep okmark" title="${esc(x.ok)}">확인함</span>` : "") + (rep > 1 && !grp ? `<span class="rep" title="이 파일 안에 같은 값이 ${fmt(rep)}곳 있습니다">같은 값 ${fmt(rep)}곳</span>` : "") +
     (x.other_files ? `<span class="rep other" title="같은 값이 다른 파일 ${fmt(x.other_files)}개에도 있습니다">다른 파일 ${fmt(x.other_files)}개</span>` : "");
   const sameLocs = grp ? `<br><b>이 파일의 같은 값 위치 (${fmt(x.group_count)}곳)</b> ${x.group_locations.map((l) => esc(l)).join(" · ")}${x.group_count > x.group_locations.length ? ` 외 ${fmt(x.group_count - x.group_locations.length)}곳` : ""}`
-    : rep > 1 ? `<br><b>이 파일의 같은 값</b> ${fmt(rep)}곳 — 파일 상세에서 [같은 값 묶어 보기]로 한 줄에 모아 볼 수 있습니다` : "";
+    : rep > 1 ? `<br><b>이 파일의 같은 값</b> ${fmt(rep)}곳 — 이 파일의 결과 상세에서 [같은 값 묶어 보기]로 한 줄에 모아 볼 수 있습니다` : "";
   const others = x.other_files ? `<br><b>같은 값이 있는 다른 파일 (${fmt(x.other_files)}개)</b> ${x.other_file_list.map((o) =>
       `<button class="link" data-gofile="${o.index}" title="이 파일의 상세로 이동">${esc(o.name)}</button> <span class="muted small">${fmt(o.count)}곳</span>`).join(" · ")}${x.other_files > x.other_file_list.length ? ` 외 ${fmt(x.other_files - x.other_file_list.length)}개` : ""}` : "";
   return `<div class="tr${x.fp ? " fp" : ""}${grp ? " grp" : ""}" data-row="${i}" aria-expanded="false">
@@ -1074,6 +1074,7 @@ function filtersHtml(opt = {}) {
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
     ${opt.noGroup ? "" : `<label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>`}
+    ${opt.sort ? `<label class="sr" for="fSort">정렬</label><select id="fSort" title="검출을 보여 주는 순서"><option value="">위치 순 (파일 앞에서부터)</option><option value="risk" ${S.fileOrder === "risk" ? "selected" : ""}>위험도 순 (높은 것부터)</option></select>` : ""}
     ${opt.byFile ? `<label class="check small" title="파일마다 머리줄을 두고 그 아래에 검출을 모읍니다. [파일 위치]는 파일마다 한 번 (끄면 위험도 순 한 줄 목록, [파일 위치]는 줄을 펼쳤을 때)"><input type="checkbox" id="fByFile" ${S.byFile !== false ? "checked" : ""}> 파일별로 묶기</label>` : ""}
     <span class="count muted small" id="rowCount" aria-live="polite"></span></div>`;
 }
@@ -1086,6 +1087,7 @@ function bindFilters(reload) {
     renderPane();                         // 항목 단추도 위험도 범위에 맞게 다시 그림
   };
   if ($("fGroup")) $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
+  if ($("fSort")) $("fSort").onchange = () => { S.fileOrder = $("fSort").value; reload(); };   // 다른 파일로 가도 고른 정렬 유지
   if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; renderPane(); };   // 표 머리도 바뀜
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
@@ -1094,7 +1096,7 @@ async function loadRows(fileIndex, all, reset) {
   if (reset) { S.pane.offset = 0; $("rows").innerHTML = ""; S.pane.lastFi = null; }
   const byFile = all && S.byFile !== false;
   const r = await call("get_findings", fileIndex, S.pane.type, S.pane.grade, S.pane.offset, 100, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
-    all ? (byFile ? "byfile" : "") : "", byFile ? 10 : 0);       // 파일별 보기: 파일마다 위험도 높은 10줄까지(검출 많은 파일 하나가 목록을 다 차지하지 않게)
+    all ? (byFile ? "byfile" : "") : S.fileOrder === "risk" ? "risk" : "", byFile ? 10 : 0);       // 파일별 보기: 파일마다 위험도 높은 10줄까지(검출 많은 파일 하나가 목록을 다 차지하지 않게)
   S.pane.offset += r.items.length; S.pane.total = r.total;
   $("rows").insertAdjacentHTML("beforeend", rowsHtml(r.items, all, byFile, S.pane, byFile ? 10 : 0) || (reset ? `<div class="empty">조건에 맞는 검출이 없습니다</div>` : ""));
   $("rowCount").textContent = `${fmt(Math.min(S.pane.offset, r.total))} / ${fmt(r.total)}${r.grouped ? "줄(묶음)" : "건"}`;
@@ -1153,7 +1155,7 @@ async function renderFilePane(index) {
   const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(partialLong(f.partial))}</div>` : "";
   const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
   $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
-    filtersHtml() +
+    filtersHtml({ sort: true }) +
     `<div class="tbl">${tableHead(false)}<div id="rows"></div>
       <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span>
       <button class="btn sm" id="rowMore">더 보기</button></div></div>`;
