@@ -26,7 +26,7 @@
 
 설정·조치 기록·값 지문 키는 `$APPDATA`가 없으면 `~/.config/PI-SCAN/`에 저장됩니다 (`pii/settings.py` `data_dir`). 이 위치에는 비밀키(`local.key`)가 있으므로 권한을 `600`/`700`으로 두는 것을 권장합니다.
 
-## 3. 고쳐야 할 부분 (Windows 전용 7곳)
+## 3. 고쳐야 할 부분 (Windows 전용 9곳 — 8·9는 2026-12-02 추가)
 
 | # | 기능 | 위치 | Windows 동작 | 지금 리눅스 동작 | 권장 수정 |
 |---|---|---|---|---|---|
@@ -37,11 +37,16 @@
 | 5 | 창 테마(자동) | `app.py` `_window_bg` | 레지스트리의 앱 테마 | 항상 밝은 배경으로 시작 (화면 안의 테마는 브라우저 설정을 따름) | `gsettings get org.gnome.desktop.interface color-scheme` 값이 `prefer-dark`이면 어두운 배경 |
 | 6 | 긴 경로 | `pii/extractors/base.py` `to_extended`/`long_path` | `\\?\` 확장 경로 | 바꾸지 않음 (리눅스는 필요 없음) | 수정 불필요 |
 | 7 | 빌드·설치 | `build.bat`, `installer/pi-scan.iss`, `tools/setup_build_env.*`, `.github/workflows/build-windows.yml` | PyInstaller + Inno Setup | 없음 | `build.sh` 작성(PyInstaller `--onedir`는 리눅스에서도 동작), rpm은 `rpmbuild` spec 또는 fpm. 실행 파일은 **가장 오래된 대상 RHEL에서 빌드** (glibc 호환). 메뉴 등록용 `.desktop` 파일 추가 |
+| 8 | 검사 중 절전 막기 (D-107) | `pii/power.py` `keep_awake_tick` (검사 감시 스레드 `Scanner._watch` 가 30초마다 부름) | `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` 로 자동 절전만 늦춤 | 아무것도 하지 않음 (긴 검사 중 자동 절전 가능 — 깨어나면 그 자리부터 이어지고, 걸린 시간에서 절전 시간은 빠짐) | 검사 동안 `systemd-inhibit --what=sleep:idle --mode=block` 로 자식 프로세스를 띄워 두거나 D-Bus `org.freedesktop.login1.Manager.Inhibit` 를 잡았다가 끝나면 풀기 |
+| 9 | 새 버전 알림 (D-99) | `pii/update.py` `LATEST_URL`·`PAGE_PREFIX`, 설정 `update_check` | GitHub 릴리스의 latest.json 을 읽고 Windows 설치 파일 페이지를 엶 | 같은 코드가 동작하지만 **Windows 설치 파일 페이지**로 안내함 | 리눅스판은 기본값을 끔(`update_check: False`)으로 하거나, 리눅스용 배포 위치(rpm 저장소·내부 서버)의 latest.json 주소로 바꾸기 (BACKLOG B-27 내부 서버 주소와 함께) |
 
 ### 3-1. 이미 리눅스에 맞춰 둔 부분
 
 - **가상 파일 시스템 제외 (D-40):** `/` 전체를 검사할 때 `/proc`·`/sys`·`/dev`·`/run`에는 들어가지 않습니다 (`pii/scanner.py` `Scanner.LINUX_PSEUDO`). `/tmp`·`/var` 등을 더 뺄지는 기관 정책에 따라 정하세요. 기본 제외 폴더 이름 목록은 `pii/dictionaries/exclude_dirs.txt`에 있고, 경로가 아닌 **폴더 이름**으로 비교합니다.
 - **숨김 폴더:** 이름이 `.`으로 시작하는 폴더는 건너뜁니다 (Windows의 숨김·시스템 속성 대신).
+- **남은 임시 폴더 정리 (D-103):** 압축·첨부에서 꺼낸 파일의 임시 폴더(`/tmp/piscan_*`, `TMPDIR` 를 따름)에 주인 프로세스 번호를 적고, 켤 때 주인이 끝난 폴더를 덮어써 지웁니다. 주인 확인은 리눅스에서 `os.kill(pid, 0)` 로 합니다(`pii/tempfiles.py`). `/tmp` 가 tmpfs(메모리)면 재부팅 때 함께 사라집니다.
+- **일시 중지·중지·이어서 검사·동영상 개선 (D-96·D-104·D-108~D-111):** 모두 플랫폼과 관계없는 코드라 리눅스에서도 같게 동작합니다(작업자 프로세스는 spawn 방식, 공유 사전은 `multiprocessing.Manager`). 측정도 리눅스 개발 환경에서 했습니다(docs/PERF.md). 지난 결과·이어서 검사 보관본은 `$APPDATA` 가 없으면 `~/.config/PI-SCAN/` 아래에 남습니다.
+- **동영상 글자 인식 동시 처리:** Tesseract 를 스레드 여럿으로 동시에 부릅니다. RHEL 기본 Tesseract 4.1 은 5.x 보다 느릴 수 있어 동영상·스캔 PDF 체감 속도가 다를 수 있습니다(3-2).
 - **휴지통:** freedesktop 규격의 `.trashinfo`를 남깁니다 (3장 3번).
 - **완전 삭제:** 무작위 값 덮어쓰기 → `fsync` → 길이 0 → 이름 바꿈 → 삭제. 리눅스에서도 같은 코드로 동작합니다.
   - ext4·xfs의 저널, 스냅샷(btrfs·LVM), SSD에서는 덮어쓰기만으로 이전 내용이 사라진다고 보장할 수 없습니다. 화면 안내 문구의 "BitLocker 등"을 "LUKS 등"으로 바꾸는 것을 권장합니다 (`ui/app.js` `confirmAction`).
@@ -96,7 +101,8 @@ python tests/perf.py --docs 300 --out build/perf_linux.md
 
 ## 6. 바꾸면 안 되는 원칙 (설계서 0장·8장)
 
-- 파일 내용과 결과를 PC 밖으로 보내지 않습니다 (외부 통신 없음).
+- 파일 내용과 결과를 PC 밖으로 보내지 않습니다 (외부 통신 없음). 예외는 사용자가 켠 새 버전 알림 하나뿐이며, 버전 정보를 받기만 하고 보내는 정보는 없습니다(D-99, 3장 9번).
+- 검사 중 자동 보관·이어서 검사 보관본에도 원래 글자는 넣지 않습니다(가린 값·위치·값 지문·다시 시작할 위치만, D-108·D-109).
 - 결과·기록·내보내기 파일에는 원문 값을 남기지 않습니다. 가린 값과 값 지문(HMAC)만 남깁니다.
 - 비밀번호(암호화 보관)는 저장하거나 기록하지 않습니다.
 - 조치(삭제·암호화 등)는 사용자가 직접 고를 때만 합니다. 자동으로 조치하지 않습니다.
