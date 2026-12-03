@@ -91,7 +91,7 @@ function toast(msg, ms = 3000) {
 const S = {
   info: null, settings: null, view: "start", targets: [], drives: [], scanning: false, paused: false,
   summary: null, files: [], tab: "all", search: "", listPage: 1, sel: "summary",
-  pane: { type: "", grade: "", text: "", offset: 0, total: 0 }, poll: null, lastFilesAt: 0, lastDone: -1,
+  pane: { type: "", grade: "", text: "", offset: 0, total: 0, group: true }, poll: null, lastFilesAt: 0, lastDone: -1,
 };
 
 // ------------------------------------------------------------------ 테마
@@ -676,7 +676,7 @@ function renderSummaryBar() {
 // 요약 칸에서 전체 검출 목록을 조건과 함께 연다 (D-86)
 function openFindingsBy(to) {
   S.sel = "all";
-  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: to === "distinct", risk: to === "riskA" ? "A" : "",
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: to === "distinct" || groupOn(), risk: to === "riskA" ? "A" : "",
              review: to === "ok" ? "ok" : to === "fp" ? "fp" : "" };
   renderFileList(); renderPane();
 }
@@ -776,7 +776,7 @@ $("fileList").onclick = (e) => {
   if (e.target.closest(".pick")) return;
   const b = e.target.closest("[data-sel]"); if (!b) return;
   S.sel = b.dataset.sel === "summary" ? "summary" : +b.dataset.sel;
-  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: !!(S.pane && S.pane.group), risk: (S.pane && S.pane.risk) || "" };
+  S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: groupOn(), risk: (S.pane && S.pane.risk) || "" };
   document.querySelectorAll("#fileList .fitem").forEach((x) => x.setAttribute("aria-current", String(x === b)));
   renderPane();
 };
@@ -844,7 +844,7 @@ function runNextStep(act) {
   const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", protected: "DRM·암호화", pii: "개인정보파일" };
   if (kind === "loc") {                       // 전체 발견 위치를 그 조건으로
     S.sel = "all";
-    S.pane = { type: a === "type" ? b : "", grade: a === "grade" ? b : "", text: "", offset: 0, total: 0, group: false, risk: a === "risk" ? b : "", review: "" };
+    S.pane = { type: a === "type" ? b : "", grade: a === "grade" ? b : "", text: "", offset: 0, total: 0, group: groupOn(), risk: a === "risk" ? b : "", review: "" };
     renderFileList(); return renderPane();
   }
   if (kind === "tab") { S.listOnly = null; S.tab = a; return renderFileList(); }
@@ -905,7 +905,7 @@ async function renderSummaryPane() {
   bindNextSteps();
   await reload();
   // 전체 발견 위치는 모든 위험도로 (요약의 기본 'D·E 빼기'는 넘기지 않음 — 사용자가 고른 다른 위험도만 넘김)
-  const goAll = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, page: 1, group: !!S.pane.group, risk: S.pane.risk === "ABC" ? "" : S.pane.risk || "" }; renderPane(); };
+  const goAll = () => { S.sel = "all"; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, page: 1, group: groupOn(), risk: S.pane.risk === "ABC" ? "" : S.pane.risk || "" }; renderPane(); };
   const ar = $("btnAllRows"); if (ar) ar.onclick = goAll;
   $("sumMore").onclick = (e) => { if (e.target.closest("[data-allrows]")) goAll(); };
 }
@@ -1109,7 +1109,7 @@ function bindPane() {
     const gf = e.target.closest("[data-gofile]");
     if (gf) {                                  // 요약의 기본 위험도(D·E 빼기)는 파일 상세로 넘기지 않음 (D-119 B3)
       e.stopPropagation(); const risk = S.sel === "summary" ? "" : S.pane.risk || "";
-      S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: S.pane.group, risk }; renderFileList(); return renderPane();
+      S.sel = +gf.dataset.gofile; S.pane = { type: "", grade: "", text: "", offset: 0, total: 0, group: groupOn(), risk }; renderFileList(); return renderPane();
     }
     const fmb = e.target.closest("[data-fmenu-btn]");
     if (fmb) { e.stopPropagation(); return toggleMenu(fmb.id, "fhMenu-" + fmb.dataset.fmenuBtn); }
@@ -1148,6 +1148,8 @@ function bindPane() {
 // 위험도 거름: 분류 기호만으로는 뜻이 잘 안 보여 위험도 말과 분류를 함께 적는다
 const RISK_OPTS = [["A", "매우 높음 (A 고유식별)"], ["AB", "높음 이상 (A·B)"], ["ABC", "보통 이상 (A·B·C)"]];
 const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).category || "");
+// '같은 값 묶어 보기'는 기본으로 켬 — 한눈에 간략히 보고, 필요하면 체크를 풀어 모두 봄 (사용자 결정 2026-12-03, D-125)
+const groupOn = () => S.groupPref !== false;
 function filtersHtml(opt = {}) {
   return `<div class="filters${opt.sticky ? " sticky" : ""}">
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -1167,7 +1169,7 @@ function bindFilters(reload) {
     if (S.pane.type && S.pane.risk && !S.pane.risk.includes(typeCat(S.pane.type))) S.pane.type = "";   // 범위 밖 항목은 풂
     renderPane();                         // 항목 단추도 위험도 범위에 맞게 다시 그림
   };
-  if ($("fGroup")) $("fGroup").onchange = () => { S.pane.group = $("fGroup").checked; reload(); };
+  if ($("fGroup")) $("fGroup").onchange = () => { S.pane.group = S.groupPref = $("fGroup").checked; S.pane.page = 1; reload(); };   // 고른 것은 다른 화면에서도 유지
   if ($("fSort")) $("fSort").onchange = () => { S.fileOrder = $("fSort").value; reload(); };   // 다른 파일로 가도 고른 정렬 유지
   if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; S.pane.page = 1; renderPane(); };   // 표 머리도 바뀜
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
