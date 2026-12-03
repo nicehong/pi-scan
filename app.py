@@ -391,6 +391,7 @@ class Api:
         if self._scanner.running:
             return {"error": "이미 검사가 진행 중입니다."}
         s = cfg.normalize(options or cfg.load())
+        s.update({k: v for k, v in (options or {}).items() if isinstance(k, str) and k.startswith("_test_")})   # 시험 전용 (D-123)
         previous = None
         if s.get("reuse_unchanged", True):        # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
             if self._scanner.files and self._scanner.fingerprint:

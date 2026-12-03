@@ -47,9 +47,12 @@ class ResumeTest(unittest.TestCase):
         # 긴 영상이 끝나기 전에 멈출 시간이 필요 — '같은 장면 빨리 넘기기'(D-116)를 켜면 이 시험 영상은 너무 빨리 끝남
         s.update(workers=1, video_frame_interval=0.5, keep_last_result=True, video_adaptive=False)
         cfg.save(s)
-        cls.opts = s
+        # 시험 전용 _test_frame_sleep(설정 파일에는 저장되지 않음): 화면 경로(start_scan)는 설정 정리로 화면 간격이 2초가 되어
+        # 60초 영상이 30장 → 화면마다 0.2초면 6초 넘게. 빠른 리눅스 시험 서버에서 2.5초 안에 끝나
+        # '긴 영상이 너무 빨리 끝남'으로 실패하던 것 (D-123)
+        cls.opts = dict(s, _test_frame_sleep=0.2)
         base = app.Api("browser")
-        base.start_scan([cls.src], s)
+        base.start_scan([cls.src], cls.opts)
         base._scanner.wait(600)
         cls.baseline = {f["name"]: (f["status"], f["total"]) for f in base._scanner.files}
         base._flush_save()
@@ -63,7 +66,8 @@ class ResumeTest(unittest.TestCase):
         a = app.Api("browser")
         a.AUTOSAVE_EVERY = 1.0
         a.start_scan([self.src], self.opts)
-        self.assertTrue(wait_until(lambda: len(a._scanner.files) >= 20 and a._scanner.current.endswith(".mp4"), 120),
+        # 시료에 짧은 동영상(12_교육영상.mp4)도 있어 '.mp4 검사 중'만으로는 긴 영상인지 모름 — 이름으로 기다림 (D-123)
+        self.assertTrue(wait_until(lambda: len(a._scanner.files) >= 20 and a._scanner.current.endswith("zz_긴영상.mp4"), 120),
                         (len(a._scanner.files), a._scanner.current, a._scanner.state))
         n0 = len(a._scanner.files)
         time.sleep(2.5)                                      # 자동 보관이 이미 한 번 돈 뒤(끝난 파일 수가 같은 상태)에도

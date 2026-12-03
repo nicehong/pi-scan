@@ -50,9 +50,9 @@ class PauseTest(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.d, ignore_errors=True)
 
-    # 시험 전용 _test_frame_sleep: 화면 하나마다 0.05초 → 90초 영상(180장)이 어느 환경에서든 9초 넘게 걸림.
+    # 시험 전용 _test_frame_sleep: 화면 하나마다 0.2초 → 설정 정리로 화면 간격이 2초가 되어 90초 영상이 45장이므로 9초 넘게.
     # 전에는 빠른 리눅스 시험 서버에서 빈 화면 글자 인식이 3초 안에 끝나 '시험 영상이 너무 빨리 끝남'으로 실패
-    OPTS = dict(reuse_unchanged=False, video_frame_interval=0.5, video_adaptive=False, _test_frame_sleep=0.05)
+    OPTS = dict(reuse_unchanged=False, video_frame_interval=0.5, video_adaptive=False, _test_frame_sleep=0.2)
 
     def wait_in_file(self, sc, timeout=120):
         """동기화 지점: 검사 중인 파일의 진행 정도가 실제로 보고될 때까지 (고정 대기 없음)."""

@@ -59,7 +59,10 @@ class CancelTest(unittest.TestCase):
 
     def run_and_cancel(self, folder, workers):
         sc = Scanner()
-        sc.start([folder], dict(cfg.defaults(), workers=workers, reuse_unchanged=False, video_frame_interval=0.5))
+        # 시험 전용 _test_frame_sleep: 화면마다 0.2초(설정 정리로 간격 2초 → 120초 영상 60장, 12초) — 빠른 시험 서버에서도
+        # 영상이 2.5초 안에 끝나지 않게 (D-123)
+        sc.start([folder], dict(cfg.defaults(), workers=workers, reuse_unchanged=False, video_frame_interval=0.5,
+                                video_adaptive=False, _test_frame_sleep=0.2))
         time.sleep(2.5)
         self.assertTrue(sc.running, "시험 영상이 너무 빨리 끝남")
         t = time.time()
