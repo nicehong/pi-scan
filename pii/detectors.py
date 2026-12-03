@@ -41,7 +41,7 @@ BANKS = [w for w in _load_words("banks_ko.txt")]
 
 # ------------------------------------------------------------------ 정규화 (3.1): 길이를 바꾸지 않는 1:1 치환 → 오프셋 유지
 _FW = {ord("０") + i: ord("0") + i for i in range(10)}
-_FW.update({ord("Ａ") + i: ord("A") + i for i in range(26)} )
+_FW.update({ord("Ａ") + i: ord("A") + i for i in range(26)})
 _FW.update({ord("ａ") + i: ord("a") + i for i in range(26)})
 _FW.update({ord(c): ord("-") for c in "－‐‑‒–—―"})
 _FW.update({ord("＠"): ord("@"), ord("．"): ord("."), ord("："): ord(":"), ord("（"): ord("("), ord("）"): ord(")"),

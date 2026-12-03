@@ -67,7 +67,7 @@ class FalsePositiveReductionTest(unittest.TestCase):
         self.assertEqual(kinds("서울 12-345678-90"), [("driver", "sure")])
         self.assertEqual(kinds("11-23-456789-01"), [("driver", "likely")])
         self.assertEqual(kinds("면허 112345678901"), [("driver", "suspect")])
-        self.assertEqual(kinds("여권 M12345668"[0:3] + "345678"), [("passport", "likely")])
+        self.assertEqual(kinds("여권 M12345678"), [("passport", "likely")])
         self.assertEqual(kinds("M123A4567"), [("passport", "suspect")])
 
     def test_address_prose_and_counters_not_detected(self):
