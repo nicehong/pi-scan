@@ -353,6 +353,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["status"] = "cannot"
         res["message"] = str(e)
         res["findings"] = []
+        from .extractors.base import EncryptedArchive
+        if isinstance(e, EncryptedArchive):
+            # 통째로 암호 걸린 압축: 손상·오류가 아니라 'DRM·암호'. PI-Scan 이 만든 보관본이면 따로 표시 (3차 검토 U-1)
+            res["protected"] = True
+            if name.endswith("_암호화.zip") or name.startswith("PI-Scan_암호화보관_"):
+                res["vault"] = True
+                res["message"] = "PI-Scan 으로 암호화 보관한 파일 — 암호가 걸려 있어 검사하지 않음(정상)"
     except MemoryError:
         res["status"], res["message"] = "cannot", "메모리가 부족해 검사하지 못함"
     except PermissionError:
@@ -596,11 +603,13 @@ class Scanner:
 
     def start(self, paths: list[str], settings: dict,
               on_progress: Optional[Callable] = None, on_done: Optional[Callable] = None,
-              on_error: Optional[Callable] = None, previous: Optional[dict] = None):
-        """previous: 지난 결과 {"fingerprint", "files"} — 검사 조건이 같으면 바뀌지 않은 파일은 다시 읽지 않는다 (D-60)."""
+              on_error: Optional[Callable] = None, previous: Optional[dict] = None, compare_base: Optional[dict] = None):
+        """previous: 지난 결과 {"fingerprint", "files"} — 검사 조건이 같으면 바뀌지 않은 파일은 다시 읽지 않는다 (D-60).
+        compare_base: 지난 검사와 비교할 기준 {"at": 시각, "files": {경로: 상태}} (3차 검토 ②) — 없으면 비교하지 않음."""
         if self.running:
             raise RuntimeError("이미 검사가 진행 중입니다")
         self._reset()
+        self.compare_base = compare_base
         self.options = normalize(settings)
         # 시험 전용 키(_test_…)는 정리 단계에서 버리지 않고 넘김 — 화면·설정 파일에는 없음 (D-123)
         self.options.update({k: v for k, v in settings.items() if isinstance(k, str) and k.startswith("_test_")})
@@ -1211,6 +1220,7 @@ class Scanner:
             "pii_files": sum(1 for f in files if f["is_pii_file"]),
             "truncated_files": sum(1 for f in files if f["truncated"]),
             "files_protected": sum(1 for f in files if f.get("protected")),
+            "files_vault": sum(1 for f in files if f.get("vault")),                 # 그중 PI-Scan 암호화 보관본 (U-1)
             "files_video": sum(1 for f in files if f.get("video")),
             "files_excepted": sum(1 for f in files if f["status"] == "excepted"),
             "files_removed": sum(1 for f in files if f["status"] == "removed"),
@@ -1229,7 +1239,37 @@ class Scanner:
             "files_reused": sum(1 for f in files if f.get("reused")),
             "files_partial": sum(1 for f in files if f.get("partial")),      # 일부만 검사한 파일 (동영상 글자 인식 상한, D-116)
             "restored_at": self.restored_at,
+            "compare": self.compare(files) if getattr(self, "compare_base", None) else None,   # 지난 검사와 비교 (3차 검토 ②)
         }
+
+    def compare(self, files: list) -> dict:
+        """지난 검사와 비교 (3차 검토 ②). 경로 기준 — 이름이 바뀐 파일은 '없어짐 + 새로 생김'으로 센다.
+        새로 생김: 이번에 개인정보(검출·확인 필요)인데 지난번엔 없던 파일이거나 개인정보가 아니었던 파일.
+        없어짐: 지난번 개인정보였는데 지금 파일이 없거나(지움·옮김) 검사해 보니 개인정보가 없는 파일.
+        이번에 '검사 못함'은 없어짐으로 세지 않고 따로(cannot_now). 이번 검사 대상 폴더 밖의 지난 결과와, 파일은 있는데
+        이번 검사에 들지 않은 것(형식·제외 폴더 설정 등)은 비교하지 않음. 경로·상태만 쓰고 원문은 쓰지 않음."""
+        norm = lambda p: os.path.normcase(os.path.abspath(p))   # noqa: E731
+        base = self.compare_base or {}
+        prev = {norm(p): st for p, st in (base.get("files") or {}).items()}
+        targets = [norm(t).rstrip(os.sep) for t in self.targets]
+        inside = lambda p: any(p == t or p.startswith(t + os.sep) for t in targets)   # noqa: E731
+        pii = ("detected", "need_check")
+        cur = {norm(f["path"]): f for f in files}
+        new = [f["path"] for k, f in cur.items() if f["status"] in pii and prev.get(k) not in pii]
+        gone, cannot_now = [], []
+        for k, st in prev.items():
+            if st not in pii or not inside(k):
+                continue
+            f = cur.get(k)
+            if f is None:
+                if not os.path.exists(long_path(k)):
+                    gone.append(k)                    # 지웠거나 옮김
+            elif f["status"] == "clean":
+                gone.append(f["path"])
+            elif f["status"] == "cannot":
+                cannot_now.append(f["path"])
+        return {"base_at": base.get("at") or 0, "new_files": sorted(new), "gone_files": sorted(gone),
+                "cannot_now": sorted(cannot_now)}
 
     # ------------------------------------------------------------ 지난 결과 보관 (D-59)
     def snapshot(self) -> dict:
@@ -1368,7 +1408,9 @@ class Scanner:
             return False
         if grade and x.grade != grade:
             return False
-        if tl and tl not in (f["path"] + " " + x.location + " " + x.type_name).lower():
+        # 검색: 경로·위치·항목에 더해 화면에 보이는 가린 값·근거로도 (3차 검토 U-3 — 원문은 쓰지 않음)
+        if tl and tl not in (f["path"] + " " + x.location + " " + x.type_name + " " + (x.masked or "") + " "
+                             + " ".join(x.evidence or ())).lower():
             return False
         if order == "risk" and is_fp(x):
             return False                                   # 오탐 처리 건은 '위험도 높은 순'에서 뺀다

@@ -94,7 +94,8 @@ def export_pdf(scanner, path: str):
     c.text(L, y, f"조치 현황: 조치 완료 {_n(s.get('files_removed'))}개 · 예외 {_n(s.get('files_excepted'))}개 · "
                  f"오탐 처리 {_n(s.get('fp_total'))}건 (자세한 내용은 엑셀 '조치 이력' 시트)", 8.5, False, MUTED)
     # 검사하지 못한 범위 — 결재용 한 장에서 결과를 과대평가하지 않게 (D-119 B6)
-    scope = [f"검사 못함 {_n(s['files_skipped'])}개" + (f"(DRM·암호화 {_n(s['files_protected'])})" if s.get("files_protected") else ""),
+    scope = [f"검사 못함 {_n(s['files_skipped'])}개" + (f"(DRM·암호화 {_n(s['files_protected'])}" + (f", 그중 암호화 보관본 {_n(s['files_vault'])}" if s.get("files_vault") else "") + ")"
+                                                         if s.get("files_protected") else ""),
              f"일부만 검사 {_n(s.get('files_partial'))}개",
              f"열지 못한 폴더 {_n(s.get('unreadable_dirs_total'))}개",
              f"형식 설정으로 뺀 파일 {_n(s.get('skipped_by_type_total'))}개"]

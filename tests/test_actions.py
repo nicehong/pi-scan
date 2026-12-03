@@ -367,8 +367,9 @@ class EncryptTest(unittest.TestCase):
             z.setpassword(self.PW.encode())
             self.assertIn("홍길동", z.read("명단1.txt").decode("utf-8"))
         self.assertEqual(r["summary"]["files_removed"], 2)
-        files = self._scan()                                        # 다시 검사: 암호 걸린 압축 파일로 표시
-        self.assertIn("암호가 걸린 압축 파일", files[zips[0]]["message"])
+        files = self._scan()                                        # 다시 검사: PI-Scan 암호화 보관본으로 표시 (3차 검토 U-1)
+        self.assertIn("암호화 보관한 파일", files[zips[0]]["message"])
+        self.assertTrue(files[zips[0]].get("vault") and files[zips[0]].get("protected"))
         with open(os.path.join(self.appdata, "PI-SCAN", "actions.json"), encoding="utf-8") as fh:
             self.assertNotIn(self.PW, fh.read())                    # 비밀번호는 기록하지 않음
 

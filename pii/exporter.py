@@ -106,6 +106,21 @@ def summary_rows(scanner):
     return rows
 
 
+def scan_scope(scanner):
+    """이번 검사 대상(검사한 파일·고른 폴더 아래)인지 판정하는 함수 (3차 검토 U-2) — 결과 파일에 다른 업무의 파일 이름이
+    함께 나가지 않게. 내보낼 때마다 새로 만든다(같은 검사기로 다음 검사를 하면 대상이 바뀜). 경로는 대소문자·구분자를 맞춤."""
+    norm = lambda p: os.path.normcase(os.path.abspath(p))   # noqa: E731
+    files = {norm(f["path"]) for f in scanner.files}
+    targets = [norm(t).rstrip(os.sep) for t in (scanner.targets or [])]
+
+    def inside(path: str) -> bool:
+        if not path:
+            return False
+        p = norm(path)
+        return p in files or any(p == t or p.startswith(t + os.sep) for t in targets)
+    return inside
+
+
 def export_xlsx(scanner, path: str):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -143,7 +158,8 @@ def export_xlsx(scanner, path: str):
     sheet("상세", DETAIL_COLS, detail_rows(scanner), [7, 60, 14, 18, 10, 14, 36, 24, 12, 12, 60, 16, 14, 50, 30, 24])
     try:
         from .actions import history
-        hist = list(reversed(history()))
+        inside = scan_scope(scanner)
+        hist = [h for h in reversed(history()) if inside(h.get("path", ""))]
     except Exception:
         hist = []
     sheet("조치 이력", ["일시", "사용자", "조치", "파일", "결과", "내용"],

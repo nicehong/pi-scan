@@ -23,7 +23,7 @@ import logging
 
 log = logging.getLogger("pi-scan")
 
-from .base import CannotScan, resume_marker
+from .base import CannotScan, EncryptedArchive, resume_marker
 
 MAX_MEMBERS = 20000
 MAX_TOTAL = 4 * 1024 ** 3          # 풀린 크기 합계 상한 4GB
@@ -143,7 +143,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
         if len(infos) > MAX_MEMBERS:
             raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(infos):,}개, 상한 {MAX_MEMBERS:,}개)")
         if infos and all(i.flag_bits & 0x1 for i in infos):
-            raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+            raise EncryptedArchive("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
         prog = settings.get("_progress")
         n_mine = len(infos) if only is None else len([k for k in range(len(infos)) if k in only])
         pos = -1

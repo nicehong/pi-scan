@@ -293,3 +293,200 @@ class ReportFooterNoOverlap(_AppData):
             body.append((y, t))
         low = max(body)
         self.assertLess(low[0] + 9, fy, f"본문 '{low[1][:30]}' 이 확인란 줄(y={fy})을 넘음 (y={low[0]})")
+
+
+class HistoryScopeAndSearch(_AppData):
+    """U-2 엑셀 '조치 이력' 시트에는 이번 검사 대상의 이력만 / U-3 결과 검색으로 가린 값·근거도 찾음."""
+
+    def _scan(self, folder):
+        from pii.scanner import Scanner
+        from pii.settings import defaults
+        sc = Scanner()
+        s = defaults()
+        s["workers"] = 1
+        sc.start([folder], s)
+        sc.wait(60)
+        return sc
+
+    def test_history_only_this_scan(self):
+        from openpyxl import load_workbook
+        from pii import actions as A
+        from pii.exporter import export
+        mine = os.path.join(self.d, "이번")
+        other = os.path.join(self.d, "다른업무")
+        os.makedirs(mine)
+        os.makedirs(other)
+        with open(os.path.join(mine, "명단.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-5234-5678\n")
+        A.log_action("keep", os.path.join(other, "인사_비밀명단.xlsx"), "완료", "다른 업무 조치")
+        A.log_action("keep", os.path.join(mine, "명단.txt"), "완료", "이번 검사 조치")
+        sc = self._scan(mine)
+        out = export(sc, os.path.join(self.d, "r.xlsx"))
+        rows = [r for r in load_workbook(out)["조치 이력"].iter_rows(values_only=True)]
+        flat = " ".join(str(c) for r in rows for c in r if c)
+        self.assertIn("명단.txt", flat)
+        self.assertNotIn("인사_비밀명단", flat, "이번 검사와 관계없는 다른 업무의 파일 이름이 결과 파일에 나감")
+
+    def test_search_masked_and_evidence(self):
+        with open(os.path.join(self.d, "명단.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-5234-5678\n이름,메일\n가나,ab@example.com\n")
+        sc = self._scan(self.d)
+        self.assertEqual(sc.get_findings(None, text="5678")["total"], 1)          # 가린 값의 보이는 뒷자리
+        self.assertGreaterEqual(sc.get_findings(None, text="example.com")["total"], 1)
+        self.assertEqual(sc.get_findings(None, text="5234")["total"], 0)          # 가려진 부분(원문)으로는 찾지 못함
+
+
+class EncryptedArchiveKind(_AppData):
+    """U-1: 통째로 암호 걸린 압축은 'DRM·암호'(protected), PI-Scan 이 만든 보관본은 '암호화 보관본'(vault)."""
+
+    def test_kinds(self):
+        from pii import actions as A
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        p = os.path.join(self.d, "명단.txt")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-5234-5678\n")
+        res = A.encrypt_files([p], "Secret#2026", False)
+        vault = res[0]["zip"]                                           # 명단_암호화.zip
+        r = scan_file(vault, defaults())
+        self.assertEqual(r["status"], "cannot")
+        self.assertTrue(r.get("protected"), r)
+        self.assertTrue(r.get("vault"), r)
+        self.assertIn("암호화 보관", r["message"])
+        other = os.path.join(self.d, "자료.zip")
+        shutil.copy(vault, other)                                       # 이름이 다른 일반 암호 압축
+        r = scan_file(other, defaults())
+        self.assertTrue(r.get("protected"), r)
+        self.assertFalse(r.get("vault"), r)
+
+
+class FileTypeBulk(_AppData):
+    """① 이 파일의 같은 항목 모두 오탐/개인정보 맞음 — 다른 항목·다른 파일은 그대로, 다시 검사해도 유지."""
+
+    def _setup(self):
+        import app
+        from pii.settings import defaults
+        with open(os.path.join(self.d, "로그.txt"), "w", encoding="utf-8") as fh:
+            fh.write("접속 10.1.2.3\n접속 10.1.2.4\n접속 10.1.2.5\n담당 연락처 010-5234-5678\n")
+        with open(os.path.join(self.d, "다른.txt"), "w", encoding="utf-8") as fh:
+            fh.write("접속 10.9.8.7\n")
+        api = app.Api("browser")
+        s = defaults()
+        s["workers"] = 1
+        api.start_scan([self.d], s)
+        api._scanner.wait(60)
+        files = {f["name"]: f for f in api._scanner.files}
+        log = files["로그.txt"]
+        seq = next(i for i, x in enumerate(log["findings"]) if x["type_id"] == "ip")
+        return api, log["index"], seq
+
+    def _state(self, api):
+        out = {}
+        for f in api._scanner.files:
+            for x in f["findings"]:
+                out.setdefault((f["name"], x["type_id"]), []).append("fp" if x.get("fp") else "ok" if x.get("ok") else "-")
+        return out
+
+    def test_fp_by_type(self):
+        api, fi, seq = self._setup()
+        r = api.mark_finding(fi, seq, "file_type", "기술 문서의 IP")
+        self.assertTrue(r.get("ok"), r)
+        st = self._state(api)
+        self.assertEqual(st[("로그.txt", "ip")], ["fp"] * 3)
+        self.assertEqual(st[("로그.txt", "mobile")], ["-"])                  # 다른 항목은 그대로
+        self.assertEqual(st[("다른.txt", "ip")], ["-"])                      # 다른 파일은 그대로
+        api._scanner.rescan([fi])
+        self.assertEqual(self._state(api)[("로그.txt", "ip")], ["fp"] * 3)   # 다시 검사해도 유지
+
+    def test_ok_by_type(self):
+        api, fi, seq = self._setup()
+        r = api.confirm_finding(fi, seq, "file_type", "확인")
+        self.assertTrue(r.get("ok"), r)
+        st = self._state(api)
+        self.assertEqual(st[("로그.txt", "ip")], ["ok"] * 3)
+        self.assertEqual(st[("로그.txt", "mobile")], ["-"])
+        self.assertEqual(st[("다른.txt", "ip")], ["-"])
+
+
+class CompareWithLast(_AppData):
+    """② 지난 검사와 비교: 새로 생긴·없어진 개인정보 파일. '검사 못함'은 없어짐으로 세지 않음. 지난 결과가 없거나
+    보관을 끄면 비교하지 않음. 이번 검사 대상 밖의 지난 결과는 비교하지 않음. 이름이 바뀌면 없어짐+새로 생김."""
+
+    def w(self, name, text, folder=None):
+        p = os.path.join(folder or self.src, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return p
+
+    def scan(self, api=None, keep=True, folder=None):
+        import app
+        from pii.settings import defaults
+        api = api or app.Api("browser")
+        s = defaults()
+        s.update(workers=1, keep_last_result=keep)
+        api.start_scan([folder or self.src], s)
+        api._scanner.wait(60)
+        api._flush_save()
+        return api
+
+    def setUp(self):
+        super().setUp()
+        self.src = os.path.join(self.d, "src")
+        os.makedirs(self.src)
+        self.w("유지.txt", "연락처 010-5234-5678\n")
+        self.w("지울것.txt", "연락처 010-2222-3333\n")
+        self.w("고칠것.txt", "연락처 010-4444-5555\n")
+        self.w("바꿀이름.txt", "연락처 010-6666-7777\n")
+        self.w("깨질것.docx", "연락처 010-8888-9999\n")             # 처음엔 글자 파일로 읽히지 않아도 됨(아래에서 손상)
+        self.w("메모.txt", "회의는 내일\n")
+
+    def test_changes(self):
+        import app
+        a = self.scan()
+        self.assertIsNone(a._scanner.summary().get("compare"))           # 처음 검사 — 비교할 지난 결과 없음
+        os.remove(os.path.join(self.src, "지울것.txt"))
+        self.w("고칠것.txt", "회의는 모레\n")                             # 개인정보가 없어짐
+        os.replace(os.path.join(self.src, "바꿀이름.txt"), os.path.join(self.src, "새이름.txt"))
+        self.w("새파일.txt", "연락처 010-5321-7788\n")
+        self.w("메모.txt", "연락처 010-5656-7878\n")                       # 개인정보가 새로 생김
+        b = self.scan(app.Api("browser"))                                  # 다시 켜서(보관한 지난 결과와 비교)
+        c = b._scanner.summary()["compare"]
+        new = sorted(os.path.basename(p) for p in c["new_files"])
+        gone = sorted(os.path.basename(p) for p in c["gone_files"])
+        self.assertEqual(new, ["메모.txt", "새이름.txt", "새파일.txt"])
+        self.assertEqual(gone, ["고칠것.txt", "바꿀이름.txt", "지울것.txt"])
+        self.assertTrue(c["base_at"])
+
+    def test_cannot_is_not_gone(self):
+        import app
+        self.scan()
+        with open(os.path.join(self.src, "유지.txt"), "wb") as fh:
+            fh.write(b"\x00" * 10)
+        from unittest import mock
+        from pii.extractors.base import CannotScan
+        from pii import scanner as S
+        real = S.scan_file
+
+        def fake(path, settings, control=None):
+            if path.endswith("유지.txt"):
+                r = real(os.path.join(self.src, "메모.txt"), settings, control)
+                r.update(path=path, name="유지.txt", status="cannot", message="잠김", findings=[], total=0, counts={})
+                return r
+            return real(path, settings, control)
+        with mock.patch.object(S, "scan_file", fake):
+            b = self.scan(app.Api("browser"))
+        c = b._scanner.summary()["compare"]
+        self.assertNotIn("유지.txt", [os.path.basename(p) for p in c["gone_files"]])
+        self.assertIn("유지.txt", [os.path.basename(p) for p in c["cannot_now"]])
+
+    def test_no_compare_when_not_kept_or_other_folder(self):
+        import app
+        self.scan(keep=False)
+        b = self.scan(app.Api("browser"), keep=False)
+        self.assertIsNone(b._scanner.summary().get("compare"))           # 보관을 끄면 비교 안 함
+        other = os.path.join(self.d, "다른폴더")
+        os.makedirs(other)
+        self.w("x.txt", "연락처 010-3131-4141\n", other)
+        self.scan()
+        c = self.scan(app.Api("browser"), folder=other)._scanner.summary()["compare"]
+        self.assertEqual(c["gone_files"], [])                             # 대상 밖의 지난 결과는 '없어짐'이 아님

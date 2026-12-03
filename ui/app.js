@@ -725,7 +725,7 @@ function renderFileList() {
     const typeName = top ? (S.info.catalog.find((t) => t.id === top[0]) || {}).name : "";
     const sub = f.status === "cannot" || (f.status === "clean" && f.message) ? plainMsg(f.message).text
       : `${dirName(f.path)}${typeName ? ` · ${typeName} ${fmt(top[1])}` : ""}${f.sensitive.length ? " · 민감정보 동반" : ""}`;
-    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.video ? "동영상" : f.protected ? "DRM·암호" : "검사 못함")
+    const badge = f.status === "detected" ? fmt(f.total) : f.status === "need_check" ? `의심 ${fmt(f.total)}` : f.status === "cannot" ? (f.video ? "동영상" : f.vault ? "암호화 보관본" : f.protected ? "DRM·암호" : "검사 못함")
       : f.status === "excepted" ? "예외" : f.status === "removed" ? "조치 완료" : "없음";
     const sub2 = (f.status === "excepted" || f.status === "removed") ? f.message : sub;
     const canPick = !S.scanning && f.status !== "removed";
@@ -814,9 +814,15 @@ function nextSteps(s) {
   if (s.sensitive_files) add("sensitive", "민감정보", false, [["파일 보기", "list:sensitive"]]);
   if (s.findings_total && !s.by_grade.sure && !s.by_grade.likely) add("suspect_only", "의심", true, [["의심 목록 보기", "loc:grade:suspect"]]);
   if (!s.findings_total) add("clean", "미검출", true);
+  // 지난 검사와 비교 (3차 검토 ②) — 지난 결과가 있고 보관을 켰을 때만. 경로 기준(이름이 바뀌면 없어짐+새로 생김)
+  const cmp = s.compare;
+  if (cmp && (cmp.new_files.length || cmp.gone_files.length || cmp.cannot_now.length)) {
+    const goneList = cmp.gone_files.length ? `<details class="small"><summary>개인정보가 없어진 파일 ${fmt(cmp.gone_files.length)}개 보기</summary><ul>${cmp.gone_files.slice(0, 100).map((p) => `<li>${esc(baseName(p))} <span class="muted">${esc(dirName(p))}</span></li>`).join("")}${cmp.gone_files.length > 100 ? `<li class="muted">… 외 ${fmt(cmp.gone_files.length - 100)}개</li>` : ""}</ul></details>` : "";
+    out.push(`<li><span class="lab info">지난 검사와 비교</span><span>${cmp.base_at ? `${esc(fmtWhen(cmp.base_at))} 검사 기준 — ` : ""}개인정보가 새로 생긴 파일 <b>${fmt(cmp.new_files.length)}개</b> · 개인정보가 없어진 파일 <b>${fmt(cmp.gone_files.length)}개</b>(지움·옮김·내용 바뀜)${cmp.cannot_now.length ? ` · 이번에 검사하지 못해 비교에서 뺀 파일 ${fmt(cmp.cannot_now.length)}개` : ""}.${cmp.new_files.length ? nsBtns([["새로 생긴 파일 보기", "list:newpii"]]) : ""}${goneList}</span></li>`);
+  }
   if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아(또는 검사 중 꺼서) 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
-  if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
+  if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${s.files_vault ? ` (그중 PI-Scan 암호화 보관본 ${fmt(s.files_vault)}개 — 정상)` : ""}${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.${nsBtns([[`검출 파일 ${fmt(s.files_detected + s.files_need_check)}개 선택 → 조치`, "pick:found"]])}</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span>${nsBtns([["파일 보기", "list:pii"]])}</span></li>`);
@@ -840,8 +846,9 @@ function runNextStep(act) {
   const [kind, a, b] = act.split(":");
   const sets = { rrn: () => filesWhere((f) => (f.counts || {}).rrn), ab: () => filesWhere((f) => hasCat(f, ["A", "B"])),
     found: () => filesWhere((f) => f.status === "detected" || f.status === "need_check"), sensitive: () => filesWhere((f) => (f.sensitive || []).length),
-    partial: () => filesWhere((f) => f.partial), protected: () => filesWhere((f) => f.status === "cannot" && f.protected), pii: () => filesWhere((f) => f.is_pii_file) };
-  const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", protected: "DRM·암호화", pii: "개인정보파일" };
+    partial: () => filesWhere((f) => f.partial),
+    newpii: () => { const set = new Set((S.summary.compare || {}).new_files || []); return filesWhere((f) => set.has(f.path)); }, protected: () => filesWhere((f) => f.status === "cannot" && f.protected), pii: () => filesWhere((f) => f.is_pii_file) };
+  const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", newpii: "지난 검사 뒤 새로 생긴 개인정보 파일", protected: "DRM·암호화", pii: "개인정보파일" };
   if (kind === "loc") {                       // 전체 발견 위치를 그 조건으로
     S.sel = "all";
     S.pane = { type: a === "type" ? b : "", grade: a === "grade" ? b : "", text: "", offset: 0, total: 0, group: groupOn(), risk: a === "risk" ? b : "", review: "" };
@@ -922,12 +929,14 @@ function shortLoc(loc) {
 const FP_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n같은 값이 다른 줄·다른 파일에 있으면 그대로 검출합니다.\n파일 내용이 바뀌면 다시 검사합니다.\n예) 이 줄의 번호는 주문번호라 개인정보가 아님",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.\n다른 파일의 같은 값은 그대로 검출합니다.",
+  file_type: "범위: 이 파일 안에서 같은 항목(예: IP 주소)으로 검출된 위치 모두.\n다른 항목·다른 파일은 그대로 검출합니다.\n기술 문서·화면 녹화의 IP 주소처럼 한 파일에 같은 종류 오탐이 많을 때 씁니다.",
   value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
 };
 // '개인정보 맞음' 버튼 설명 (D-84)
 const OK_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n사람이 보고 개인정보가 맞다고 확인한 것으로 적습니다(등급은 그대로).\n파일 내용이 바뀌면 확인이 풀립니다.",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.",
+  file_type: "범위: 이 파일 안에서 같은 항목으로 검출된 위치 모두.",
   value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디서 나와도 '개인정보 맞음'으로 적습니다.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
 };
 // [검출 값 보기] (D-45): 한 건만, 파일에서 다시 읽어, 15초 동안. 값은 화면 요소에만 두고 저장하지 않는다
@@ -1037,15 +1046,20 @@ function rowsHtml(items, all, byFile, st, perFile) {
 function rowHtml(x, all, inGroup) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
+  // 이 파일의 같은 항목 수 (3차 검토 ①: 'IP 주소 모두 오탐'처럼 항목 단위로 한꺼번에) — 2건 이상일 때만 단추
+  const ff = S.files.find((y) => y.index === x.file_index), nType = ff ? (ff.counts || {})[x.type_id] || 0 : 0;
+  const tn = esc(x.type_name || "");
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
         <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 오탐` : "이 위치만 오탐"}</button>
         ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_value)}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
+        ${nType > 1 ? `<button class="btn sm" data-fp="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_type)}">이 파일의 ${tn} 모두 오탐 (${fmt(nType)}건)</button>` : ""}
         <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.value)}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
   // 사람 검토 '개인정보 맞음' (D-84): 등급은 그대로 두고 검토 결과만 적는다. 오탐 처리한 줄도 '맞음'으로 바꿀 수 있다
   const okBtns = !x.ok && x.seq !== undefined ? `<div class="acts ok-acts">
         <button class="btn sm" data-ok="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 개인정보 맞음` : "이 위치만 개인정보 맞음"}</button>
         ${rep > 1 || grp ? `<button class="btn sm" data-ok="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_value)}">이 파일의 같은 값 모두 맞음${rep > 1 ? ` (${fmt(rep)}곳)` : ""}</button>` : ""}
+        ${nType > 1 ? `<button class="btn sm" data-ok="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_type)}">이 파일의 ${tn} 모두 맞음 (${fmt(nType)}건)</button>` : ""}
         <button class="btn sm" data-ok="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.value)}">이 값은 어디서나 맞음</button>
         <span class="muted small">사람이 확인한 결과를 따로 적습니다(등급은 그대로). '의심'만 있던 파일은 '검출'이 됩니다</span></div>` : "";
   const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
@@ -1227,6 +1241,7 @@ async function loadRows(fileIndex, all) {
   }
   S.pane.page = page;
   S.pane.lastFi = null;
+  S.pageRows = r.items;                       // 확인 창에 항목 이름·건수를 보여 줄 때 씀
   $("rows").innerHTML = rowsHtml(r.items, all, byFile, S.pane, byFile ? ALL_PER_FILE : 0) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
   if (byFile) openFirstFile();
   const per = byFile ? FILES_PER_PAGE : ROWS_PER_PAGE, units = byFile ? r.total_files || 0 : r.total;
@@ -1468,9 +1483,21 @@ function watchEncrypt(nFiles) {
     tick();
   });
 }
+// 확인 창에 대상(파일 이름·항목·건수)을 보여 주기 위한 도움 함수 (3차 검토 ①)
+function rowOf(fi, seq) { return (S.rows || []).concat(S.pageRows || []).find((r) => r.file_index === fi && r.seq === seq); }
+function typeName0(fi, seq) { const r = rowOf(fi, seq); return r ? r.type_name : "같은 항목"; }
+function typeCount0(fi, seq) {
+  const f = S.files.find((y) => y.index === fi), r = rowOf(fi, seq);
+  return f && r ? (f.counts || {})[r.type_id] || 0 : 0;
+}
+function fileName0(fi) { return (S.files.find((y) => y.index === fi) || {}).name || ""; }
 function confirmFp(scope, fi, seq) {
-  const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두" : "오탐: 이 위치만";
-  const body = scope === "value"
+  const tname = typeName0(fi, seq);
+  const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두"
+    : scope === "file_type" ? `오탐: 이 파일의 ${tname} 모두` : "오탐: 이 위치만";
+  const body = scope === "file_type"
+    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 오탐으로 처리합니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다. 설정 › 예외·오탐에서 되돌릴 수 있습니다.</p>`
+    : scope === "value"
     ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
     : scope === "file_value"
     ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 오탐으로 처리합니다. 다른 파일의 같은 값은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다.</p>"
@@ -1484,9 +1511,13 @@ function confirmFp(scope, fi, seq) {
   });
 }
 function confirmOk(scope, fi, seq) {
+  const tname = typeName0(fi, seq);
   const title = scope === "value" ? "개인정보 맞음: 이 값은 어디서나" : scope === "file_value" ? "개인정보 맞음: 이 파일의 같은 값 모두"
+    : scope === "file_type" ? `개인정보 맞음: 이 파일의 ${tname} 모두`
     : scope === "file" ? "개인정보 맞음: 이 파일 전체" : "개인정보 맞음: 이 위치만";
-  const body = (scope === "value"
+  const body = (scope === "file_type"
+    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 개인정보가 맞다고 적습니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로입니다.</p>`
+    : scope === "value"
     ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
     : scope === "file_value" ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 개인정보가 맞다고 적습니다.</p>"
     : scope === "file" ? "<p>이 파일의 검출(오탐 처리한 것 빼고)을 <b>모두</b> 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>"

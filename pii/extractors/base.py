@@ -11,6 +11,10 @@ class CannotScan(Exception):
     """오류로 멈추지 않고 '검사 못함(사유)'로 기록할 때 쓴다."""
 
 
+class EncryptedArchive(CannotScan):
+    """통째로 암호가 걸린 압축 파일 — 손상·오류가 아니라 'DRM·암호'로 분류 (3차 검토 U-1)."""
+
+
 class OcrTimeout(CannotScan):
     """글자 인식 한 번이 정해진 시간 안에 끝나지 않음 (D-119 B1, 보안 프로그램이 tesseract.exe 를 멈춘 경우 등)."""
 

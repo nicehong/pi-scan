@@ -401,7 +401,8 @@ class Api:
                 # 크면 수 초 → 검사 스레드에서 읽음. 조건 지문이 같을 때만 목록까지 읽고, 읽으면서 작게 바꿈 (D-79)
                 previous = lambda fp: session_store.load(compact=True, fingerprint=fp)  # noqa: E731
         self._events.clear()
-        self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous)
+        self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous,
+                            compare_base=self._compare_base(s))
         self._start_autosave()
         return {"ok": True}
 
@@ -463,6 +464,24 @@ class Api:
         self._start_autosave()
         return {"ok": True, "targets": targets, "missing": len(h["targets"]) - len(targets),
                 "include_subfolders": s.get("include_subfolders", True)}
+
+    def _compare_base(self, s: dict):
+        """지난 검사와 비교할 기준 (3차 검토 ②): 지금 열린 결과(같은 실행) 또는 보관한 지난 결과. 보관을 끄면 비교하지 않음."""
+        if not s.get("keep_last_result", True):
+            return None
+        sc = self._scanner
+        if sc.files and sc.state in ("done", "cancelled"):
+            return {"at": sc.finished_at or sc.started_at or sc.restored_at,
+                    "files": {f["path"]: f["status"] for f in sc.files}}
+        try:
+            self._flush_save()
+            snap = session_store.load(compact=True)
+        except Exception:
+            snap = None
+        if not snap or not snap.get("files"):
+            return None
+        return {"at": snap.get("finished_at") or snap.get("saved_at") or 0,
+                "files": {f["path"]: f["status"] for f in snap["files"]}}
 
     def cancel_scan(self):
         self._scanner.cancel()
@@ -766,6 +785,12 @@ class Api:
                 A.mark_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
                 targets = [g["index"] for g in self._scanner.files
                            if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
+            elif scope == "file_type":
+                # 이 파일의 같은 항목(예: IP 주소) 검출을 모두 '이 위치 오탐'으로 — 다른 항목·다른 파일은 그대로 (3차 검토 ①)
+                for y in f["findings"]:
+                    if y["type_id"] == x["type_id"] and not y.get("fp"):
+                        A.mark_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                targets = [fi]
             elif scope == "file_value":
                 # 이 파일 안에서 같은 값인 검출을 모두 '이 위치 오탐'으로 (B-01 ④). 다른 파일은 그대로 둔다.
                 for j in self._scanner.same_value_seqs(fi, sq):
@@ -799,6 +824,11 @@ class Api:
                     A.confirm_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
                     targets = [g["index"] for g in self._scanner.files
                                if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
+                elif scope == "file_type":       # 이 파일의 같은 항목 모두 '개인정보 맞음' (3차 검토 ①)
+                    for y in f["findings"]:
+                        if y["type_id"] == x["type_id"]:
+                            A.confirm_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                    targets = [fi]
                 elif scope == "file_value":
                     for j in self._scanner.same_value_seqs(fi, sq, include_fp=True):
                         y = f["findings"][j]

@@ -10,7 +10,7 @@ import os
 import shutil
 import subprocess
 
-from .base import CannotScan, resume_marker
+from .base import CannotScan, EncryptedArchive, resume_marker
 
 TIMEOUT_LIST, TIMEOUT_EXTRACT = 300, 3600
 
@@ -46,7 +46,7 @@ def list_members(path: str) -> list:
     out = r.stdout.decode("utf-8", errors="replace")
     err = (r.stderr.decode("utf-8", errors="replace") + out).lower()
     if "encrypted" in err and ("wrong password" in err or "cannot open encrypted" in err):
-        raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+        raise EncryptedArchive("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
     if r.returncode >= 2 or "can not open the file as archive" in err or "cannot open the file as archive" in err:
         raise CannotScan("압축 파일이 손상되었거나 열 수 없음")
     items, cur = [], {}
@@ -96,7 +96,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     if len(items) > MAX_MEMBERS:
         raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(items):,}개, 상한 {MAX_MEMBERS:,}개)")
     if items and all(i["encrypted"] for i in items):
-        raise CannotScan("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+        raise EncryptedArchive("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
     chosen = []
     for k, it in enumerate(items):
         if only is not None and k not in only:
