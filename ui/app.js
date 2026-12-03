@@ -1192,9 +1192,12 @@ function pagerHtml(cur, last, from, to, total, unit, compact) {
   if (!total) return "";
   const nums = compact ? `<b class="pg-now">${fmt(cur)}/${fmt(last)}</b>`
     : pageList(cur, last).map((n) => n ? `<button class="pg${n === cur ? " on" : ""}" data-page="${n}" ${n === cur ? 'aria-current="page"' : ""}>${fmt(n)}</button>` : `<span class="pg-gap">…</span>`).join("");
+  // 첫 쪽·끝 쪽 바로가기 (사용자 요청 2026-12-03): 기호 표기(왼쪽 목록)는 « », 한글 표기(결과 칸)는 '처음'·'마지막'
   return `<div class="pager${compact ? " compact" : ""}"><span></span><span class="pg-mid">
+      <button class="pg" data-page="1" ${cur <= 1 ? "disabled" : ""} aria-label="첫 쪽" title="첫 쪽">${compact ? "«" : "« 처음"}</button>
       <button class="pg" data-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""} aria-label="이전 쪽">‹${compact ? "" : " 이전"}</button>${nums}
-      <button class="pg" data-page="${cur + 1}" ${cur >= last ? "disabled" : ""} aria-label="다음 쪽">${compact ? "" : "다음 "}›</button></span>
+      <button class="pg" data-page="${cur + 1}" ${cur >= last ? "disabled" : ""} aria-label="다음 쪽">${compact ? "" : "다음 "}›</button>
+      <button class="pg" data-page="${last}" ${cur >= last ? "disabled" : ""} aria-label="끝 쪽" title="끝 쪽">${compact ? "»" : "마지막 »"}</button></span>
     <span class="pg-cnt">${fmt(from)}~${fmt(to)} / ${fmt(total)}${unit}</span></div>`;
 }
 // 파일 머리줄 펼침·접힘 (처음엔 첫 파일만 펼침)

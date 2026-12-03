@@ -263,7 +263,17 @@ def many_files(page, app):
         time.sleep(0.5)
         cnt = page.text_content("#pgTop .pg-cnt")
         check("결과 상세: 100줄씩·마지막 쪽", cnt.startswith("1,401~1,500 / 1,500") and page.locator("#rows .tr").count() == 100, cnt)
+        page.click('#pgTop [aria-label="첫 쪽"]')
+        wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.startsWith('1~100')", 30)   # 다시 그린 뒤
+        page.click('#pgBot [aria-label="끝 쪽"]')
+        wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.startsWith('1,401')", 30)
+        check("결과 칸 '« 처음'·'마지막 »' 바로가기", page.text_content("#pgTop .pg-cnt").startswith("1,401~"), page.text_content("#pgTop .pg-cnt"))
         # 왼쪽 목록: 100개씩·정렬·요약 고정
+        page.click('#fileFoot [aria-label="끝 쪽"]')                   # » 끝 쪽 바로가기 (사용자 요청 2026-12-03)
+        time.sleep(0.3)
+        check("왼쪽 목록 '»' 끝 쪽·'«' 첫 쪽", "2/2" in page.text_content("#fileFoot"), page.text_content("#fileFoot"))
+        page.click('#fileFoot [aria-label="첫 쪽"]')
+        time.sleep(0.3)
         page.click('#fileFoot [data-page="2"]')
         time.sleep(0.3)
         lf = page.text_content("#fileFoot")
