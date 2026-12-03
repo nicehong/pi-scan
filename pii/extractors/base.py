@@ -44,6 +44,7 @@ class Segment:
     order: int = -1                   # 나눠 검사할 때 합치는 차례 (동영상, D-94)
     zidx: int = -1
     zj: int = -1                      # 안의 파일 속 위치 표시(PDF 쪽·동영상 화면 시각) — 압축·첨부 안에서도 값 보기가 바로 건너뛰게 (D-95)                    # 맨 바깥 zip 안에서 몇 번째 파일인지 (D-77: 나눠 검사·검출 값 보기). 아니면 -1
+    hdr_low: Optional[str] = None     # 표 행의 열 제목을 소문자로 합친 문자열 캐시 (D-132: 행마다 다시 합치지 않음)
 
     def page_at(self, pos: int):
         if not self.pages:
@@ -57,9 +58,23 @@ class Segment:
         return page
 
     def cell_at(self, pos: int):
-        if not self.cells:
+        cells = self.cells
+        if not cells:
             return None
-        for c in self.cells:
+        n = len(cells)
+        if n >= 8:
+            lo, hi = 0, n - 1
+            while lo <= hi:
+                mid = (lo + hi) >> 1
+                c = cells[mid]
+                if pos < c[0]:
+                    hi = mid - 1
+                elif pos >= c[1] + 1:
+                    lo = mid + 1
+                else:
+                    return c
+            return None
+        for c in cells:
             if c[0] <= pos < c[1] + 1:
                 return c
         return None
@@ -82,14 +97,20 @@ class Segment:
         return pre + self.base, ""
 
 
+_CELL_TRANS = str.maketrans("\t\r\n", "   ")
+
+
 def build_row(values: list[str], suffixes: list[str], headers: list[str]) -> tuple[str, list]:
     """칸 값들을 탭으로 이어 붙이고 칸별 오프셋 표를 만든다."""
     parts, cells, pos = [], [], 0
+    append_cell = cells.append
+    append_part = parts.append
     for v, suf, hdr in zip(values, suffixes, headers):
-        v = (v or "").replace("\t", " ").replace("\r", " ").replace("\n", " ")
-        cells.append((pos, pos + len(v), suf, hdr))
-        parts.append(v)
-        pos += len(v) + 1
+        v = v.translate(_CELL_TRANS) if v else ""
+        end = pos + len(v)
+        append_cell((pos, end, suf, hdr))
+        append_part(v)
+        pos = end + 1
     return "\t".join(parts), cells
 
 

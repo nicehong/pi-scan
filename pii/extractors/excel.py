@@ -56,6 +56,7 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
     rid = rid_start
     suf_cache: dict[int, list] = {}
     hdr_cache: dict[int, list] = {}
+    hlow_cache: dict[int, str] = {}
     for rnum, cells in rows:
         strs, notes_idx = [], []
         for i, (v, numeric) in enumerate(cells):
@@ -71,21 +72,25 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
                 headers = {i: s.strip() for i, s in enumerate(strs) if s.strip()}
             suf_cache.clear()
             hdr_cache.clear()
+            hlow_cache.clear()
         is_header = rnum == header_row and headers
         n = len(strs)
         if is_header:
             hdrs = [""] * n
+            hlow = ""
         else:
             hdrs = hdr_cache.get(n)
             if hdrs is None:
                 hdrs = hdr_cache[n] = [headers.get(i, "") for i in range(n)]
+                hlow_cache[n] = " ".join(h for h in hdrs if h).lower()
+            hlow = hlow_cache[n]
         sufs = suf_cache.get(n)
         if sufs is None:      # 열 꼬리말은 시트 안에서 같으므로 폭별로 한 번만 만든다
             sufs = suf_cache[n] = [f" {_col_letter(i)}열" + (f" (열 '{headers[i]}')" if headers.get(i) else "")
                                    for i in range(n)]
         text, cells_off = build_row(strs, sufs, hdrs)
         rid += 1
-        seg = Segment(f"시트 '{sheet}' {rnum}행", text, rid, "행", cells=cells_off)
+        seg = Segment(f"시트 '{sheet}' {rnum}행", text, rid, "행", cells=cells_off, hdr_low=hlow)
         seg.row = rnum
         for i in notes_idx:
             s, e = cells_off[i][0], cells_off[i][1]
@@ -239,7 +244,9 @@ class _Book:
 
     def __init__(self, z: zipfile.ZipFile):
         from openpyxl.styles.numbers import builtin_format_code, is_date_format, is_timedelta_format
-        from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900
+        from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_ISO8601, from_excel
+        self._from_excel = from_excel
+        self._from_iso = from_ISO8601
         root_rels = _rels(z, "")
         wb_part = next((p for t, p in root_rels.values() if t == "officeDocument"), "xl/workbook.xml")
         wb = ET.fromstring(z.read(wb_part))
@@ -309,9 +316,8 @@ class _Book:
             except ValueError:
                 sid = 0
             if sid in self.date_styles:
-                from openpyxl.utils.datetime import from_excel
                 try:
-                    return from_excel(num, self.epoch, timedelta=sid in self.td_styles), False
+                    return self._from_excel(num, self.epoch, timedelta=sid in self.td_styles), False
                 except (OverflowError, ValueError):
                     return "#VALUE!", False
             return num, True
@@ -320,8 +326,7 @@ class _Book:
         if t == "b":
             return bool(int(v)), False
         if t == "d":
-            from openpyxl.utils.datetime import from_ISO8601
-            return from_ISO8601(v), False
+            return self._from_iso(v), False
         return v, False          # str(수식 결과 글자)·e(오류 값)
 
 

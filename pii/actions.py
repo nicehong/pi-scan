@@ -92,11 +92,38 @@ def local_key() -> bytes:
     return k
 
 
+_NON_DIGIT = re.compile(r"\D+")
+_WS_RE = re.compile(r"\s+")
+_TEXT_HASH_TYPES = frozenset(("email", "name", "address", "password", "passport", "other_id", "mac", "ip"))
+_HMAC_STATES: dict[bytes, tuple] = {}
+
+
+def _hmac_pair(key: bytes) -> tuple:
+    pair = _HMAC_STATES.get(key)
+    if pair is None:
+        k = hashlib.sha256(key).digest() if len(key) > 64 else key
+        k = k.ljust(64, b"\x00")
+        inner = hashlib.sha256(bytes(b ^ 0x36 for b in k))
+        outer = hashlib.sha256(bytes(b ^ 0x5C for b in k))
+        if len(_HMAC_STATES) > 16:
+            _HMAC_STATES.clear()
+        pair = _HMAC_STATES[key] = (inner, outer)
+    return pair
+
+
 def value_hash(key: bytes, type_id: str, value: str) -> str:
-    """원문 대신 저장하는 지문. 숫자형 항목은 숫자만, 그 밖은 공백 제거·소문자로 맞춘 뒤 계산."""
-    v = re.sub(r"\D", "", value) if type_id not in ("email", "name", "address", "password", "passport", "other_id", "mac", "ip") \
-        else re.sub(r"\s+", "", value).lower()
-    return hmac.new(key, f"{type_id}:{v}".encode("utf-8"), hashlib.sha256).hexdigest()[:40]
+    """원문 대신 저장하는 지문. 숫자형 항목은 숫자만, 그 밖은 공백 제거·소문자로 맞춘 뒤 계산 (D-132: HMAC 상태 재사용)."""
+    if type_id not in _TEXT_HASH_TYPES:
+        v = value if (value.isascii() and value.isdigit()) else _NON_DIGIT.sub("", value)
+    else:
+        v = (value if (" " not in value and "\t" not in value and "\n" not in value and "\r" not in value)
+             else _WS_RE.sub("", value)).lower()
+    inner, outer = _hmac_pair(key)
+    ih = inner.copy()
+    ih.update(f"{type_id}:{v}".encode("utf-8"))
+    oh = outer.copy()
+    oh.update(ih.digest())
+    return oh.hexdigest()[:40]
 
 
 def file_sha256(path: str) -> str:
