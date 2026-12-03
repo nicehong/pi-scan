@@ -882,7 +882,7 @@ async function renderSummaryPane() {
       <span class="muted small" id="sumNote"></span>
       ${single ? "" : `<button class="btn sm" data-foldall title="펼친 파일을 모두 접습니다">모두 접기</button>`}
       <button class="btn sm" id="btnAllRows">전체 발견 위치 보기 (${fmt(s.findings_total)}건)</button></div>
-      <div style="padding:8px 14px 0">${filtersHtml({ noGroup: true, byFile: !single })}</div>
+      <div class="filters-wrap sticky" id="sumFilters">${filtersHtml({ noGroup: true, byFile: !single })}</div>
       ${tableHead(true)}<div id="rows"></div><div id="sumMore"></div></div>`;
   // 요약에도 거름 상자 (D-118 ①): 위험도·등급·검토 결과·검색으로 20줄을 다시 뽑음. 파일별로 묶으면 파일마다 위험도 높은 3줄까지
   const reload = async () => {
@@ -893,6 +893,7 @@ async function renderSummaryPane() {
     S.pane.lastFi = null;
     $("rows").innerHTML = rowsHtml(r.items, true, byFile, S.pane, per) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
     if (byFile) openFirstFile();
+    stickHead("#sumFilters");                  // 요약에서도 거름 상자·표 제목을 위에 고정 (2차 심층 QA ⑦, D-123)
     S.rows = r.items;
     const restFiles = byFile ? Math.max(0, (r.total_files || 0) - SUM_FILES) : 0;
     $("sumMore").innerHTML = restFiles ? `<div class="fmore">그 밖의 검출 파일 ${fmt(restFiles)}개 — <button class="btn sm" data-allrows>전체 발견 위치 보기</button></div>` : "";
@@ -1227,8 +1228,11 @@ async function loadRows(fileIndex, all) {
   const last = Math.max(1, Math.ceil(units / per)), from = units ? (page - 1) * per + 1 : 0, to = Math.min(units, page * per);
   const unit = byFile ? `개 파일 (${r.grouped ? "같은 값 묶음 " : "검출 "}${fmt(r.total_all || 0)}${r.grouped ? "줄" : "건"})` : r.grouped ? "줄(같은 값 묶음)" : "건";
   $("pgTop").innerHTML = $("pgBot").innerHTML = pagerHtml(page, last, from, to, units, unit);
-  // 표 제목도 거름 상자 바로 아래에 고정 (거름 상자는 위에 고정, 0.5.27)
-  const fl = document.querySelector("#pane .filters.sticky"), th = document.querySelector("#pane .tbl .th");
+  stickHead("#pane .filters.sticky");
+}
+// 표 제목도 거름 상자 바로 아래에 고정 (거름 상자는 위에 고정, 0.5.27·D-123)
+function stickHead(sel) {
+  const fl = document.querySelector(sel), th = document.querySelector("#pane .tbl .th");
   if (fl && th) th.style.cssText = `position:sticky;top:${fl.offsetHeight - 16}px;z-index:5`;
 }
 

@@ -188,6 +188,99 @@ def wait_js(page, expr, timeout=300):
     raise TimeoutError(f"{timeout}초 안에 바뀌지 않음: {expr}")
 
 
+def make_many(d):
+    """합성 시료: 메모 130개(파일마다 지어낸 휴대전화 번호 2~4개) + 1,500건짜리 고객 명부 1개 → 파일 131개·검출 1,800건 넘게."""
+    os.makedirs(d, exist_ok=True)
+    for i in range(130):
+        with open(os.path.join(d, f"메모_{i:03d}.txt"), "w", encoding="utf-8") as fh:
+            for j in range(2 + i % 3):
+                fh.write(f"담당 {j}번 연락처 010-5{i % 10}{j}{i % 7}-{(i * 37 + j * 11) % 10000:04d}\n")
+    shutil.copy(os.path.join(SAMPLES, "01_고객명부.csv"), d)
+    return d
+
+
+def many_files(page, app):
+    d = make_many(tempfile.mkdtemp(prefix="ui_many_"))
+    try:
+        page.evaluate("(p) => { S.targets = []; return addTargets([p]); }", d)
+        page.click("#btnRescan" if page.is_visible("#btnRescan") else "#btnStart")    # 결과 화면에서는 [다시 검사]
+        wait_js(page, "S.summary && !S.scanning && S.files.length >= 131", 600)
+        time.sleep(1.0)
+        heads = "[...document.querySelectorAll('#rows .fhead')].map(h => h.classList.contains('open') ? 1 : 0).join('')"
+        st = page.evaluate(heads)
+        check("요약: 위험도 높은 파일 20개", len(st) == 20, len(st))
+        check("요약: 첫 파일만 펼침", st == "1" + "0" * 19, st)
+        page.locator("#rows .fhead .fh-meta").nth(2).click()
+        a = page.evaluate(heads)
+        page.locator("#rows .fhead .fh-meta").nth(2).click()
+        b = page.evaluate(heads)
+        check("요약: 머리줄 누르면 펼침(다른 파일 유지)·다시 누르면 접힘", a[:3] == "101" and b[:3] == "100", f"{a[:5]} → {b[:5]}")
+        page.click("[data-foldall]")
+        check("요약: 모두 접기", "1" not in page.evaluate(heads), page.evaluate(heads)[:5])
+        check("요약: 그 밖의 검출 파일 안내", "그 밖의 검출 파일" in (page.text_content("#sumMore") or ""), page.text_content("#sumMore"))
+        page.evaluate("$('pane').scrollTo(0, $('pane').scrollHeight)")
+        time.sleep(0.3)
+        stuck = page.evaluate("Math.round(document.querySelector('#sumFilters').getBoundingClientRect().top - $('pane').getBoundingClientRect().top)")
+        check("요약: 거름 상자 위에 고정", -20 <= stuck <= 20, stuck)
+        app.shot("6_many_summary")
+        # 전체 발견 위치: 파일 20개씩
+        page.click("#btnAllRows")
+        wait_js(page, "document.querySelector('#pgTop .pg-cnt')", 30)
+        cnt = page.text_content("#pgTop .pg-cnt")
+        check("전체 발견 위치: 파일 20개씩 쪽", cnt.startswith("1~20 / 131개 파일"), cnt)
+        first = page.text_content("#rows .fhead .fh-name b")
+        page.click('#pgTop [data-page="2"]')
+        wait_js(page, "S.pane.page === 2", 30)
+        time.sleep(0.5)
+        check("전체 발견 위치: 2쪽 이동", page.text_content("#pgTop .pg-cnt").startswith("21~40") and page.text_content("#rows .fhead .fh-name b") != first,
+              page.text_content("#pgTop .pg-cnt"))
+        page.select_option("#fGrade", "sure")
+        time.sleep(1.0)
+        check("거름 바꾸면 1쪽", page.evaluate("S.pane.page") == 1, page.evaluate("S.pane.page"))
+        page.select_option("#fGrade", "")
+        time.sleep(1.0)
+        page.evaluate("S.pane.page = 999; S.pane.loadPage()")
+        time.sleep(1.0)
+        check("조치 등으로 지금 쪽이 비면 마지막 쪽", page.evaluate("S.pane.page") == 7, page.evaluate("S.pane.page"))
+        page.uncheck("#fByFile")
+        time.sleep(1.0)
+        cnt = page.text_content("#pgTop .pg-cnt")
+        check("전체 발견 위치(묶지 않음): 100줄씩", cnt.startswith("1~100 /") and page.locator("#rows .tr").count() == 100, cnt)
+        page.evaluate("$('pane').scrollTo(0, 3000)")
+        time.sleep(0.5)
+        geo = page.evaluate("[Math.round(document.querySelector('#pane .filters').getBoundingClientRect().top - $('pane').getBoundingClientRect().top), !$('toTop').hidden]")
+        check("거름 상자·표 제목 고정, [맨 위로] 보임", -20 <= geo[0] <= 20 and geo[1], geo)
+        page.click("#toTop")
+        time.sleep(1.2)
+        check("[맨 위로]", page.evaluate("$('pane').scrollTop") < 50, page.evaluate("$('pane').scrollTop"))
+        page.check("#fByFile")
+        time.sleep(0.8)
+        # 결과 상세: 1,500건 → 100줄씩 15쪽
+        page.evaluate("(() => { const f = S.files.find(x => x.name === '01_고객명부.csv'); S.sel = f.index; S.pane = {type:'', grade:'', text:'', offset:0, total:0, group:false, risk:''}; renderFileList(); renderPane(); })()")
+        wait_js(page, "document.querySelector('#pgTop .pg-cnt')", 30)
+        page.click('#pgTop [data-page="15"]')
+        wait_js(page, "S.pane.page === 15", 30)
+        time.sleep(0.5)
+        cnt = page.text_content("#pgTop .pg-cnt")
+        check("결과 상세: 100줄씩·마지막 쪽", cnt.startswith("1,401~1,500 / 1,500") and page.locator("#rows .tr").count() == 100, cnt)
+        # 왼쪽 목록: 100개씩·정렬·요약 고정
+        page.click('#fileFoot [data-page="2"]')
+        time.sleep(0.3)
+        lf = page.text_content("#fileFoot")
+        check("왼쪽 목록: 100개씩 쪽·요약은 맨 위 고정", "2/2" in lf and page.text_content("#fileList .fitem .n") in ("전체 결과 요약", "검사 진행 요약"), lf)
+        order = {}
+        for key in ("", "count", "name", "folder"):
+            page.select_option("#listSort", key)
+            time.sleep(0.3)
+            order[key] = page.evaluate("S.visibleIdx.slice(0, 3).map(i => { const f = S.files.find(x => x.index === i); return [f.name, f.total]; })")
+        ok_sort = (order["count"][0][1] >= order["count"][1][1] >= order["count"][2][1]
+                   and [n for n, _ in order["name"]] == sorted(n for n, _ in order["name"]) and order[""][0][0] == "01_고객명부.csv")
+        check("왼쪽 목록 정렬(위험도·검출 수·이름·폴더)", ok_sort, json.dumps(order, ensure_ascii=False)[:180])
+        app.shot("6_many_detail")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def run(out, exe):
     from playwright.sync_api import sync_playwright
     os.makedirs(out, exist_ok=True)
@@ -332,6 +425,9 @@ def run(out, exe):
             check("지난 결과 표시", "보관해 둔 지난 결과" in (page.text_content("#sEyebrow") or ""),
                   page.text_content("#sEyebrow"))
             app.shot("5_reopened")
+
+            # 6) 0.5.27 새 화면 기능 (2차 심층 QA ⑧, D-123): 파일 130개 넘게·검출 250건 넘게의 합성 폴더로
+            many_files(page, app)
         except Exception as e:
             check("시험 진행", False, f"{type(e).__name__}: {e}")
             app.shot("error")
