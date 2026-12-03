@@ -31,6 +31,48 @@ def data_dir() -> str:
     return os.path.join(base, APP_ID)
 
 
+def secure_data_dir() -> str:
+    """데이터 폴더(비밀키·조치 기록·지난 결과·로그)를 이 사용자만 읽게 한다 (D-123 ⑤): POSIX 폴더 700·파일 600.
+    이미 있던 파일도 바로잡는다. Windows 는 %APPDATA%(사용자 프로필) 권한을 따른다 — chmod 로는 접근 권한을 바꿀 수 없음."""
+    d = data_dir()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        return d
+    for root, dirs, files in os.walk(d):
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+        for f in files:
+            try:
+                os.chmod(os.path.join(root, f), 0o600)
+            except OSError:
+                pass
+    return d
+
+
+def write_private(path: str, data: bytes):
+    """처음 만드는 순간부터 이 사용자만 읽는 파일(600)로 쓰고 원자적으로 바꿔 끼운다 (D-123 ⑤)."""
+    secure_dir = os.path.dirname(path)
+    os.makedirs(secure_dir, mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def settings_path() -> str:
     return os.path.join(data_dir(), "settings.json")
 
@@ -163,9 +205,7 @@ def load() -> dict:
 
 def save(s: dict) -> dict:
     s = normalize(s)
-    os.makedirs(data_dir(), exist_ok=True)
-    with open(settings_path(), "w", encoding="utf-8") as fh:
-        json.dump(s, fh, ensure_ascii=False, indent=1)
+    write_private(settings_path(), json.dumps(s, ensure_ascii=False, indent=1).encode("utf-8"))
     return s
 
 

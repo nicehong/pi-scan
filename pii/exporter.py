@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import json
 import time
 
@@ -17,9 +18,23 @@ DETAIL_COLS = ["번호", "파일", "항목", "분류", "위험도", "등급", "�
                "같은 값이 있는 다른 파일 수", "근거", "민감정보 표지", "결합 판단", "근거 조문", "처리 상태", "검토 결과"]
 
 
+_NUMBER = re.compile(r"-?\d+(?:[.,]\d+)*")
+_LEAD = " \t\r\n\x0b\x0c"
+
+
 def _safe(v):
-    """스프레드시트 수식으로 해석되지 않게 한다."""
-    if isinstance(v, str) and v[:1] in ("=", "+", "@") or (isinstance(v, str) and v[:1] == "-" and not v[1:2].isdigit()):
+    """스프레드시트 수식으로 해석되지 않게 한다 (CSV 인젝션 방어, D-123 ⑥ 보완).
+    '=', '+', '-', '@' 로 시작하거나, 그 앞에 공백·탭·줄바꿈 같은 글자가 붙은 값, 탭·줄바꿈으로 시작하는 값은 앞에 ' 를 붙인다.
+    정상적인 음수(-5, -3.2)와 '010-5234-5678' 같은 값은 그대로. 전에는 '-1+1'(숫자로 시작하는 음수 모양 수식)과
+    '\t=1+1'·' =1+1' 이 그대로 나갔음."""
+    if not isinstance(v, str) or not v:
+        return v
+    if v[0] in "\t\r\n":
+        return "'" + v
+    s = v.lstrip(_LEAD)
+    if s[:1] in ("=", "+", "@"):
+        return "'" + v
+    if s[:1] == "-" and not (s is v and _NUMBER.fullmatch(v)):
         return "'" + v
     return v
 
@@ -152,12 +167,26 @@ def export_xlsx(scanner, path: str):
     wb.save(path)
 
 
-def export_csv(scanner, path: str):
+def _write_csv_rows(path: str, rows):
+    """CSV 쓰기 — 칸마다 수식 방어(_safe). 첫 줄은 머리줄로 그대로."""
     with open(path, "w", encoding="utf-8-sig", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(DETAIL_COLS)
-        for r in detail_rows(scanner):
-            w.writerow([_safe(v) for v in r])
+        for i, r in enumerate(rows):
+            w.writerow(r if i == 0 else [_safe(v) for v in r])
+
+
+def _write_xlsx_rows(path: str, rows):
+    """엑셀 한 시트 쓰기(시험·간단 내보내기용) — export_xlsx 와 같은 수식 방어."""
+    from openpyxl import Workbook
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("결과")
+    for i, r in enumerate(rows):
+        ws.append(r if i == 0 else [_safe(v) for v in r])
+    wb.save(path)
+
+
+def export_csv(scanner, path: str):
+    _write_csv_rows(path, [DETAIL_COLS] + list(detail_rows(scanner)))
 
 
 def _strip(f: dict) -> dict:

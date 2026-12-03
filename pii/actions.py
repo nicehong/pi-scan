@@ -52,27 +52,41 @@ def load() -> dict:
 
 
 def save(d: dict):
-    os.makedirs(data_dir(), exist_ok=True)
-    tmp = _path() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, _path())
+    from .settings import write_private
+    write_private(_path(), json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8"))   # 600, 원자적 (D-123 ⑤)
 
 
 def local_key() -> bytes:
     """값 지문(HMAC)용 비밀키 — 이 PC 에만 있다."""
     p = os.path.join(data_dir(), "local.key")
-    try:
-        with open(p, "rb") as fh:
-            k = fh.read()
-        if len(k) >= 32:
-            return k
-    except OSError:
-        pass
-    os.makedirs(data_dir(), exist_ok=True)
+
+    def read():
+        try:
+            with open(p, "rb") as fh:
+                return fh.read()
+        except OSError:
+            return b""
+    k = read()
+    if len(k) >= 32:
+        return k
+    os.makedirs(data_dir(), mode=0o700, exist_ok=True)
     k = secrets.token_bytes(32)
-    with open(p, "wb") as fh:
+    # 처음 실행이 겹쳐도 키는 하나: '없을 때만 만들기'(O_EXCL) — 먼저 만든 쪽 키를 모두 씀 (D-123 ⑤). 처음부터 600
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    except FileExistsError:
+        for _ in range(250):                        # 다른 쪽이 쓰는 중 — 다 쓸 때까지 (최대 약 5초)
+            got = read()
+            if len(got) >= 32:
+                return got
+            time.sleep(0.02)
+        from .settings import write_private        # 쓰다 끊겨 짧은 키만 남은 경우(드묾) — 새로 만들어 바꿔 끼움
+        write_private(p, k)
+        return read()
+    with os.fdopen(fd, "wb") as fh:
         fh.write(k)
+        fh.flush()
+        os.fsync(fh.fileno())
     return k
 
 

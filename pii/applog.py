@@ -11,9 +11,13 @@ from .settings import data_dir
 def setup_logging() -> str:
     d = os.path.join(data_dir(), "logs")
     try:
-        os.makedirs(d, exist_ok=True)
+        from .settings import secure_data_dir
+        secure_data_dir()                          # 데이터 폴더 700·파일 600 (이미 있던 것도) — D-123 ⑤
+        os.makedirs(d, mode=0o700, exist_ok=True)
         path = os.path.join(d, "pi-scan.log")
         h = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(path, 0o600)
     except OSError:
         return ""
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
