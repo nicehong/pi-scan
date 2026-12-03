@@ -61,10 +61,12 @@ NA = r"(?![0-9A-Za-z])"
 # 숫자로 시작하는 형식: NB + \d 대신 '숫자 하나 + 그 앞 글자 확인'으로 써서 정규식 엔진이 숫자 위치로 바로 건너뛰게 함 (11번 속도, 뜻은 같음)
 D1 = r"\d(?<![0-9A-Za-z]\d)"
 SEP = r"[-\s.]?"
+_NON_DIGIT = re.compile(r"\D+")
+_SEP_CHAR = re.compile(r"[-\s.]")
 
 
 def digits(s: str) -> str:
-    return re.sub(r"\D", "", s)
+    return s if (s.isascii() and s.isdigit()) else _NON_DIGIT.sub("", s)
 
 
 # ------------------------------------------------------------------ 자료형
@@ -103,23 +105,30 @@ class Finding:
 class Ctx:
     """검사 중인 레코드의 문맥 정보 (3.1: 값 앞 30자, 뒤 10자, 표의 열 제목)."""
 
-    def __init__(self, text: str, header_at: Callable[[int], str], custom: dict, near: str = ""):
+    def __init__(self, text: str, header_at: Callable[[int], str], custom: dict, near: str = "", kw_pairs: Optional[dict] = None):
         self.text = text
         self.near = near
         self.header_at = header_at
         self.custom = custom or {}
+        self._kw_pairs = kw_pairs if kw_pairs is not None else {}
 
     def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
                 before: int = 30, after: int = 10) -> Optional[str]:
-        kws = list(keywords) + list(self.custom.get(type_id, []))
-        header = (self.header_at(m_start) or "").lower()
-        for k in kws:
-            if header and k.lower() in header:
-                return f"열 제목 '{self.header_at(m_start)}'"
+        cache_key = (type_id, len(keywords))
+        pairs = self._kw_pairs.get(cache_key)
+        if pairs is None:
+            kws = list(keywords) + list(self.custom.get(type_id, []))
+            pairs = self._kw_pairs[cache_key] = tuple((k, k.lower()) for k in kws if k)
+        raw_hdr = self.header_at(m_start) or ""
+        if raw_hdr:
+            hdr_low = raw_hdr.lower()
+            for orig, kl in pairs:
+                if kl in hdr_low:
+                    return f"열 제목 '{raw_hdr}'"
         win = (self.text[max(0, m_start - before): m_start] + " \x00 " + self.text[m_end: m_end + after]).lower()
-        for k in kws:
-            if k.lower() in win:
-                return f"문맥 키워드 '{k}'"
+        for orig, kl in pairs:
+            if kl in win:
+                return f"문맥 키워드 '{orig}'"
         return None
 
     def header(self, pos: int) -> str:
@@ -139,15 +148,25 @@ class TypeDef:
     group: int = 0
 
 
-# 번호처럼 보여도 개인 식별번호가 아닌 문맥 (3.3 오탐 방지 목록)
-NEG_CTX = ("주문번호", "송장", "운송장", "문서번호", "접수번호", "일련번호", "우편번호", "모델명", "제품번호",
-           "품번", "바코드", "시리얼", "serial", "order", "invoice", "tracking", "금액", "합계")
+# 번호처럼 보여도 개인 식별번호가 아닌 문맥 (3.3 오탐 방지 목록 + 행정·계약·물품 번호 D-132)
+NEG_CTX = (
+    "주문번호", "송장", "운송장", "문서번호", "접수번호", "일련번호", "우편번호", "모델명", "제품번호",
+    "품번", "바코드", "시리얼", "serial", "order", "invoice", "tracking", "금액", "합계",
+    "공고번호", "공고 제", "고시번호", "고시 제", "훈령 제", "예규 제", "조례 제",
+    "사건번호", "계약번호", "과제번호", "사업번호", "관리번호", "승인번호", "허가번호", "인가번호",
+    "결재번호", "시행번호", "발급번호", "증서번호", "특허번호", "출원번호", "등록공고",
+    "예산과목", "계정과목", "품목번호", "품목코드", "분류번호", "표준번호", "대표번호", "내선번호",
+    "단가", "수량", "isbn", "issn", "doi", "uuid",
+)
+_NEG_RE = re.compile("|".join(re.escape(k.lower()) for k in sorted(NEG_CTX, key=len, reverse=True)))
 
 
-def _neg(ctx: Ctx, m, before: int = 20) -> bool:
+def _neg(ctx: Ctx, m, before: int = 25) -> bool:
     win = ctx.text[max(0, m.start() - before): m.start()].lower()
-    hdr = ctx.header(m.start()).lower()
-    return any(k.lower() in win or (hdr and k.lower() in hdr) for k in NEG_CTX)
+    if _NEG_RE.search(win) is not None:
+        return True
+    hdr = ctx.header(m.start())
+    return bool(hdr and _NEG_RE.search(hdr.lower()) is not None)
 
 
 # ------------------------------------------------------------------ 마스킹
@@ -341,6 +360,9 @@ REGIONS = ["서울", "부산", "경기", "강원", "충북", "충남", "전북",
 REGION_RE = "|".join(REGIONS)
 
 
+_DRIVER_HYPHEN = re.compile(r"\d{2}-\d{2}-\d{6}-\d{2}")
+
+
 def check_driver(m, ctx):
     raw = m.group(0)
     region = m.group("rname")
@@ -352,8 +374,10 @@ def check_driver(m, ctx):
         code = int(m.group("rcode"))
         if not 11 <= code <= 28:
             return None
+        if not kw and _neg(ctx, m):
+            return None
         ev = [f"운전면허 지역코드 {code}"]
-        if "-" in raw:
+        if _DRIVER_HYPHEN.fullmatch(raw):
             grade = "likely"
         elif kw:
             grade = "suspect"
@@ -371,7 +395,7 @@ def check_passport(m, ctx):
     ③ 옛 형식 영문 2자리 + 숫자 7자리 ④ 그 밖의 영문 1자리 + 숫자 8자리(외국 여권 등).
     ③④는 모델·주문번호와 모양이 같아 '여권' 문맥이 있을 때만 본다 (사용자 제안 2026-12-01, D-90)."""
     raw = m.group(0)
-    if _neg(ctx, m):
+    if len(set(digits(raw))) < 2 or _neg(ctx, m):
         return None
     kw = ctx.keyword("passport", ("여권", "passport"), m.start(), m.end())
     if raw[1].isalpha():
@@ -401,15 +425,19 @@ def check_mobile(m, ctx):
         # 010 휴대전화는 010-ABYY-YYYY(A=2～9)에서만 부여 (전기통신번호관리세칙 제20조제4항제1호)
         # → 010-0000-0000·010-1234-5678 같은 번호는 실제 번호가 아님 (사용자 제보 2026-12-01, D-80)
         return None
+    if not d.startswith("010") and d[3] == "0":     # 011-000-1234처럼 국번 첫 자리가 0인 옛 식별번호 모양 제외 (D-132)
+        return None
+    has_sep = _SEP_CHAR.search(raw) is not None
+    kw = ctx.keyword("mobile", ("휴대", "핸드폰", "연락처", "전화", "HP", "mobile", "phone"), m.start(), m.end())
+    if not has_sep and not intl and not kw and _neg(ctx, m):
+        return None
     ev = [f"이동통신 식별번호 {d[:3]}"]
-    has_sep = bool(re.search(r"[-\s.]", raw))
     if d.startswith("010") and (has_sep or intl):
         grade = "sure"
     else:
         grade = "likely"
         if not has_sep:
             ev.append("구분자 없음")
-    kw = ctx.keyword("mobile", ("휴대", "핸드폰", "연락처", "전화", "HP", "mobile", "phone"), m.start(), m.end())
     if kw:
         ev.append(kw)
     return grade, ev, mask_phone(d)
@@ -436,6 +464,8 @@ def check_tel(m, ctx):
         if hit:
             personal = f"근처 줄 키워드 '{hit}'"
     general = None if personal else ctx.keyword("tel", ("전화", "TEL", "팩스", "FAX"), m.start(), m.end())
+    if not personal and not general and _neg(ctx, m):    # 전화 표지 없이 문서번호·관리번호·송장번호 뒤에 온 번호 제외 (D-132)
+        return None
     if personal:
         ev.append(personal)
     elif general:
@@ -444,10 +474,40 @@ def check_tel(m, ctx):
 
 
 ACCOUNT_KW = ("계좌", "은행", "입금", "예금주", "송금", "환불", "account", "bank")
+# 일상 낱말·지명과 겹치는 은행 약칭은 복합어('부산광역시'·'중소기업'·'하나씩')나 먼 문맥('우리 부서 과제 …')에서 제외 (D-132)
+_AMBIG_BANKS = ("국민", "우리", "하나", "기업", "산업", "부산", "경남", "대구", "광주", "전북", "제주")
+_CLEAR_BANKS = tuple(b for b in BANKS if b not in _AMBIG_BANKS)
+_BANK_TAIL = ("은행", "뱅크", "카드", "금융", "금고", "저축", "캐피탈", "투자")
+_ADJ_SEP = re.compile(r"[\s:：()\[\]/|,-]{0,5}\Z")
+
+
+def _bank_word_in(text: str, b: str, adjacent_only: bool = False) -> bool:
+    start = 0
+    blen = len(b)
+    tlen = len(text)
+    while True:
+        i = text.find(b, start)
+        if i < 0:
+            return False
+        start = i + 1
+        if i > 0 and "가" <= text[i - 1] <= "힣":
+            continue
+        j = i + blen
+        k = j
+        while k < tlen and "가" <= text[k] <= "힣":
+            k += 1
+        tail_ko = text[j:k]
+        if tail_ko and not tail_ko.startswith(_BANK_TAIL):
+            continue
+        if adjacent_only and not tail_ko and _ADJ_SEP.match(text, j) is None:
+            continue
+        return True
 
 
 # 일반전화 모양: 지역번호(02·031~064·070) - 국번 3~4자리(첫 자리 2~9) - 번호 4자리 (D-87)
 _TEL_SHAPE = re.compile(r"\(?0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?[-.\s)]\s?[2-9]\d{2,3}[-.\s]\d{4}")
+_BIZNO_SHAPE = re.compile(r"\d{3}-\d{2}-\d{5}")
+_DATE_HEAD = re.compile(r"(19|20)\d{2}-\d{1,2}-\d{1,2}")
 
 
 def check_account(m, ctx):
@@ -459,16 +519,25 @@ def check_account(m, ctx):
         # 043-931-5499처럼 지역번호-국번-번호 모양이면 계좌가 아니라 전화번호로 본다
         # (사용자 제보 2026-12-01: 근처에 '계좌'·은행명이 있어도 전화번호, D-87)
         return None
-    if re.fullmatch(r"\d{3}-\d{2}-\d{5}", raw) and bizno_ok(d) and "사업자" in ctx.text[max(0, m.start() - 20):m.start()]:
+    if _BIZNO_SHAPE.fullmatch(raw) and bizno_ok(d) and "사업자" in ctx.text[max(0, m.start() - 20):m.start()]:
         return None                    # '사업자등록번호 123-45-67891' — 검증번호가 맞는 사업자등록번호 (D-89)
-    if re.match(r"(19|20)\d{2}-\d{1,2}-\d{1,2}", raw):
+    if _DATE_HEAD.match(raw):
         return None
-    kw = ctx.keyword("account", ACCOUNT_KW + tuple(BANKS), m.start(), m.end())
+    kw = ctx.keyword("account", ACCOUNT_KW + _CLEAR_BANKS, m.start(), m.end())
+    if not kw:
+        hdr = ctx.header(m.start())
+        if hdr and any(_bank_word_in(hdr, b) for b in _AMBIG_BANKS):
+            kw = f"열 제목 '{hdr}'"
+        else:
+            before = ctx.text[max(0, m.start() - 30): m.start()]
+            hit_b = next((b for b in _AMBIG_BANKS if _bank_word_in(before, b, adjacent_only=True)), None)
+            if hit_b:
+                kw = f"문맥 키워드 '{hit_b}'"
     if not kw:
         return None  # 문맥 필수
     ev = ["숫자 그룹 계좌번호 형식", kw]
     rec = ctx.text
-    bank = next((b for b in BANKS if b in rec), None)
+    bank = next((b for b in BANKS if (b in _CLEAR_BANKS and b in rec) or (b in _AMBIG_BANKS and _bank_word_in(rec, b))), None)
     if bank and "예금주" in rec:
         ev.append(f"은행명 '{bank}'과 '예금주'가 함께 있음")
         grade = "sure"
@@ -522,16 +591,21 @@ def check_birth(m, ctx):
 
 
 VEHICLE_CHARS = "가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주아바사자배허하호"
+_LEAD_DIGITS = re.compile(r"\d+")
+_VEHICLE_BAD_TAIL = re.compile(
+    r"\s*(?:년|월|일|원|만\s*원?|억\s*원?|천\s*원?|조\s*원?|명|인|세대|가구|건|개|회|차|점|등급|단계|퍼센트|%)(?![가-힣])"
+)
 
 
 def check_vehicle(m, ctx):
     raw = m.group(0)
-    head = re.match(r"\d+", raw).group(0)
-    if len(head) == 2 and head == "00":
-        # 두 자리 차종 분류기호는 승용 01-69·승합 70-79·화물 80-97·특수 98-99
-        # (「자동차 등록번호판 등의 기준에 관한 고시」 제5조제1항 단서) → '00'은 번호판이 아님 (D-89)
+    head = _LEAD_DIGITS.match(raw).group(0)
+    if (len(head) == 2 and head == "00") or (len(head) == 3 and head[0] == "0") or raw[-4:] == "0000":
+        # 두 자리 차종 분류기호 '00'(D-89), 0으로 시작하는 세 자리 차종기호, 일련번호 '0000'은 등록번호판이 아님 (D-132)
         return None
     kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
+    if not kw and _VEHICLE_BAD_TAIL.match(ctx.text, m.end()) is not None:
+        return None   # '101호 1200만원'·'302호 2026년'·'12조 2026년'처럼 호실·조문 뒤 연도·금액·인원 제외 (D-132)
     ev = ["번호판 형식"]
     if kw:
         ev.append(kw)
@@ -547,12 +621,33 @@ SIDO = ("서울특별시|부산광역시|대구광역시|인천광역시|광주�
         "강원특별자치도|강원도|충청북도|충청남도|전북특별자치도|전라북도|전라남도|경상북도|경상남도|제주특별자치도|"
         "서울시|부산시|대구시|인천시|광주시|대전시|울산시|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|"
         "전북|전남|경북|경남|제주")
+_NOT_ROAD_WORDS = frozenset((
+    "절차로", "근거로", "사유로", "결과로", "규모로", "추가로", "별도로", "신규로", "최초로", "수시로", "정기로", "비율로",
+))
+# 지번주소 끝 글자(동·리·가)로 끝나지만 법정동·리가 아닌 일반 행정 명사 — 실제 동 이름('이동'·'상동' 등)은 넣지 않는다 (D-132)
+_NOT_JIBUN_WORDS = frozenset((
+    "관리", "처리", "수리", "정리", "분리", "권리", "원리", "금리", "격리", "비리", "복리", "심리", "윤리", "합리",
+    "평가", "참가", "단가", "추가", "인가", "허가", "국가", "물가", "원가", "증가", "휴가", "병가", "공가", "여가", "호가", "불가",
+    "아동", "공동", "활동", "행동", "변동", "작동", "자동", "수동", "협동", "연동", "가동", "기동", "출동", "감동", "진동",
+))
+_ADDR_BAD_UNIT = re.compile(
+    r"\s*(?:명|인|원|억|만\s*원?|천\s*원?|조\s*원?|건|개|개소|회|차|년|월|일|시|분|초|세|살|팀|과|부|반|종|점|위|배|등급|단계|퍼센트|%)(?![가-힣])"
+)
+_DONG_HO_RE = re.compile(r"\s*,?\s*(?:\d+\s*동\s*)?\d+\s*호")
 
 
 def check_address(m, ctx):
+    road = m.group("road")
+    jibun = m.group("jibun")
+    if road and (road.endswith("으로") or road in _NOT_ROAD_WORDS):
+        return None
+    if jibun and jibun in _NOT_JIBUN_WORDS:
+        return None
     tail = ctx.text[m.end(): m.end() + 20]
-    ev = ["도로명주소 형식" if m.group("road") else "지번주소 형식"]
-    if re.match(r"\s*,?\s*(?:\d+\s*동\s*)?\d+\s*호", tail) or re.match(r"\s*,?\s*\d+\s*동\s*\d+\s*호", tail):
+    if _ADDR_BAD_UNIT.match(tail) is not None:
+        return None
+    ev = ["도로명주소 형식" if road else "지번주소 형식"]
+    if _DONG_HO_RE.match(tail) is not None:
         ev.append("동·호수 포함")
         grade = "sure"
     else:
@@ -576,7 +671,8 @@ NAME_STOP = {"없음", "미상", "입력", "확인", "기재", "작성", "본인
              "공란", "별도", "동일", "동의", "전화", "주소지", "가족", "신청", "접수", "명의", "전원", "명단", "목록",
              "현황", "변경", "수정", "삭제", "추가", "기준", "정정", "공개", "비공개", "제외", "포함", "부분", "배포", "보도",
              "사무관", "주무관", "연구관", "연구사", "서기관", "국장", "부장", "차장", "주임", "사원", "선임", "수석", "위원",
-             "위원장", "단장", "원장", "정책", "기획", "전략", "총괄", "지원", "운영", "관리", "협력", "조정", "평가", "사업"}
+             "위원장", "단장", "원장", "정책", "기획", "전략", "총괄", "지원", "운영", "관리", "협력", "조정", "평가", "사업",
+             "확인필", "미기재", "부재중", "부재시", "동반시", "변경시", "본인만"}
 
 
 # '이'+조사·어미 꼴 (이나·이며 …) — 앞 낱말에 붙은 조사가 따로 떨어져 '성씨 이 + 한 글자'처럼 보이는 것
@@ -618,11 +714,15 @@ def plain_word(v: str) -> bool:
     return False
 
 
+_KO_2_4 = re.compile(r"[가-힣]{2,4}")
+_KO_3_4 = re.compile(r"[가-힣]{3,4}")
+
+
 def is_korean_name(v: str) -> bool:
     """'성명:' 표지어 뒤·'성명' 열처럼 맥락이 확실할 때의 이름 모양. 네 글자는 두 글자 성(남궁 등)일 때만
     (전에는 첫 글자만 성씨면 '추진내용'·'사업개요' 같은 네 글자 낱말도 통과 — 사용자 제보 2026-12-01).
     흔한 낱말(plain_word)은 뺀다. 맥락이 확실하므로 이름 글자 목록까지는 요구하지 않는다(드문 글자 이름을 놓치지 않게)."""
-    if not re.fullmatch(r"[가-힣]{2,4}", v) or plain_word(v):
+    if _KO_2_4.fullmatch(v) is None or plain_word(v):
         return False
     given = v[2:] if len(v) >= 3 and v[:2] in SURNAMES else v[1:]
     if not given or any(g not in GIVEN_EXT for g in given):   # 이름에 쓰이는 글자인지 (드문 이름 글자까지 넓힌 목록, D-72)
@@ -697,6 +797,7 @@ SENT_STOP = NAME_STOP | {
     "도지사", "선생", "기자", "강사", "교수", "박사", "석사", "학사", "변호사", "의사", "간호사", "약사", "주임", "대리", "사원",
     "주사", "주무관", "사무관", "서기관", "연구관", "연구사", "행정관", "조사관", "감사관", "전문관", "어머", "아버", "할머",
     "할아버", "고객님", "회원", "회원님", "문화재", "최우수", "우수상", "최우선", "주민", "시민", "국민", "학생", "학부모", "보호자", "환자", "직원", "임원", "구성원",
+    "동아리", "동주민", "시상식", "기동대", "경비대", "민수용", "군수용", "업무용", "교육용", "시험용", "보고용", "참고용", "소위원",
 }
 
 
@@ -707,7 +808,7 @@ _SENT_END = ("들", "요", "다", "고", "며", "면", "게", "까", "데", "죠
 def _sent_name_ok(v: str) -> bool:
     """문장 속 이름: 성(1자) + 이름 2자, 또는 두 글자 성 + 이름 2자. 이름 두 글자가 모두 흔한 이름 글자여야 한다.
     두 글자 이름(성+1자)은 흔한 낱말과 가를 수 없어 문장 속 규칙으로는 찾지 않는다."""
-    if v in SENT_STOP or v.endswith(_SENT_END) or not re.fullmatch(r"[가-힣]{3,4}", v) or plain_word(v):
+    if v in SENT_STOP or v.endswith(_SENT_END) or _KO_3_4.fullmatch(v) is None or plain_word(v):
         return False
     if len(v) == 4:
         sur, given = v[:2], v[2:]
@@ -788,10 +889,21 @@ def sentence_names(text: str) -> list:
     return out
 
 
+# '파일이름:'·'서버이름:'처럼 사람이 아닌 대상 뒤에 붙은 '이름' 표지어는 제외 (D-132, NOT_PERSON_HEADER와 맞춤)
+_NOT_PERSON_PREFIX = re.compile(
+    r"(?:파일|폴더|기관|회사|업체|법인|단체|사업|과제|제품|상품|품목|항목|프로그램|시스템|서버|도메인|변수|필드|"
+    r"시트|표|문서|양식|서식|부서|팀|학교|은행|지점|기업|브랜드|모델|장비|자산|계정|그룹|역할|권한|코드|"
+    r"과목|강좌|행사|프로젝트|앱|사이트|메뉴|화면|테이블|컬럼|열|칼럼|태그|카테고리|분류|지역|도시|국가)\s*\Z"
+)
+
+
 def check_name(m, ctx):
     """'성명: 홍길동'(쌍점) → 성씨로 시작하는 이름 모양이면 인정(흔한 낱말은 뺌).
     '성명 홍길동'(띄어쓰기만) → 이름 글자까지 보는 엄격한 판정. '이름이나'처럼 붙어 있으면 조사·낱말로 보고
     세 글자 이상만 엄격하게 (사용자 제보 2026-12-01: 이름이나·성명 추천·이름 한다, D-71)."""
+    kw = m.group("kw")
+    if kw == "이름" and _NOT_PERSON_PREFIX.search(ctx.text[max(0, m.start("kw") - 8): m.start("kw")]) is not None:
+        return None
     v = m.group("val")
     sep = ctx.text[m.end("kw"):m.start("val")]
     if ":" in sep or "：" in sep:
@@ -805,24 +917,44 @@ def check_name(m, ctx):
         why = "성씨·이름 글자 일치"
     if not ok:
         return None
-    return "likely", [f"표지어 '{m.group('kw')}' 뒤", why], mask_name(v)
+    return "likely", [f"표지어 '{kw}' 뒤", why], mask_name(v)
+
+
+_MASK_CHARS = re.compile(r"[*●•xX#]+")
+_HANGUL_ONLY = re.compile(r"[가-힣.,·]+")
+_PW_STOP = frozenset((
+    "true", "false", "null", "none", "undefined", "nil", "nan", "default", "empty",
+    "required", "optional", "string", "boolean", "bool", "number", "integer", "text",
+))
 
 
 def check_password(m, ctx):
-    v = m.group("val")
-    if re.fullmatch(r"[*●•xX#]+", v):
+    v = m.group("val").strip("\"'`,;")
+    if not v or _MASK_CHARS.fullmatch(v) is not None or _HANGUL_ONLY.fullmatch(v) is not None:
+        return None
+    low = v.lower()
+    if low in _PW_STOP or low.startswith(("http://", "https://", "ftp://", "mailto:")):
+        return None
+    if v.startswith(("/", "./", "../", "~/", "${", "{{", "<")):
         return None
     return "likely", [f"표지어 '{m.group('kw')}' 뒤 값"], "****"
 
 
 OTHER_ID_KW = ("건강보험증", "보험증번호", "학번", "사번", "회원번호", "고객번호", "환자번호")
+_ISO_DATE = re.compile(r"(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])")
 
 
 def check_other_id(m, ctx):
     v = m.group("val")
-    if sum(c.isdigit() for c in v) < 4:
+    if sum(c.isdigit() for c in v) < 4 or _ISO_DATE.fullmatch(v) is not None:
         return None
     return "likely", [f"문맥 키워드 '{m.group('kw')}'"], mask_keep(v, 2, 2)
+
+
+_IP_VER_PREFIX = re.compile(
+    r"(?:(?<![a-z])(?:v|ver|version|release|build|patch|rev)|버전|빌드|패치|배포판|"
+    r"(?<![가-힣])(?:표|그림|도표|별표|제?\s*\d*\s*장|제?\s*\d*\s*절))\s*[.:=#-]?\s*\Z"
+)
 
 
 def check_ip(m, ctx):
@@ -843,10 +975,11 @@ def check_ip(m, ctx):
         parts = v.split(".")
         if any(int(p) > 255 or (len(p) > 1 and p[0] == "0") for p in parts):
             return None
-        if parts[0] in ("0", "127") or v == "255.255.255.255":
+        first = int(parts[0])
+        if first in (0, 127) or first >= 224:    # 루프백·멀티캐스트(224~239)·예약·서브넷 마스크(240~255) 제외 (D-132)
             return None
-        before = ctx.text[max(0, m.start() - 9): m.start()].lower()
-        if re.search(r"(v|ver|version|버전|release|build)\s*\.?\s*$", before):
+        before = ctx.text[max(0, m.start() - 16): m.start()].lower()
+        if _IP_VER_PREFIX.search(before) is not None:
             return None
         masked = f"{parts[0]}.{parts[1]}.*.*"
         ev = ["IPv4 주소 형식"]
@@ -924,7 +1057,7 @@ TYPES: list[TypeDef] = [
             re.compile(NB + r"(?:(?:19|20)\d{2}\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}\.?|(?:19|20)\d{2}년\s?\d{1,2}월\s?\d{1,2}일|\d{6})" + NA),
             check_birth),
     TypeDef("vehicle", "차량번호", "C", 11, ("차량",),
-            re.compile(r"(?<![0-9A-Za-z])\d{2,3}\s?[" + VEHICLE_CHARS + r"]\s?\d{4}(?![0-9])"),
+            re.compile(r"(?<![0-9A-Za-z-])\d{2,3}[" + VEHICLE_CHARS + r"]\s?\d{4}(?![0-9])"),
             check_vehicle),
     TypeDef("address", "주소", "C", 12, ("주소",),
             re.compile(r"(?P<head>(?:" + SIDO + r")\s+[가-힣]{1,6}(?:시|군|구)\s+(?:[가-힣]{1,6}(?:구|읍|면)\s+)?)"
@@ -934,7 +1067,7 @@ TYPES: list[TypeDef] = [
             re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS) + r")[ \t]*[:：]?[ \t]*(?P<val>[가-힣]{2,4})(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
     TypeDef("password", "비밀번호", "B", 14, ("비밀번호",),
-            re.compile(r"(?P<kw>비밀번호|패스워드|(?i:password|passwd|pwd)|PW)\s*[:=]\s*(?P<val>\S{4,})"),
+            re.compile(r"(?<![A-Za-z0-9_가-힣])(?P<kw>비밀번호|패스워드|(?i:password|passwd|pwd)|PW)\s*[:=]\s*(?P<val>\S{4,})"),
             check_password, needs_digit=False, group="val"),
     TypeDef("other_id", "기타 식별번호", "C", 15, OTHER_ID_KW,
             re.compile(r"(?P<kw>" + _kwpat(OTHER_ID_KW) + r")(?:번호)?\s*[:：]?\s*(?P<val>(?<![A-Za-z0-9-])[A-Za-z0-9-]{6,14})(?![A-Za-z0-9-])"),
@@ -1016,33 +1149,63 @@ NOT_PASSWORD_HEADER = re.compile(r"찾기|분실|변경|재설정|설정|수정|
                                  r"기능|메뉴|버튼|단추|입력란|오류|실패|만료|조건|항목", re.I)
 # 비밀번호처럼 생긴 값: 띄어쓰기 없음, 4~64글자, 한글만으로 된 말('없음'·'미설정')이 아님 (D-129)
 _PW_CELL = re.compile(r"\S{4,64}")
+_MASK_DOTS = re.compile(r"[*●•]+")
+_OTHER_ID_CELL = re.compile(r"[A-Za-z0-9-]{6,14}")
+OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
+_HDR_KIND: dict[str, str] = {}
+
+
+def _header_kind(hdr: str) -> str:
+    """열 제목 종류 캐시(D-132): 같은 열 제목이 수십만 행 이어질 때 정규식 3개를 매 칸마다 돌리지 않는다."""
+    kind = _HDR_KIND.get(hdr)
+    if kind is None:
+        if NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr):
+            kind = "name"
+        elif PASSWORD_HEADER.search(hdr) and not NOT_PASSWORD_HEADER.search(hdr):
+            kind = "password"
+        elif OTHER_ID_HEADER.search(hdr):
+            kind = "other_id"
+        else:
+            kind = ""
+        if len(_HDR_KIND) > 4096:
+            _HDR_KIND.clear()
+        _HDR_KIND[hdr] = kind
+    return kind
+
+
+def _password_cell_val(val: str) -> bool:
+    if _PW_CELL.fullmatch(val) is None or _MASK_DOTS.fullmatch(val) is not None:
+        return False
+    return _HANGUL_ONLY.fullmatch(val) is None
 
 
 def _password_cell(hdr: str, val: str) -> bool:
-    if not PASSWORD_HEADER.search(hdr) or NOT_PASSWORD_HEADER.search(hdr):
-        return False
-    if not _PW_CELL.fullmatch(val) or re.fullmatch(r"[*●•]+", val):
-        return False
-    return not re.fullmatch(r"[가-힣.,·]+", val)
-OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
+    return _header_kind(hdr) == "password" and _password_cell_val(val)
 
 
 def header_cells(text: str, cells) -> list:
-    """cells: [(start, end, header)] → 열 제목으로 판단하는 추가 후보"""
+    """cells: [(start, end, header)] 또는 [(start, end, suffix, header)] → 열 제목으로 판단하는 추가 후보"""
     out = []
-    for s, e, hdr in cells:
+    for cell in cells:
+        hdr = cell[-1]
         if not hdr:
             continue
-        val = text[s:e].strip()
+        kind = _header_kind(hdr)
+        if not kind:
+            continue
+        s, e = cell[0], cell[1]
+        raw_cell = text[s:e]
+        val = raw_cell.strip()
         if not val:
             continue
-        vs = s + text[s:e].index(val)
-        if NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr) and is_korean_name(val):
+        vs = s + (0 if len(val) == len(raw_cell) else raw_cell.index(val))
+        if kind == "name" and is_korean_name(val):
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
-        elif _password_cell(hdr, val):
+        elif kind == "password" and _password_cell_val(val):
             out.append(("password", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], "****"))
-        elif OTHER_ID_HEADER.search(hdr) and re.fullmatch(r"[A-Za-z0-9-]{6,14}", val) and sum(c.isdigit() for c in val) >= 4:
+        elif (kind == "other_id" and _OTHER_ID_CELL.fullmatch(val) is not None
+              and sum(c.isdigit() for c in val) >= 4 and _ISO_DATE.fullmatch(val) is None):
             out.append(("other_id", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], mask_keep(val, 2, 2)))
     return out
 
@@ -1060,9 +1223,12 @@ _PASSPORT_ANY = re.compile("[A-Z]")         # 여권 형식 앞글자 (영문 �
 _PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
 # 지역 이름이 없는 글에서는 운전면허번호를 숫자 형식으로만 찾는다(지역 이름 17개를 모든 위치에서 시도하지 않음 — 11번 속도)
 DRIVER_DIGITS = re.compile(r"(?P<rcode>" + D1 + r"\d)[-\s]?\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA + r"(?P<rname>(?!x)x)?")
+_vh_fn = None
 
 
 class Detector:
+    _accepts_raw_cells = True
+
     def __init__(self, enabled=None, custom_keywords=None, neg_keywords=None, value_key: bytes = b""):
         from .settings import ALL_TYPES, DEFAULT_OFF
         keys = set(enabled) if enabled is not None else {t for t in ALL_TYPES if t not in DEFAULT_OFF}
@@ -1070,6 +1236,7 @@ class Detector:
         self.enabled = keys
         self.custom = custom_keywords or {}
         self._kwre: dict = {}
+        self._kw_pairs: dict = {}
         # 사용자가 정한 '오탐 문맥 단어' — 값 바로 앞(20자)이나 열 제목에 있으면 그 값은 검출하지 않는다 (D-31)
         words = [w.strip().lower() for w in (neg_keywords or []) if w and w.strip()]
         self.neg_re = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))) if words else None
@@ -1089,11 +1256,14 @@ class Detector:
             rx = self._kwre[tid] = re.compile("|".join(re.escape(w.lower()) for w in sorted(words, key=len, reverse=True)))
         return rx.search(low) is not None or (bool(hdr) and rx.search(hdr) is not None)
 
-    def _gates(self, text: str, cells, has_digit: bool) -> dict:
+    def _gates(self, text: str, cells, has_digit: bool, hdr_low: Optional[str] = None) -> dict:
         """사전 필터 (설계서 5.5): 항목별 필수 조건이 없으면 그 항목의 정규식을 돌리지 않는다."""
         low = text.lower()
         d4 = has_digit and _D4.search(text) is not None
-        hdr = " ".join(h for _, _, h in cells).lower() if cells and d4 else ""     # 계좌·생년월일 열 제목 (d4 일 때만 씀)
+        if cells and d4:
+            hdr = hdr_low if hdr_low is not None else " ".join(c[-1] for c in cells if c[-1]).lower()
+        else:
+            hdr = ""
         d5 = d4 and _D5.search(text) is not None
         d6 = d5 and _D6.search(text) is not None     # 주민·외국인·운전면허번호는 숫자 6자리가 이어진 부분이 꼭 있음
         return {
@@ -1111,8 +1281,9 @@ class Detector:
             "geo": d4 and _GEO.search(text) is not None,
         }
 
-    def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None) -> list[Finding]:
-        """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, header)]"""
+    def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None,
+             hdr_low: Optional[str] = None) -> list[Finding]:
+        """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, ..., header)]"""
         if not text or not text.strip():
             return []
         text = normalize(text)
@@ -1120,7 +1291,7 @@ class Detector:
         has_digit = _DIGIT.search(text) is not None
         has_star = "*" in text
         near = [normalize(x) for x in (near or []) if x] if not cells else []
-        ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]))
+        ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
         if has_star:
@@ -1144,7 +1315,7 @@ class Detector:
                             cands.append((GRADE_ORDER["likely"], -TYPE_MAP["name"].rank, -(ne - ns), "name", ns, ne, "likely",
                                           ["가린 주민등록번호 바로 옆", "성씨·이름 글자 일치"], mask_name(mm_.group("n"))))
         if has_digit or "@" in text or _HANGUL.search(text):
-            gate = self._gates(text, cells, has_digit)
+            gate = self._gates(text, cells, has_digit, hdr_low)
             for t in self.types:
                 if (t.needs_digit and not has_digit) or not gate.get(t.id, True):
                     continue
@@ -1192,6 +1363,11 @@ class Detector:
         cands.sort(key=lambda c: (-c[0], -c[1], c[2]))
         taken: list[tuple[int, int]] = []
         out: list[Finding] = []
+        global _vh_fn
+        if self.value_key and _vh_fn is None:
+            from .actions import value_hash as _fn
+            _vh_fn = _fn
+        vkey = self.value_key
         for _, _, _, tid, s, e, grade, ev, masked in cands:
             if any(s < te and ts < e for ts, te in taken):
                 continue
@@ -1203,11 +1379,11 @@ class Detector:
                     continue
                 t = TYPE_MAP[tid]
                 f = Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank)
-                if self.value_key:
-                    from .actions import value_hash
-                    f.vh = value_hash(self.value_key, tid, text[s:e])
+                if vkey:
+                    f.vh = _vh_fn(vkey, tid, text[s:e])
                 out.append(f)
-        out.sort(key=lambda f: f.start)
+        if len(out) > 1:
+            out.sort(key=lambda f: f.start)
         if mrrn:
             out = self._masked_rrn_with_partner(out, mrrn, text)
         return out
@@ -1233,7 +1409,6 @@ class Detector:
                         [f"{what} 뒷자리가 가려졌지만 생년월일" + ("" if kind == "unknown" else "·성별") + "이 남음",
                          f"같은 줄·행에 {who} 함께 있음"], f.start, f.end, priority=t.rank)
             if self.value_key:
-                from .actions import value_hash
-                g.vh = value_hash(self.value_key, "birth", text[f.start:f.end])
+                g.vh = _vh_fn(self.value_key, "birth", text[f.start:f.end])
             res.append(g)
         return res
