@@ -774,7 +774,8 @@ SENT_LABEL = re.compile(r"(?<![가-힣])(?P<kw>성명|이름|성함|담당자)(?
 # 역할어·항목명 뒤에 이어 쓴 이름 (D-131): '작성 박서연 한도윤', '담당 박서연, 한도윤 및 최지훈'
 _CHAIN_SEP = re.compile(r"[ \t]*[,，·/][ \t]*|[ \t]+(?:(?:및|와|과)[ \t]+)?")
 _CHAIN_WORD = re.compile(r"[가-힣]{3,4}(?![가-힣])")
-_SENT_GATE2 = re.compile(r"[가-힣][ \t]*(?:" + "|".join(EN_TITLES) + r")|성명|이름|성함|담당자")
+# 거름은 낱말만 찾음(앞 한글은 본 규칙이 봄) — 한글 글자 묶음으로 시작하면 모든 한글 위치를 시도해 약 9배 느림 (D-135)
+_SENT_GATE2 = re.compile("|".join(sorted(EN_TITLES, key=len, reverse=True)) + "|성명|이름|성함|담당자")
 _JOSA_WORDS = ("께서", "에게", "한테", "으로", "이며", "이고", "입니다", "이다", "께", "은", "는", "이", "가", "을", "를", "의",
                "과", "와", "도", "로", "만", "님")
 SENT_GATE = re.compile("|".join(sorted(map(re.escape, PERSON_TITLES + ROLE_BEFORE + ("님",)), key=len, reverse=True)))
