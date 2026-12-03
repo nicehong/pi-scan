@@ -677,17 +677,30 @@ class Api:
             return err
         paths = [self._scanner.files[i]["path"] for i in idx]
         cancel = threading.Event()
+        # phase: work(압축·검증) / wipe(원본 삭제). 취소 수락과 삭제 단계 진입은 같은 잠금 안에서 한쪽만 확정 (D-123)
         job = {"running": True, "cancelling": False, "info": {"stage": "compress", "stage_label": "준비", "name": "",
                "done": 0, "total": 1, "files_done": 0, "files_total": len(paths)}, "result": None, "cancel": cancel,
-               "started": time.time()}
+               "started": time.time(), "lock": threading.Lock(), "phase": "work"}
         self._enc = job
 
         def progress(info):
             job["info"] = info
 
+        def enter_wipe():
+            with job["lock"]:
+                if cancel.is_set():
+                    return False                      # 취소가 먼저 수락됨 → 지우지 않음
+                job["phase"] = "wipe"
+                return True
+
+        def leave_wipe():
+            with job["lock"]:
+                job["phase"] = "work"                  # 이 묶음은 다 지움 — 남은 묶음은 다시 취소할 수 있음
+
         def run(pw=password):
             try:
-                res = A.encrypt_files(paths, pw, bool(bundle), reason, progress=progress, cancel=cancel.is_set)
+                res = A.encrypt_files(paths, pw, bool(bundle), reason, progress=progress, cancel=cancel.is_set,
+                                      enter_wipe=enter_wipe, leave_wipe=leave_wipe)
                 job["result"] = self._enc_finish(idx, res)
             except A.ActionError as e:
                 job["result"] = {"error": str(e)}
@@ -713,10 +726,11 @@ class Api:
         job = self._enc
         if not job or not job["running"]:
             return {"ok": False}
-        if job["info"].get("stage") == "wipe":
-            return {"ok": False, "error": "원본 삭제 단계에서는 취소할 수 없습니다(검증이 끝난 묶음은 끝까지 지웁니다)."}
-        job["cancelling"] = True
-        job["cancel"].set()
+        with job["lock"]:                             # 삭제 단계 진입과 겹쳐도 한쪽만 확정 (D-123)
+            if job["phase"] == "wipe":
+                return {"ok": False, "error": "원본 삭제 단계에서는 취소할 수 없습니다(검증이 끝난 묶음은 끝까지 지웁니다)."}
+            job["cancelling"] = True
+            job["cancel"].set()
         return {"ok": True}
 
     def check_password(self, password):

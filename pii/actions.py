@@ -288,14 +288,49 @@ def _check_target(path: str):
         raise ActionError(f"파일을 열 수 없습니다 ({e.strerror or e})")
 
 
-def wipe_file(path: str, on_bytes=None) -> dict:
+class OriginalChanged(ActionError):
+    """암호화(검증) 뒤 원본이 바뀌거나 다른 파일로 바뀜 — 지우지 않는다 (D-123)."""
+
+
+def file_mark(st) -> dict:
+    """파일 식별 정보: 크기·수정 시각(나노초)·파일 번호(장치·inode, Windows 는 파일 색인)."""
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ino": getattr(st, "st_ino", 0) or 0, "dev": getattr(st, "st_dev", 0) or 0}
+
+
+def _same_mark(a: dict, b: dict) -> bool:
+    if a["size"] != b["size"] or a["mtime_ns"] != b["mtime_ns"]:
+        return False
+    if a["ino"] and b["ino"] and (a["ino"] != b["ino"] or (a["dev"] and b["dev"] and a["dev"] != b["dev"])):
+        return False
+    return True
+
+
+def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> dict:
     """완전 삭제: 무작위 값으로 덮어쓰고 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제.
-    (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD 는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)"""
+    (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD 는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
+    expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
+    내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123)."""
     _check_target(path)
     lp = long_path(path)
     size = os.path.getsize(lp)
     try:
         with open(lp, "r+b", buffering=0) as fh:
+            if expect is not None:
+                now = file_mark(os.fstat(fh.fileno()))
+                if not _same_mark(expect, now):
+                    raise OriginalChanged("암호화한 뒤 원본이 바뀌어(또는 다른 파일로 바뀌어) 지우지 않았습니다")
+                h = hashlib.sha256()
+                while True:
+                    b = fh.read(1024 * 1024)
+                    if not b:
+                        break
+                    h.update(b)
+                    if on_check:
+                        on_check(len(b))
+                if h.hexdigest() != expect["sha256"]:
+                    raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
+                size = now["size"]
+                fh.seek(0)
             left = size
             while left > 0:
                 n = min(left, 1024 * 1024)
@@ -308,9 +343,20 @@ def wipe_file(path: str, on_bytes=None) -> dict:
             fh.seek(0)
             fh.truncate(0)
             os.fsync(fh.fileno())
+            opened = file_mark(os.fstat(fh.fileno()))
+        if expect is not None:
+            try:
+                cur = file_mark(os.stat(lp))
+            except OSError:
+                cur = None
+            # 덮어쓰는 사이 경로가 다른 파일로 바뀌었으면(리눅스) 그 파일은 건드리지 않음 — 지운 것은 처음 확인한 원본뿐
+            if cur is None or (opened["ino"] and cur["ino"] and (opened["ino"], opened["dev"]) != (cur["ino"], cur["dev"])):
+                raise OriginalChanged("원본은 덮어써 지웠지만, 그 사이 같은 이름으로 생긴 다른 파일은 지우지 않았습니다")
         tmp = os.path.join(os.path.dirname(lp), "~pis" + secrets.token_hex(8) + ".tmp")
         os.replace(lp, tmp)
         os.remove(tmp)
+    except OriginalChanged:
+        raise
     except OSError as e:
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
     if os.path.exists(lp):
@@ -479,11 +525,11 @@ class Cancelled(Exception):
     """사용자가 암호화 보관을 취소함."""
 
 
-STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "원본 삭제", "done": "마침"}
+STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "원본 확인·삭제", "done": "마침"}
 
 
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
-                  progress=None, cancel=None) -> list:
+                  progress=None, cancel=None, enter_wipe=None, leave_wipe=None) -> list:
     """AES-256 암호 zip 으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
     zip 을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
 
@@ -501,11 +547,13 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
         _check_target(p)
     real = {p: os.path.getsize(long_path(p)) for p in paths}
     sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
-    st = {"done": 0, "total": 3 * sum(sizes.values()), "files_done": 0, "files_total": len(paths),
+    # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123 에서 '다시 확인' 추가)
+    st = {"done": 0, "total": 4 * sum(sizes.values()), "files_done": 0, "files_total": len(paths),
           "stage": "compress", "name": ""}
     last = [0.0]
 
-    def report(stage=None, name=None, add=0, force=False):
+    def report(stage=None, name=None, add=0, force=False, files=0):
+        st["files_done"] += files
         if stage:
             st["stage"] = stage
         if name is not None:
@@ -534,7 +582,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             out = _unique(os.path.join(folder, time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")))
         else:
             out = _unique(os.path.splitext(os.path.abspath(first))[0] + "_암호화.zip")
-        names, digests = {}, {}
+        names, digests, marks = {}, {}, {}
         start_done = st["done"]
         try:
             with pyzipper.AESZipFile(long_path(out), "w", compression=pyzipper.ZIP_DEFLATED,
@@ -555,6 +603,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                     zi.compress_type = pyzipper.ZIP_DEFLATED
                     h = hashlib.sha256()
                     with open(long_path(p), "rb") as src, z.open(zi, "w") as dst:
+                        marks[p] = file_mark(os.fstat(src.fileno()))   # 읽은 파일의 식별 정보 — 지우기 직전에 다시 비교 (D-123)
                         while True:
                             check_cancel()
                             b = src.read(1024 * 1024)
@@ -589,7 +638,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 os.remove(long_path(out))          # 만들다 만(또는 검증 실패한) 압축 파일은 남기지 않는다
             except OSError:
                 pass
-            st["done"] = start_done + 3 * sum(sizes[p] for p in group)
+            st["done"] = start_done + 4 * sum(sizes[p] for p in group)
             if isinstance(e, Cancelled):
                 cancelled = True
                 err, word = "취소해 암호화하지 않았습니다", "취소"
@@ -606,20 +655,49 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             st["files_done"] += len(group)
             report(force=True)
             continue
-        for p in group:
-            report("wipe", os.path.basename(p), force=True)
+        # 검증 완료 → 원본 삭제 단계로 넘어가는 것과 취소가 겹치면 한쪽만 확정 (2차 심층 QA ①, D-123):
+        # enter_wipe() 가 취소가 먼저 왔다고 하면(또는 화면 없이 부를 때 cancel() 이 참이면) 지우지 않고 압축 파일을 지운다
+        go = enter_wipe() if enter_wipe else not (cancel and cancel())
+        if not go:
             try:
-                wipe_file(p, on_bytes=lambda n: report(add=n))
-                if real[p] == 0:
-                    report(add=1)
-                log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
-                           + (" (네트워크 위치)" if is_network_path(os.path.dirname(out)) else ""))
-                results.append({"path": p, "ok": True, "zip": out})
-            except ActionError as e:
-                log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")
-                results.append({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
-            st["files_done"] += 1
+                os.remove(long_path(out))
+            except OSError:
+                pass
+            cancelled = True
+            st["done"] = start_done + 4 * sum(sizes[p] for p in group)
+            for p in group:
+                results.append({"path": p, "ok": False, "cancelled": True, "error": "취소해 원본을 지우지 않았습니다"})
+                log_action("encrypt", p, "취소", "검증까지 마쳤으나 원본 삭제 전에 취소 — 원본 그대로, 암호 압축 파일은 지움")
+            st["files_done"] += len(group)
             report(force=True)
+            continue
+        try:
+            wipe_group(group, out, digests, marks, report, real, results, reason)
+        finally:
+            if leave_wipe:
+                leave_wipe()
     st["done"] = st["total"]
     report("done", "", force=True)
     return results
+
+
+def wipe_group(group, out, digests, marks, report, real, results, reason):
+    """검증한 묶음의 원본을 지운다 — 파일마다 지우기 직전에 원본이 그대로인지 다시 확인 (D-123)."""
+    for p in group:
+        report("wipe", os.path.basename(p), force=True)
+        try:
+            wipe_file(p, on_bytes=lambda n: report(add=n), expect=dict(marks[p], sha256=digests[p]),
+                      on_check=lambda n: report(add=n))
+            if real[p] == 0:
+                report(add=1)
+            log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
+                       + (" (네트워크 위치)" if is_network_path(os.path.dirname(out)) else ""))
+            results.append({"path": p, "ok": True, "zip": out})
+        except OriginalChanged as e:
+            log_action("encrypt", p, "보류", f"{e} — 암호 압축 파일 {os.path.basename(out)} 에는 바뀌기 전 내용이 있음")
+            results.append({"path": p, "ok": False, "zip": out, "changed": True,
+                            "error": f"{e}. 암호 압축 파일에는 바뀌기 전 내용이 남아 있습니다"})
+        except ActionError as e:
+            log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")
+            results.append({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
+        report(files=1, force=True)

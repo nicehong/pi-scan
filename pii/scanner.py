@@ -590,6 +590,8 @@ class Scanner:
             raise RuntimeError("이미 검사가 진행 중입니다")
         self._reset()
         self.options = normalize(settings)
+        # 시험 전용 키(_test_…)는 정리 단계에서 버리지 않고 넘김 — 화면·설정 파일에는 없음 (D-123)
+        self.options.update({k: v for k, v in settings.items() if isinstance(k, str) and k.startswith("_test_")})
         self.options["_exceptions"] = _load_exceptions()
         self.fingerprint = fingerprint(self.options)
         self._previous = previous if self.options.get("reuse_unchanged", True) else None

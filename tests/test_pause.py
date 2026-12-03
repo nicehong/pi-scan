@@ -1,4 +1,8 @@
-"""일시 중지가 큰 파일에서도 바로 듣고, [계속]하면 그 자리부터 이어서 같은 결과 (D-104). 합성 자료만."""
+"""일시 중지가 큰 파일에서도 바로 듣고, [계속]하면 그 자리부터 이어서 같은 결과 (D-104). 합성 자료만.
+
+시간에 기대지 않게 (2차 심층 QA ⑨, D-123): 전에는 3초 기다린 뒤 '아직 검사 중'이라고 가정해, 빈 화면 글자 인식이 빠른
+리눅스 시험 서버에서 영상이 먼저 끝나 자주 실패했다. → ① 시험 전용 설정으로 화면마다 조금 기다리게 하고 ② 고정 대기 대신
+'파일 안 진행이 실제로 보고됨'(동기화 지점)을 기다린 뒤 일시 중지하고 ③ 요청 → 실제 멈춤 → 재개 뒤 다시 진행을 각각 확인."""
 from __future__ import annotations
 
 import os
@@ -46,20 +50,41 @@ class PauseTest(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.d, ignore_errors=True)
 
+    # 시험 전용 _test_frame_sleep: 화면 하나마다 0.05초 → 90초 영상(180장)이 어느 환경에서든 9초 넘게 걸림.
+    # 전에는 빠른 리눅스 시험 서버에서 빈 화면 글자 인식이 3초 안에 끝나 '시험 영상이 너무 빨리 끝남'으로 실패
+    OPTS = dict(reuse_unchanged=False, video_frame_interval=0.5, video_adaptive=False, _test_frame_sleep=0.05)
+
+    def wait_in_file(self, sc, timeout=120):
+        """동기화 지점: 검사 중인 파일의 진행 정도가 실제로 보고될 때까지 (고정 대기 없음)."""
+        t = time.time()
+        while time.time() - t < timeout and sc.running:
+            if any(isinstance(f["frac"], (int, float)) and f["frac"] > 0 for f in sc.progress()["current_files"]):
+                return True
+            time.sleep(0.05)
+        self.fail("파일 안 진행이 보고되기 전에 검사가 끝남(시험 영상이 너무 짧음) 또는 시간 초과")
+
     def pause_and_resume(self, folder, workers):
         sc = Scanner()
-        sc.start([folder], dict(cfg.defaults(), workers=workers, reuse_unchanged=False, video_frame_interval=0.5))
-        time.sleep(3)
-        self.assertTrue(sc.running, "시험 영상이 너무 빨리 끝남")
-        sc.pause()
+        sc.start([folder], dict(cfg.defaults(), workers=workers, **self.OPTS))
+        self.wait_in_file(sc)
+        sc.pause()                                         # ① 요청 전달
+        self.assertEqual(sc.progress()["state"], "paused")
         t = time.time()
         while sc.progress()["pause_settling"] > 0 and time.time() - t < 30:
             time.sleep(0.1)
-        settle = time.time() - t
+        settle = time.time() - t                           # ② 실제로 읽던 자리에서 멈춘 시점
+        self.assertEqual(sc.progress()["pause_settling"], 0, "멈추지 않음")
         before = [(f["name"], f["frac"]) for f in sc.progress()["current_files"]]
         time.sleep(2)
         after = [(f["name"], f["frac"]) for f in sc.progress()["current_files"]]
-        sc.resume()
+        sc.resume()                                        # ③ 재개 뒤 다시 진행하거나 끝남
+        t = time.time()
+        moved = False
+        while time.time() - t < 120 and not moved:
+            now = {f["name"]: f["frac"] for f in sc.progress()["current_files"]}
+            moved = not sc.running or any(isinstance(now.get(n), (int, float)) and now[n] > (fr or 0) for n, fr in before)
+            time.sleep(0.05)
+        self.assertTrue(moved, "재개 뒤 진행하지 않음")
         sc.wait(300)
         return sc, settle, before, after
 
@@ -96,9 +121,8 @@ class PauseTest(unittest.TestCase):
         sm.time = FakeTime()
         try:
             sc = Scanner()
-            sc.start([self.one], dict(cfg.defaults(), workers=1, reuse_unchanged=False, video_frame_interval=0.5))
-            time.sleep(2.5)
-            self.assertTrue(sc.running)
+            sc.start([self.one], dict(cfg.defaults(), workers=1, **self.OPTS))
+            self.wait_in_file(sc)                          # 동기화 지점 (전에는 2.5초 고정 대기)
             shift["s"] = 100.0
             sc.wait(300)
         finally:
@@ -110,8 +134,8 @@ class PauseTest(unittest.TestCase):
     def test_queued_files_are_not_settling(self):
         """작업자가 모두 멈춘 파일을 읽는 중이면, 대기열에 미리 들어간 파일은 '대기 중'이고 '멈추는 중'이 끝남 (D-117)."""
         sc = Scanner()
-        sc.start([self.queue], dict(cfg.defaults(), workers=3, reuse_unchanged=False, video_frame_interval=0.5))
-        time.sleep(3)
+        sc.start([self.queue], dict(cfg.defaults(), workers=3, **self.OPTS))
+        self.wait_in_file(sc)
         sc.pause()
         t = time.time()
         while sc.progress()["pause_settling"] > 0 and time.time() - t < 30:

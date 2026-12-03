@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections import deque
 
 from .base import CannotScan, OcrTimeout, Segment, context_only, resume_marker
@@ -284,6 +285,7 @@ def extract_video(path: str, settings: dict):
             vs.thread_type = "AUTO"
         nxt, last, done, sampled, stopped_at = 0.0, None, 0, 0, None
         adaptive = bool(settings.get("video_adaptive", True)) and part is None
+        test_sleep = float(settings.get("_test_frame_sleep") or 0)   # 사용자 설정 아님(밑줄) — 일시 중지 시험이 시간에 기대지 않게
         prev_h, hist, backoff, last_ocr_t, n_dyn_skip = None, [], interval, -1e9, 0
         # '여기까지 끝남' 표시는 글자 자막이 없을 때만 (자막과 화면이 섞여 나오면 다시 시작할 자리를 하나로 정할 수 없음)
         resumable = bool(settings.get("_resumable")) and part is None and not subs and vs is not None
@@ -375,6 +377,8 @@ def extract_video(path: str, settings: dict):
                     continue
                 nxt = t + interval
                 sampled += 1
+                if test_sleep:
+                    time.sleep(test_sleep)               # 시험 전용: 환경 속도와 상관없이 영상 검사가 일정 시간 걸리게 (D-123)
                 if prog is not None:
                     prog(frac=(t / dur) if dur else None,
                          text=f"화면 {_ts(t)}" + (f" / {_ts(dur)}" if dur else "") + f" · 글자 읽은 화면 {done}장")
