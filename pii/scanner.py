@@ -267,7 +267,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if control.cancel_event.is_set():
                     res["cancelled"] = True
                     break
-            found = det.scan(seg.text, seg.header_at, seg.cells_for_header(), recent if not seg.cells else None)
+            found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low)
             if not seg.cells:
                 recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36)
                 del recent[:-2]
@@ -1304,7 +1304,7 @@ class Scanner:
 
             def inside(p):
                 for t in ts:
-                    if p == t or (p.startswith(t + os.sep) and (sub or os.path.dirname(p) == t)):
+                    if p == t or (p.startswith(t + os.sep) and (sub or os.path.dirname(p).rstrip(os.sep) == t)):
                         return True
                 return False
             return inside
@@ -1494,7 +1494,7 @@ class Scanner:
             return c[1]
         plain = not (type_id or cats or grade or tl or review or order in ("risk", "byfile"))
         if order in ("risk", "byfile"):
-            # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐이라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
+            # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐뿐이 아니라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
             buckets: dict = {}
             kc: dict = {}                              # (위험도, 등급) → 칸 (열쇠 계산을 줄임)
             other = type_id or cats or grade or tl or review
