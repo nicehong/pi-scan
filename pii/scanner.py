@@ -1494,7 +1494,7 @@ class Scanner:
             return c[1]
         plain = not (type_id or cats or grade or tl or review or order in ("risk", "byfile"))
         if order in ("risk", "byfile"):
-            # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐뿐이 아니라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
+            # 위험도·등급 순 (같으면 파일 순서) — 정렬 열쇠가 몇 가지뿐이라 칸별로 모아 이어 붙인다(안정 정렬과 같음)
             buckets: dict = {}
             kc: dict = {}                              # (위험도, 등급) → 칸 (열쇠 계산을 줄임)
             other = type_id or cats or grade or tl or review
