@@ -79,7 +79,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 
 ## 8. 빌드·릴리스 (사용자가 요청할 때만)
 - 판 번호는 세 곳을 함께 올립니다: `pii/__init__.py`(VERSION), `build.bat`(set VERSION), `installer/pi-scan.iss`(AppVersion).
-- 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 공개 릴리스는 아직 v0.5.17 이므로, 0.5.18 이후 바뀐 점을 모두 담습니다.
+- 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 바뀐 점은 마지막 공개 릴리스(2026-12-04 기준 v0.5.30) 이후를 모두 담습니다.
 - Windows 빌드: `gh workflow run build-windows.yml --repo nicehong/pi-scan --ref main`. 결과는 실행의 Artifacts(`build-report`의 `ui_test`·`perf_windows.md`·`build_report.txt`)에서 확인합니다.
 - 빌드 서버마다 성능 측정이 30~45% 달라질 수 있습니다. 목표를 넘으면 같은 기계에서 이전 판과 비교해 코드 탓인지 확인합니다(`docs/PERF.md`).
 - 릴리스 게시는 사용자가 웹 화면에서 합니다.
