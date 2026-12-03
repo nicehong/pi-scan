@@ -1067,7 +1067,9 @@ TYPES: list[TypeDef] = [
                        r"(?:(?P<road>[가-힣0-9]{1,12}(?:로|길))\s*\d+(?:-\d+)?|(?P<jibun>[가-힣0-9]{1,8}(?:동|리|가))\s+(?:산\s?)?\d+(?:-\d+)?(?:번지)?)"),
             check_address, needs_digit=True),
     TypeDef("name", "성명", "C", 13, NAME_MARKERS,
-            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS) + r")[ \t]*[:：]?[ \t]*(?P<val>[가-힣]{2,4})(?![가-힣])"),
+            # 이름 자리가 다른 표지어로 시작하면 건너뜀 — '신청인 성명: 박서연'에서 '신청인'이 '성명'을 먹지 않게 (D-134)
+            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS) + r")[ \t]*[:：]?[ \t]*(?!" + _kwpat(NAME_MARKERS) +
+                       r")(?P<val>[가-힣]{2,4})(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
     TypeDef("password", "비밀번호", "B", 14, ("비밀번호",),
             # '초기비밀번호'·'DB_PASSWORD'처럼 앞에 붙은 글자는 허용, 짧은 'pwd'·'PW'만 영문·숫자 낱말 가운데를 뺌 (D-133).
@@ -1222,7 +1224,9 @@ _DIGIT = re.compile(r"\d")
 _HANGUL = re.compile(r"[가-힣]")
 _D5 = re.compile(r"\d{5}")
 _D6 = re.compile(r"\d{6}")
-_REGION_ANY = re.compile("|".join(map(re.escape, REGIONS)))          # 거름망: 낱말 여러 개를 한 번에 찾음
+# 거름망: 낱말 여러 개를 한 번에 찾음. 주소는 정식 도 이름(전라남도·경상북도·충청북도 등)도 — 줄임말(전남·경북)만 보면
+# 그런 주소는 아예 검사하지 않았음 (D-134)
+_REGION_ANY = re.compile("|".join(map(re.escape, REGIONS + ["충청", "전라", "경상"])))
 _NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS)))
 _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
 _PASSPORT_ANY = re.compile("[A-Z]")         # 여권 형식 앞글자 (영문 대문자, D-90)

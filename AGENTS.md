@@ -48,8 +48,9 @@
 
 ## 5. 시험 (고친 뒤 반드시)
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 338개, 2개 건너뜀)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 342개, 2개 건너뜀)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
+python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
 - 결함을 고칠 때는 **재현 시험을 먼저** 쓰고, 고치기 전에 실패하는 것을 확인한 뒤 고칩니다.
 - 시간에 기대는 시험(`sleep` 후 '아직 검사 중'이라고 가정)은 쓰지 마세요. 빠른 시험 서버에서 실패합니다. 동영상 시험은 시험 전용 설정 `_test_frame_sleep` 와 '진행이 보고될 때까지 기다리기'를 씁니다(`tests/test_pause.py` 참고).
@@ -64,7 +65,7 @@ python tests/accuracy.py                              # 정확도(합성 시료 
 
 ## 6. 기록
 - **진행**: `PROGRESS.md` 에 무엇을 고쳤는지, 재현 시험과 고치기 전·후 결과, 아직 확인하지 못한 환경을 적습니다. 맨 위 '현재 상태' 표도 최신으로 맞춥니다.
-- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(2026-12-04 기준 D-134부터 — 맨 아래 번호 + 1)로 한 줄 표를 추가합니다.
+- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(2026-12-04 기준 D-135부터 — 맨 아래 번호 + 1)로 한 줄 표를 추가합니다.
 - 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기
