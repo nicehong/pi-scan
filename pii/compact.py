@@ -188,7 +188,7 @@ def rows_file(f: dict) -> dict:
 
 
 def unrows_file(f: dict, compact: bool) -> dict:
-    """rows_file 의 반대. compact=False 면 사전으로."""
+    """rows_file의 반대. compact=False 면 사전으로."""
     kind = f.pop("_rows", None)
     if kind:
         table = [_share(v) for v in f.pop("_t", None) or []]
@@ -209,7 +209,7 @@ def jsonable(obj):
     """json.dumps(default=...)용."""
     if isinstance(obj, CFinding):
         return obj.to_dict()
-    raise TypeError(f"{type(obj).__name__} 는 JSON 으로 바꿀 수 없음")
+    raise TypeError(f"{type(obj).__name__} 는 JSON으로 바꿀 수 없음")
 
 
 def gkey(x):

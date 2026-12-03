@@ -46,7 +46,7 @@ def fingerprint(options: dict) -> str:
 
 
 def exc_sig(exc: dict, size: int) -> str:
-    """파일별 예외 지문: 크기가 같은 파일에만 걸릴 수 있는 위치·파일 예외만 모은다(예외는 크기+SHA-256 로 대조)."""
+    """파일별 예외 지문: 크기가 같은 파일에만 걸릴 수 있는 위치·파일 예외만 모은다(예외는 크기+SHA-256로 대조)."""
     exc = exc or {}
     locs = [x for x in exc.get("locations", []) if x.get("size") == size]
     files = [x for x in exc.get("files", []) if x.get("size") == size]
@@ -159,7 +159,7 @@ def _read(header_only: bool, compact: bool, fingerprint_: str = None):
 
 def load(compact: bool = False, fingerprint: str = None) -> dict | None:
     """보관본 전체. compact=True 면 읽으면서 검출을 작게 바꾼다(D-79).
-    fingerprint 를 주면 검사 조건 지문이 같을 때만 파일 목록까지 읽는다(다른 조건이면 None)."""
+    fingerprint를 주면 검사 조건 지문이 같을 때만 파일 목록까지 읽는다(다른 조건이면 None)."""
     return _read(False, compact, fingerprint)
 
 

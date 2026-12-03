@@ -21,7 +21,7 @@ MAX_BYTES = 200 * 1024 * 1024
 
 
 def _parse(raw: str):
-    """→ (블록 목록, [(정보 이름, 값)]). 블록: ("p", 문단) 또는 ("table", [[칸, …], …]) — 표는 \\cell·\\row 로 나눔."""
+    """→ (블록 목록, [(정보 이름, 값)]). 블록: ("p", 문단) 또는 ("table", [[칸, …], …]) — 표는 \\cell·\\row로 나눔."""
     cp = "cp1252"
     stack = []
     state = {"skip": False, "uc": 1, "info": None}

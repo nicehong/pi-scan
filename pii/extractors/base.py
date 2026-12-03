@@ -16,7 +16,7 @@ class EncryptedArchive(CannotScan):
 
 
 class OcrTimeout(CannotScan):
-    """글자 인식 한 번이 정해진 시간 안에 끝나지 않음 (D-119 B1, 보안 프로그램이 tesseract.exe 를 멈춘 경우 등)."""
+    """글자 인식 한 번이 정해진 시간 안에 끝나지 않음 (D-119 B1, 보안 프로그램이 tesseract.exe를 멈춘 경우 등)."""
 
 
 class OcrOff(OcrTimeout):
@@ -114,7 +114,7 @@ def detect_encoding(sample: bytes, forced: str = "auto") -> str:
         return "utf-16"
     if not sample:
         return "utf-8"
-    # BOM 없는 UTF-16 은 NUL 바이트가 많다 → CP949 로 잘못 읽히는 것을 막기 위해 먼저 본다
+    # BOM 없는 UTF-16은 NUL 바이트가 많다 → CP949로 잘못 읽히는 것을 막기 위해 먼저 본다
     nul_even = sample[0::2].count(0)
     nul_odd = sample[1::2].count(0)
     half = max(1, len(sample) // 2)
@@ -178,7 +178,7 @@ def long_path(path: str) -> str:
 
 def resume_marker(ck: dict) -> "Segment":
     """큰 파일 안에서 이어서 검사 (D-109): '여기까지 끝남' 표시. 검사 단위가 아니며(글자 없음) 설정 _resumable 일 때만 내보낸다.
-    ck 에는 다시 시작할 위치와 추출기 상태만(원래 글자 없음)."""
+    ck에는 다시 시작할 위치와 추출기 상태만(원래 글자 없음)."""
     seg = Segment("", "", 0, "")
     seg.ck = ck
     return seg

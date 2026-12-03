@@ -1,10 +1,10 @@
 """새 버전 알림 (D-99, 사용자 결정 2026-12-02).
 
-원칙: 받기만 한다(보내는 정보 없음 — 접속 기록에 IP 만 남음). 내려받기·설치는 사람이 한다(릴리스 페이지를 열기만).
+원칙: 받기만 한다(보내는 정보 없음 — 접속 기록에 IP만 남음). 내려받기·설치는 사람이 한다(릴리스 페이지를 열기만).
 실패하면 조용히 '확인할 수 없음'. 파이썬 기본 기능(urllib)만 쓰고, Windows 인터넷 옵션의 프록시를 따른다.
 
 확인하는 것: 빌드가 릴리스에 붙이는 작은 파일 latest.json (tools/make_latest_json.py).
-GitHub API 는 같은 공인 IP 에서 시간당 60회 제한이라(기관은 많은 PC 가 IP 하나를 나눠 씀) 쓰지 않는다.
+GitHub API는 같은 공인 IP에서 시간당 60회 제한이라(기관은 많은 PC가 IP 하나를 나눠 씀) 쓰지 않는다.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def parse_version(v) -> tuple | None:
 
 
 def newer(a, b) -> bool:
-    """a 가 b 보다 새 버전인가 (자리 수가 다르면 0 으로 채워 비교)."""
+    """a가 b보다 새 버전인가 (자리 수가 다르면 0으로 채워 비교)."""
     pa, pb = parse_version(a), parse_version(b)
     if pa is None or pb is None:
         return False
@@ -41,7 +41,7 @@ def newer(a, b) -> bool:
 
 
 def validate(data) -> dict:
-    """latest.json 을 정해진 형식으로만 받아들인다. 틀리면 ValueError."""
+    """latest.json을 정해진 형식으로만 받아들인다. 틀리면 ValueError."""
     if not isinstance(data, dict):
         raise ValueError("형식이 다름")
     ver = str(data.get("version", "")).lstrip("vV")
@@ -66,7 +66,7 @@ def validate(data) -> dict:
 
 
 def fetch(url: str = LATEST_URL, timeout: float = TIMEOUT) -> dict:
-    """latest.json 을 받아 검증한 결과. 실패하면 ValueError·OSError."""
+    """latest.json을 받아 검증한 결과. 실패하면 ValueError·OSError."""
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "PI-Scan", "Accept": "application/json"})
     # 보내는 것은 요청 머리글뿐(프로그램 이름). 버전·PC·사용자 정보는 넣지 않는다.
@@ -134,7 +134,7 @@ def file_sha256(path: str) -> str:
 
 
 def verify_installer(path: str, known: dict) -> dict:
-    """받은 설치 파일의 SHA-256 을 latest.json 에 적힌 값과 비교 (내려받다 깨졌는지 확인용).
+    """받은 설치 파일의 SHA-256을 latest.json에 적힌 값과 비교 (내려받다 깨졌는지 확인용).
     같은 곳(GitHub 릴리스)에서 받은 값끼리의 비교라 배포 계정이 뚫린 경우까지는 막지 못한다 — 화면에도 적음."""
     name = os.path.basename(path)
     got = file_sha256(path)

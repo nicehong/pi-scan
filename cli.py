@@ -30,7 +30,7 @@ def main(argv=None) -> int:
         pass
     try:
         return _main(argv)
-    except SystemExit as e:                      # argparse 의 잘못된 옵션 등
+    except SystemExit as e:                      # argparse의 잘못된 옵션 등
         return EXIT_ERROR if e.code not in (0, None) else EXIT_CLEAN
     except Exception as e:                       # 예상 못한 오류도 결과 코드로 알린다
         print(f"오류로 검사를 끝내지 못했습니다: {type(e).__name__}: {e}", file=sys.stderr)
@@ -64,10 +64,10 @@ def _main(argv=None) -> int:
     s = load()
     if a.min_grade:
         s["min_grade"] = a.min_grade
-    # 잘못된 옵션은 검사 전에 막는다 (3차 검토 B-5): 전에는 --types 를 모두 잘못 쓰면 아무것도 검사하지 않고 0(없음)
+    # 잘못된 옵션은 검사 전에 막는다 (3차 검토 B-5): 전에는 --types를 모두 잘못 쓰면 아무것도 검사하지 않고 0(없음)
     if a.workers is not None:
         if a.workers < 1:
-            print("--workers 는 1 이상이어야 합니다", file=sys.stderr)
+            print("--workers는 1 이상이어야 합니다", file=sys.stderr)
             return EXIT_ERROR
         s["workers"] = a.workers
     if a.types is not None:

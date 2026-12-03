@@ -1,7 +1,7 @@
 """항목 정의·정규식·검증식·등급·마스킹 (설계서 3장).
 
 등급: sure(확실) / likely(가능성 높음) / suspect(의심)
-원문 값은 Finding 에 넣지 않는다. 마스킹 값과 위치만 남긴다.
+원문 값은 Finding에 넣지 않는다. 마스킹 값과 위치만 남긴다.
 """
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ class Finding:
     type_id: str
     type_name: str
     category: str
-    grade: Optional[str]           # masked 는 None
+    grade: Optional[str]           # masked는 None
     masked: str
     evidence: list = field(default_factory=list)
     start: int = 0
@@ -252,7 +252,7 @@ def _id13(foreign: bool):
                 return None
             near = ctx.text[max(0, m.start() - 20):m.start()]
             if any(k in near for k in _CORP_KW):
-                return None                     # '법인등록번호 …' 처럼 법인 번호라고 적혀 있음
+                return None                     # '법인등록번호 …'처럼 법인 번호라고 적혀 있음
         # 주민 검증번호는 틀리고 법인등록번호 검증식은 맞아도 지우지 않는다: 2020.10 이후 번호를 바꾼 사람의 새 체계 번호가
         # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)
         corp_like = (not foreign and not ok and not rrn_ctx and birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d))
@@ -294,7 +294,7 @@ def _luhn(d: str) -> bool:
 
 def card_brand(d: str):
     """카드 발급사 식별번호(IIN, ISO/IEC 7812 앞자리)와 자리 수로 본 카드 종류. 맞는 것이 없으면 None (D-88).
-    국내 전용 카드는 9 로 시작하는 16자리(ISO/IEC 7812 의 국가 배정 9 계열)."""
+    국내 전용 카드는 9로 시작하는 16자리(ISO/IEC 7812의 국가 배정 9 계열)."""
     n = len(d)
     p2, p3, p4 = int(d[:2]), int(d[:3]), int(d[:4])
     if d[0] == "4" and n in (13, 16, 19):
@@ -323,7 +323,7 @@ def check_card(m, ctx):
         return None
     brand = card_brand(d)
     if brand is None:
-        # Luhn 은 아무 숫자나 10분의 1 은 통과하므로, 카드 종류별 앞자리·자리 수가 맞아야 카드번호로 본다 (사용자 지시 2026-12-01, D-88)
+        # Luhn은 아무 숫자나 10분의 1은 통과하므로, 카드 종류별 앞자리·자리 수가 맞아야 카드번호로 본다 (사용자 지시 2026-12-01, D-88)
         return None
     has_sep = not raw.isdigit()
     ev = ["카드번호 형식", "Luhn 검증 통과", f"카드 종류 {brand} (앞자리·자리 수 일치)"]
@@ -426,7 +426,7 @@ def check_tel(m, ctx):
     if code not in AREA or len(d) not in (9, 10, 11):
         return None
     if d[len(code)] in "01":
-        # 국번 첫 자리 0·1 은 일반 전화 국번이 아님(전기통신번호관리세칙 제7조: 0·1 은 0N0 공통서비스 국번에만 예외로 허용, D-87)
+        # 국번 첫 자리 0·1은 일반 전화 국번이 아님(전기통신번호관리세칙 제7조: 0·1은 0N0 공통서비스 국번에만 예외로 허용, D-87)
         return None
     ev = [f"지역번호 {code}({AREA[code]})"]
     personal = ctx.keyword("tel", ("자택", "집", "연락처"), m.start(), m.end())
@@ -456,7 +456,7 @@ def check_account(m, ctx):
     if not 10 <= len(d) <= 14 or len(set(d)) < 3 or _neg(ctx, m):
         return None
     if _TEL_SHAPE.fullmatch(raw.strip()):
-        # 043-931-5499 처럼 지역번호-국번-번호 모양이면 계좌가 아니라 전화번호로 본다
+        # 043-931-5499처럼 지역번호-국번-번호 모양이면 계좌가 아니라 전화번호로 본다
         # (사용자 제보 2026-12-01: 근처에 '계좌'·은행명이 있어도 전화번호, D-87)
         return None
     if re.fullmatch(r"\d{3}-\d{2}-\d{5}", raw) and bizno_ok(d) and "사업자" in ctx.text[max(0, m.start() - 20):m.start()]:
@@ -529,7 +529,7 @@ def check_vehicle(m, ctx):
     head = re.match(r"\d+", raw).group(0)
     if len(head) == 2 and head == "00":
         # 두 자리 차종 분류기호는 승용 01-69·승합 70-79·화물 80-97·특수 98-99
-        # (「자동차 등록번호판 등의 기준에 관한 고시」 제5조제1항 단서) → '00' 은 번호판이 아님 (D-89)
+        # (「자동차 등록번호판 등의 기준에 관한 고시」 제5조제1항 단서) → '00'은 번호판이 아님 (D-89)
         return None
     kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
     ev = ["번호판 형식"]
@@ -538,7 +538,7 @@ def check_vehicle(m, ctx):
     before = ctx.text[max(0, m.start() - 3): m.start()].rstrip()
     region = next((r for r in REGIONS if before.endswith(r)), "")
     if not region and m.start() > 0 and "가" <= ctx.text[m.start() - 1] <= "힣":
-        return None   # '제12가3456' 처럼 한글 낱말에 붙은 숫자는 번호판으로 보지 않음
+        return None   # '제12가3456'처럼 한글 낱말에 붙은 숫자는 번호판으로 보지 않음
     compact = region + raw.replace(" ", "")
     return ("likely" if kw else "suspect"), ev, compact[:-4] + "**" + compact[-2:]
 
@@ -642,7 +642,7 @@ def near_name_ok(v: str) -> bool:
 
 
 # ------------------------------------------------------------------ 문장 속 이름 (D-61)
-# "홍길동 주무관", "담당 홍길동", "홍길동님" 처럼 표지어("성명:")나 표 열 제목 없이 문장에 쓴 이름.
+# "홍길동 주무관", "담당 홍길동", "홍길동님"처럼 표지어("성명:")나 표 열 제목 없이 문장에 쓴 이름.
 # 성씨 목록이 넓어(126개) 흔한 낱말도 성씨로 시작하므로 '의심'으로 두고, 같은 줄에 연락처가 있거나
 # 앞뒤 모두 직위·역할어가 있을 때만 '가능성 높음'으로 올린다. 오탐 측정: tools/name_rule_check.py
 PERSON_TITLES = ("주무관", "사무관", "서기관", "부이사관", "이사관", "연구관", "연구사", "행정관", "조사관", "감사관", "전문관",
@@ -854,7 +854,7 @@ def check_bizno(m, ctx):
     return "suspect", ["사업자등록번호 검증번호 일치"], f"{d[:3]}-{d[3:5]}-*****"
 
 
-# ------------------------------------------------------------------ 항목 표 (3.2) — rank 가 작을수록 우선
+# ------------------------------------------------------------------ 항목 표 (3.2) — rank가 작을수록 우선
 def _kwpat(words):
     return "|".join(sorted(map(re.escape, words), key=len, reverse=True))
 

@@ -45,7 +45,7 @@ OCR_NOTE = "이미지 글자 인식(OCR) 결과"
 
 # ------------------------------------------------------------------ OCR 공통
 def tesseract_cmd(settings: dict) -> str:
-    """묶음 Tesseract 를 우선 쓴다 (설계서 4.2). 개발 실행에서만 PATH 를 보조로 쓴다 (DECISIONS D-05)."""
+    """묶음 Tesseract를 우선 쓴다 (설계서 4.2). 개발 실행에서만 PATH를 보조로 쓴다 (DECISIONS D-05)."""
     from ..settings import bundled_tesseract
     custom = (settings.get("tesseract_path") or "").strip()
     for cand in (custom, bundled_tesseract()):
@@ -55,7 +55,7 @@ def tesseract_cmd(settings: dict) -> str:
         found = shutil.which("tesseract")
         if found:
             return found
-    raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")
+    raise CannotScan("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)")
 
 
 def ocr_lines(img, settings: dict) -> list[str]:
@@ -72,9 +72,9 @@ def ocr_lines(img, settings: dict) -> list[str]:
     img = ImageOps.exif_transpose(img).convert("L")
     if img.width < 2000:                                  # 작은 이미지는 2배 확대 (4.1, D-06)
         img = img.resize((img.width * 2, img.height * 2), Image.LANCZOS)
-    # 학습 데이터 폴더는 환경 변수로 넘기고 끝나면 되돌린다. pytesseract 는 Windows 에서 설정 문자열의
-    # 따옴표를 벗기지 않아(shlex posix=False) '--tessdata-dir "경로"' 가 깨진다 (DECISIONS D-26)
-    # Tesseract 가 한 장마다 여러 스레드(OpenMP)를 띄우면, 작업자 여러 개가 동시에 인식할 때 스레드끼리 CPU 를 두고
+    # 학습 데이터 폴더는 환경 변수로 넘기고 끝나면 되돌린다. pytesseract는 Windows에서 설정 문자열의
+    # 따옴표를 벗기지 않아(shlex posix=False) '--tessdata-dir "경로"'가 깨진다 (DECISIONS D-26)
+    # Tesseract가 한 장마다 여러 스레드(OpenMP)를 띄우면, 작업자 여러 개가 동시에 인식할 때 스레드끼리 CPU를 두고
     # 기다리며 크게 느려진다(측정: 3장 동시 20~30초 → 0.3초, 결과 같음). 한 장 단독은 차이 없음 → 1개로 (B-25)
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")
     # 여러 스레드가 동시에 부를 수 있어(동영상, D-96): 처음 쓰는 쪽이 설정하고 마지막으로 끝나는 쪽이 되돌린다
@@ -99,7 +99,7 @@ def ocr_lines(img, settings: dict) -> list[str]:
         raise OcrTimeout(f"글자 인식 응답 없음 ({int(limit)}초 넘게 끝나지 않음 — "
                          "보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있음)")
     except pytesseract.TesseractNotFoundError:
-        raise CannotScan("글자 인식 프로그램 없음 (PI-Scan 을 다시 설치해 주세요)")
+        raise CannotScan("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)")
     except pytesseract.TesseractError as e:
         raise CannotScan(f"글자 인식 실패 ({str(e)[:300]})")
     finally:
@@ -139,7 +139,7 @@ PNG_KEYS = {"author": "만든 사람", "artist": "만든 사람", "description":
 
 
 def _meta_text(v) -> str:
-    """EXIF 값 → 글자. UTF-16(XP 칸)·UserComment 머리표·UTF-8 이 Latin-1 로 잘못 읽힌 경우·CP949 를 바로잡는다."""
+    """EXIF 값 → 글자. UTF-16(XP 칸)·UserComment 머리표·UTF-8이 Latin-1로 잘못 읽힌 경우·CP949를 바로잡는다."""
     if isinstance(v, (bytes, bytearray)):
         b = bytes(v)
         if b[:8] in (b"UNICODE\0", b"ASCII\0\0\0", b"JIS\0\0\0\0\0", b"\0" * 8):
@@ -227,7 +227,7 @@ _HEIF = {}
 
 
 def _heif_opener():
-    """아이폰 사진(HEIC·HEIF) 읽기: pi-heif(읽기 전용, LGPLv3 — docs/RESEARCH_FORMATS.md) 를 처음 쓸 때 등록 (D-68)."""
+    """아이폰 사진(HEIC·HEIF) 읽기: pi-heif(읽기 전용, LGPLv3 — docs/RESEARCH_FORMATS.md)를 처음 쓸 때 등록 (D-68)."""
     if "ok" not in _HEIF:
         try:
             import pi_heif
@@ -252,7 +252,7 @@ def extract_image(path: str, settings: dict):
         img.load()
     except Exception as e:
         raise CannotScan(f"이미지를 열 수 없음 ({type(e).__name__})")
-    try:          # 여러 장면 GIF·WebP 는 파일을 열어 둔 채라, 끝나면 꼭 닫는다(Windows 에서 열린 파일은 지우지 못함)
+    try:          # 여러 장면 GIF·WebP는 파일을 열어 둔 채라, 끝나면 꼭 닫는다(Windows에서 열린 파일은 지우지 못함)
         rid = 0
         if do_meta:
             for name, text in image_meta_lines(img):
@@ -279,7 +279,7 @@ def extract_pdf(path: str, settings: dict):
         import pypdfium2 as pdfium
     except ImportError:
         raise CannotScan("PDF 구성요소(pypdfium2)가 없음")
-    from ..pdfium_lock import PDFIUM_LOCK          # PDFium 은 동시 호출 불가 → 부르는 짧은 구간만 잠금 (D-75)
+    from ..pdfium_lock import PDFIUM_LOCK          # PDFium은 동시 호출 불가 → 부르는 짧은 구간만 잠금 (D-75)
     try:
         with PDFIUM_LOCK:
             pdf = pdfium.PdfDocument(path)
@@ -441,7 +441,7 @@ def hwp_flags(file_header: bytes) -> dict:
 
 
 def _map_pos(idx, textpos: int) -> int:
-    """idx 는 원래 칸 번호 순으로 정렬돼 있으므로 이분 탐색 (전에는 줄마다 처음부터 훑어 큰 문단에서 느렸음)."""
+    """idx는 원래 칸 번호 순으로 정렬돼 있으므로 이분 탐색 (전에는 줄마다 처음부터 훑어 큰 문단에서 느렸음)."""
     import bisect
     k = bisect.bisect_right(idx, (textpos, float("inf"))) - 1
     return idx[k][1] if k >= 0 else 0
@@ -531,7 +531,7 @@ def extract_hwp(path: str, settings: dict):
         raise CannotScan("HWP 구성요소(olefile)가 없음")
     try:          # 파일을 한 번만 연다(DRM 프로그램은 파일을 열 때마다 끼어들어 느릴 수 있음)
         ole = olefile.OleFileIO(path)
-    except Exception:                      # 올레 형식이 아니거나 손상(olefile 은 판마다 예외 종류가 다름)
+    except Exception:                      # 올레 형식이 아니거나 손상(olefile은 판마다 예외 종류가 다름)
         raise CannotScan("파일이 손상되었거나 한글(HWP) 문서가 아님")
     try:
         if not ole.exists("FileHeader"):

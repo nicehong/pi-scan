@@ -1,6 +1,6 @@
-"""구형 MS 오피스 추출기: 워드 97-2003(.doc), 파워포인트 97-2003(.ppt) — olefile 만 사용 (D-49).
+"""구형 MS 오피스 추출기: 워드 97-2003(.doc), 파워포인트 97-2003(.ppt) — olefile만 사용 (D-49).
 
-.doc ([MS-DOC]): WordDocument 스트림의 FIB 에서 조각표(CLX/PlcPcd) 위치를 찾아 글자 조각을 이어 붙인다.
+.doc ([MS-DOC]): WordDocument 스트림의 FIB에서 조각표(CLX/PlcPcd) 위치를 찾아 글자 조각을 이어 붙인다.
   조각은 UTF-16(2바이트) 또는 압축된 cp1252(1바이트). 본문·각주·머리글/바닥글·메모·미주·글상자 순서로 나뉜다.
   필드 코드(\\x13 코드 \\x14 결과 \\x15)는 결과만 남기고, 표 칸 표시(\\x07)는 탭으로 바꾼다.
 .ppt ([MS-PPT]): 'PowerPoint Document' 스트림의 레코드를 따라가며 글자 레코드(TextCharsAtom·TextBytesAtom)를 모은다.
@@ -109,7 +109,7 @@ def _clean(t: str) -> str:
 
 def doc_segments(parts):
     """[(부분 이름, 글자)] → Segment. 표는 칸 끝(\x07)·행 끝(\x07\x07)으로 나눠 워드(docx)와 같게 '표 N' 행으로 낸다.
-    .doc 에는 저장 당시 쪽 정보가 없으므로 본문에 글자 양으로 계산한 '약 N쪽'을 붙인다 (D-55)."""
+    .doc에는 저장 당시 쪽 정보가 없으므로 본문에 글자 양으로 계산한 '약 N쪽'을 붙인다 (D-55)."""
     from .pages import PageEstimator
     est = PageEstimator("word")
     rid = tno = 0
@@ -211,7 +211,7 @@ def ppt_texts(stream: bytes) -> list[tuple[str, str]]:
     slide_no = _slide_ids(stream)
 
     def notes_label(body, end):
-        """노트 컨테이너의 NotesAtom 이 가리키는 슬라이드 → '슬라이드 N 노트'. 노트 마스터(가리키는 슬라이드 없음)는 None"""
+        """노트 컨테이너의 NotesAtom이 가리키는 슬라이드 → '슬라이드 N 노트'. 노트 마스터(가리키는 슬라이드 없음)는 None"""
         pos = body
         while pos + 8 <= end:
             vi, rtype, rlen = struct.unpack_from("<HHI", stream, pos)
@@ -277,7 +277,7 @@ def extract_ppt(path: str, settings: dict):
     for label, text in ppt_texts(stream):
         for line in re.split(r"[\r\n\x0b]", text):
             t = _CTRL.sub("", line).strip()
-            if not t or t == "*" or (label, t) in seen:     # '*' 는 쪽 번호 자리 표시                 # 같은 글자가 두 군데 저장된 경우 한 번만
+            if not t or t == "*" or (label, t) in seen:     # '*'는 쪽 번호 자리 표시                 # 같은 글자가 두 군데 저장된 경우 한 번만
                 continue
             seen.add((label, t))
             rid += 1

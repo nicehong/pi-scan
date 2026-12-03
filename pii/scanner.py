@@ -134,7 +134,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         _okf: list = []
 
         def type_rule(rules, type_id):
-            """이 파일의 이 항목 모두 규칙 — 사유(빈 글자일 수 있음) 또는 None. 항목이 맞는 규칙이 있을 때만 SHA 를 계산."""
+            """이 파일의 이 항목 모두 규칙 — 사유(빈 글자일 수 있음) 또는 None. 항목이 맞는 규칙이 있을 때만 SHA를 계산."""
             for x in rules:
                 if x["type_id"] == type_id and x["sha"] == sha.get():
                     return x.get("reason") or ""
@@ -166,7 +166,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             rows.append(row)
 
         def ok_file_hit():
-            """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA 를 계산."""
+            """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA를 계산."""
             if not ok_files:
                 return None
             if not _okf:
@@ -393,11 +393,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["findings"] = []
         from .extractors.base import EncryptedArchive
         if isinstance(e, EncryptedArchive):
-            # 통째로 암호 걸린 압축: 손상·오류가 아니라 'DRM·암호'. PI-Scan 이 만든 보관본이면 따로 표시 (3차 검토 U-1)
+            # 통째로 암호 걸린 압축: 손상·오류가 아니라 'DRM·암호'. PI-Scan이 만든 보관본이면 따로 표시 (3차 검토 U-1)
             res["protected"] = True
             if name.endswith("_암호화.zip") or name.startswith("PI-Scan_암호화보관_"):
                 res["vault"] = True
-                res["message"] = "PI-Scan 으로 암호화 보관한 파일 — 암호가 걸려 있어 검사하지 않음(정상)"
+                res["message"] = "PI-Scan으로 암호화 보관한 파일 — 암호가 걸려 있어 검사하지 않음(정상)"
     except MemoryError:
         res["status"], res["message"] = "cannot", "메모리가 부족해 검사하지 못함"
     except PermissionError:
@@ -412,7 +412,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
 
 class FileProgress:
     """파일 안 진행 정도 알림 (사용자 요청 2026-12-02, D-97).
-    추출기·scan_file 이 progress(frac=0~1, text="…", segs=N) 로 부르면, 같은 프로세스면 local 사전에,
+    추출기·scan_file이 progress(frac=0~1, text="…", segs=N)로 부르면, 같은 프로세스면 local 사전에,
     작업자 프로세스면 Manager 사전(box=(사전, 열쇠))에 {frac, text, segs, at} 을 적는다. 작업자 쪽은 1초 넘게 걸리는
     파일만, 0.5초에 한 번만 (작은 파일 수만 개를 검사할 때 주고받기가 늘지 않게)."""
 
@@ -480,9 +480,9 @@ PAUSE_KEY = "__pause__"
 
 
 def _worker_checkpoint(progress: "FileProgress"):
-    """작업자 프로세스용 중지·일시 중지 확인 (D-104). 주 프로그램이 공유 사전에 PAUSE_KEY 를 켜면 그 자리에서 기다렸다가
+    """작업자 프로세스용 중지·일시 중지 확인 (D-104). 주 프로그램이 공유 사전에 PAUSE_KEY를 켜면 그 자리에서 기다렸다가
     끄면 이어서 읽는다(읽던 상태가 메모리에 그대로라 처음부터 다시 읽지 않음). 중지는 주 프로그램이 작업자를 끝내므로 늘 False.
-    공유 사전은 0.5초에 한 번만 읽는다(동영상은 수십 프레임마다, PDF 는 쪽마다 부름)."""
+    공유 사전은 0.5초에 한 번만 읽는다(동영상은 수십 프레임마다, PDF는 쪽마다 부름)."""
     box = progress.box[0] if progress.box else None
     state = {"at": time.time(), "paused": False}          # 파일 시작 0.5초 뒤부터 확인 (작은 파일은 주고받지 않음)
 
@@ -516,8 +516,8 @@ def _worker_checkpoint(progress: "FileProgress"):
 
 
 def scaled_progress(progress, k: int, n: int, label: str, name: str = ""):
-    """압축 안 k번째(0부터) 파일의 진행을 전체 진행(k+f)/n 으로 바꿔 알리는 함수.
-    설명은 짧게 '1/4 › 3/6 › 16/36쪽', 안의 파일 이름은 where 로 따로 ('a.zip › 문서.pdf', D-100)."""
+    """압축 안 k번째(0부터) 파일의 진행을 전체 진행(k+f)/n으로 바꿔 알리는 함수.
+    설명은 짧게 '1/4 › 3/6 › 16/36쪽', 안의 파일 이름은 where로 따로 ('a.zip › 문서.pdf', D-100)."""
     if progress is None:
         return None
 
@@ -583,7 +583,7 @@ def _load_exceptions() -> dict:
 
 def cleanup_after_kill(pids, since: float):
     """중지로 끝낸 작업자의 임시 폴더만 덮어써 지운다 (D-123 ④). 전에는 '이번 검사 시작 뒤에 만든 폴더'를 모두 지워
-    함께 실행 중인 다른 PI-Scan 의 압축 해제 폴더까지 지울 수 있었음. 결과 수는 기록(파일 이름은 남기지 않음)."""
+    함께 실행 중인 다른 PI-Scan의 압축 해제 폴더까지 지울 수 있었음. 결과 수는 기록(파일 이름은 남기지 않음)."""
     from .tempfiles import cleanup_owned
     r = cleanup_owned(pids, since)
     if r["dirs"]:
@@ -609,7 +609,7 @@ class Scanner:
         self.current_since = 0.0      # 지금 보여 주는 파일을 검사하기 시작한 시각
         self.in_progress = 0          # 동시에 검사 중인 파일 수(작업자 여러 개)
         self.detail: dict = {}        # 차례로 검사할 때 지금 파일 안 진행 정도 (D-91·D-97)
-        self.cur_files = None         # 여러 작업자일 때 파일별 진행 (D-97), None 이면 detail 로 만듦
+        self.cur_files = None         # 여러 작업자일 때 파일별 진행 (D-97), None이면 detail로 만듦
         self._held = False            # 차례로 검사: 일시 중지로 읽던 자리에서 기다리는 중 (D-104)
         self.partials: dict = {}      # 검사 중인 큰 파일의 '멈춘 자리'(지금까지 결과·위치) — 보관해 두면 이어서 (D-109)
         self._prev_partials: dict = {}
@@ -619,14 +619,14 @@ class Scanner:
         self.listed = 0
         self.paused_total = 0.0
         self.pause_spans: list = []    # 끝난 일시 중지 구간 [(시작, 끝)] — 파일별 경과 시간에서 뺌 (사용자 제보 2026-12-03)
-        self.slept_total = 0.0        # 검사 중 PC 가 절전했던 시간 — 걸린 시간에서 뺌 (D-107)
+        self.slept_total = 0.0        # 검사 중 PC가 절전했던 시간 — 걸린 시간에서 뺌 (D-107)
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
         # 글자 인식 응답 없음이 여러 파일에서 이어지면 알림 (D-121) — 검사는 멈추지 않음(기본 동작이 '응답 없는 파일만
         # 건너뛰고 계속'이라 멈춰 기다릴 이유가 없음, 사용자 결정 2026-12-02). 처음엔 창, 그 뒤엔 경고 줄에 수만 갱신(화면)
         self.ocr_stall_files = 0      # 응답 없음이 한 번이라도 있었던 파일 수
-        self.ocr_alert = None         # 알리는 중이면 {"files": N} (N 은 계속 늘어남)
+        self.ocr_alert = None         # 알리는 중이면 {"files": N} (N은 계속 늘어남)
         self.ocr_off = False          # [글자 인식 끄고 계속]
         self._box = None              # 작업자 공유 사전 (글자 인식 끔 알림)
         self.fingerprint = ""        # 검사 조건 지문 (D-60)
@@ -680,7 +680,7 @@ class Scanner:
             self.ocr_alert = None
             self.cancel()
 
-    SLEEP_GAP = 30.0          # 1초마다 깨는 감시가 이만큼 넘게 건너뛰면 PC 가 절전(대기·최대 절전)했던 것으로 봄
+    SLEEP_GAP = 30.0          # 1초마다 깨는 감시가 이만큼 넘게 건너뛰면 PC가 절전(대기·최대 절전)했던 것으로 봄
 
     def _watch(self, th):
         """검사 중 감시 (D-107): ① 일시 중지가 아니면 30초마다 PC 자동 절전을 늦춤 ② 절전했던 시간은 걸린 시간에서 뺌.
@@ -724,7 +724,7 @@ class Scanner:
         return self.pause_event.is_set()
 
     def _active(self, t0: float, now: float) -> float:
-        """t0 부터 now 까지 중 일시 중지가 아니었던 시간(초). 파일별 'n초째'·'마지막 진행 n초 전'이 일시 중지 동안 늘지 않게
+        """t0부터 now까지 중 일시 중지가 아니었던 시간(초). 파일별 'n초째'·'마지막 진행 n초 전'이 일시 중지 동안 늘지 않게
         (사용자 제보 2026-12-03: 일시 중지했는데 두 번째 파일 시간이 계속 늘어 멈추지 않은 것처럼 보임)."""
         if not t0:
             return 0.0
@@ -942,7 +942,7 @@ class Scanner:
                 finally:
                     beat_stop.set()
             else:
-                # Windows 와 같은 spawn 방식으로 통일 (fork 는 스레드와 함께 쓰면 교착 위험)
+                # Windows와 같은 spawn 방식으로 통일 (fork는 스레드와 함께 쓰면 교착 위험)
                 ctx = multiprocessing.get_context("spawn")
                 # 작업자가 파일 안 진행 정도를 알려 줄 공유 사전 (파일별 진행 막대, D-97). 못 만들면 막대 없이 검사.
                 try:
@@ -978,9 +978,9 @@ class Scanner:
                 on_done(self.summary())
 
     def _parallel(self, ctx, paths, workers, opts, splittable, tick, box, keys, key_seq):
-        """여러 작업자 검사 (run 에서 분리, D-97)."""
+        """여러 작업자 검사 (run에서 분리, D-97)."""
         with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
-            remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip 의 한 부분: (묶음 번호, 부분 번호))
+            remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip의 한 부분: (묶음 번호, 부분 번호))
             pending: dict = {}             # 작업자에게 맡긴 파일·부분
             groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
             gid_seq = itertools.count()
@@ -1211,7 +1211,7 @@ class Scanner:
                               "queued": bool(e.get("queued")),             # 작업자 대기열에 있음(아직 시작 전, D-117)
                               "secs": round(self._active(e.get("since") or now, now)),
                               "ago": round(self._active(e.get("at") or now, now))})
-        # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0 이면 '일시 중지됨', D-104)
+        # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0이면 '일시 중지됨', D-104)
         settling = 0
         if state == "paused":
             if getattr(self, "cur_files", None) is not None:
@@ -1333,7 +1333,7 @@ class Scanner:
 
     # ------------------------------------------------------------ 지난 결과 보관 (D-59)
     def snapshot(self) -> dict:
-        """보관할 결과. 원래 값은 결과에 처음부터 없고, 비밀키가 든 _exceptions 는 넣지 않는다.
+        """보관할 결과. 원래 값은 결과에 처음부터 없고, 비밀키가 든 _exceptions는 넣지 않는다.
         파일 결과는 추가·통째 교체만 하고 고치지 않으므로 목록만 복사해 두면 잠금 밖에서 써도 된다 (D-79)."""
         with self.lock:
             files = list(self.files)
@@ -1413,7 +1413,7 @@ class Scanner:
     def _value_index(self) -> dict:
         """값 열쇠 → 파일별 건수 (오탐 처리 건 제외). 결과가 바뀌기 전까지 다시 만들지 않는다.
         값은 한 파일에만 있으면 정수(파일 번호 << 32 | 건수), 여러 파일이면 {파일 번호: 건수} — 메모리 절약 (D-79).
-        읽을 때는 value_files() 를 쓴다."""
+        읽을 때는 value_files()를 쓴다."""
         c = self._vh_cache
         if c is not None and c[0] == self._gen:
             return c[1]
@@ -1443,7 +1443,7 @@ class Scanner:
 
     @staticmethod
     def value_files(vidx: dict, key) -> dict:
-        """_value_index 의 한 값 → {파일 번호: 건수}."""
+        """_value_index의 한 값 → {파일 번호: 건수}."""
         v = vidx.get(key)
         if v is None:
             return {}
@@ -1485,7 +1485,7 @@ class Scanner:
         return fx
 
     def _refs(self, files, type_id, cats, grade, tl, order, group, review: str = "") -> list:
-        """거르고 정렬(·묶기)한 검출 목록 — 정수 (파일 번호 << 32 | 검출 번호) 로만 (D-79).
+        """거르고 정렬(·묶기)한 검출 목록 — 정수 (파일 번호 << 32 | 검출 번호)로만 (D-79).
         같은 조건으로 쪽만 넘기면 다시 계산하지 않는다(결과가 바뀌면 새로 만듦)."""
         key = (self._gen, tuple(f["index"] for f in files) if len(files) == 1 else None,
                type_id, tuple(sorted(cats)), grade, tl, order, group, review)
@@ -1597,7 +1597,7 @@ class Scanner:
                     kept.append(r)
             refs = kept
         total_files = None
-        if file_limit > 0:                             # 파일 단위 쪽 나누기 (0.5.27): 파일 순서대로 file_offset 부터 file_limit 개
+        if file_limit > 0:                             # 파일 단위 쪽 나누기 (0.5.27): 파일 순서대로 file_offset부터 file_limit 개
             order_fi: list = []
             seen_fi: set = set()
             for r in refs:

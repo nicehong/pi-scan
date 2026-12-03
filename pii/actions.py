@@ -59,7 +59,7 @@ def save(d: dict):
 
 
 def local_key() -> bytes:
-    """값 지문(HMAC)용 비밀키 — 이 PC 에만 있다."""
+    """값 지문(HMAC)용 비밀키 — 이 PC에만 있다."""
     p = os.path.join(data_dir(), "local.key")
 
     def read():
@@ -385,7 +385,7 @@ class OriginalChanged(ActionError):
 
 
 def file_mark(st) -> dict:
-    """파일 식별 정보: 크기·수정 시각(나노초)·파일 번호(장치·inode, Windows 는 파일 색인)."""
+    """파일 식별 정보: 크기·수정 시각(나노초)·파일 번호(장치·inode, Windows는 파일 색인)."""
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ino": getattr(st, "st_ino", 0) or 0, "dev": getattr(st, "st_dev", 0) or 0}
 
 
@@ -399,7 +399,7 @@ def _same_mark(a: dict, b: dict) -> bool:
 
 def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> dict:
     """완전 삭제: 무작위 값으로 덮어쓰고 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제.
-    (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD 는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
+    (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
     expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
     내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123)."""
     _check_target(path)
@@ -471,7 +471,7 @@ def _linux_mount_fs(path: str, mounts_text: str = None) -> str:
                 mounts_text = fh.read()
         except OSError:
             return ""
-    import posixpath                      # 리눅스 경로 전용 — Windows 에서 시험할 때도 같은 결과가 나오게 (D-56)
+    import posixpath                      # 리눅스 경로 전용 — Windows에서 시험할 때도 같은 결과가 나오게 (D-56)
     p = posixpath.normpath(path if path.startswith("/") else posixpath.abspath(path))
     best, fs = "", ""
     for line in mounts_text.splitlines():
@@ -491,7 +491,7 @@ def _is_unc(p: str) -> bool:
 
 def is_network_path(path: str) -> bool:
     """네트워크 위치(공유 폴더·네트워크 드라이브·NFS·CIFS 등)에 있는 파일인지.
-    Windows 는 네트워크 위치의 파일을 휴지통에 넣지 않고 바로 지우므로 휴지통 조치 전에 확인한다."""
+    Windows는 네트워크 위치의 파일을 휴지통에 넣지 않고 바로 지우므로 휴지통 조치 전에 확인한다."""
     if os.name == "nt":
         p = os.path.abspath(path)
         if _is_unc(p):
@@ -509,10 +509,10 @@ def is_network_path(path: str) -> bool:
 
 def recycle_file(path: str) -> dict:
     """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
-    네트워크 위치는 휴지통이 없어 Windows 가 바로 영구 삭제하므로 하지 않는다 (D-56)."""
+    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56)."""
     _check_target(path)
     if is_network_path(path):
-        raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows 는 네트워크 파일을 바로 영구 삭제함). "
+        raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows는 네트워크 파일을 바로 영구 삭제함). "
                           "완전 삭제나 암호화 보관을 쓰세요")
     if os.name == "nt":
         import ctypes
@@ -535,9 +535,9 @@ def recycle_file(path: str) -> dict:
 
 
 def _freedesktop_trash(path: str):
-    """리눅스 휴지통(freedesktop.org Trash 규격): files/ 로 옮기고 info/<이름>.trashinfo 에 원래 위치·지운 때를 남긴다.
+    """리눅스 휴지통(freedesktop.org Trash 규격): files/ 로 옮기고 info/<이름>.trashinfo에 원래 위치·지운 때를 남긴다.
     그래야 파일 관리자(GNOME 파일 등)에서 '복원'이 된다. 홈과 다른 디스크의 파일은 그 디스크 최상위의
-    .Trash-<uid> 를 써야 하지만, 여기서는 홈 휴지통으로 옮긴다(옮기기 = 복사 후 삭제). — docs/PORTING_LINUX.md"""
+    .Trash-<uid>를 써야 하지만, 여기서는 홈 휴지통으로 옮긴다(옮기기 = 복사 후 삭제). — docs/PORTING_LINUX.md"""
     from urllib.parse import quote
     base = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share"), "Trash")
     files_dir, info_dir = os.path.join(base, "files"), os.path.join(base, "info")
@@ -622,12 +622,12 @@ STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "
 
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
                   progress=None, cancel=None, enter_wipe=None, leave_wipe=None) -> list:
-    """AES-256 암호 zip 으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
-    zip 을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
+    """AES-256 암호 zip으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
+    zip을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
 
     progress(info): 진행 알림 — {"stage", "stage_label", "name", "done", "total", "files_done", "files_total"}.
-      done/total 은 바이트 기준 작업량(압축 + 검증 + 원본 다시 확인 + 원본 삭제 = 파일 크기의 4배, steps=4)이다 (BACKLOG B-02, D-123).
-    cancel(): True 를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip 을 지운다. 원본은 그대로 둔다.
+      done/total은 바이트 기준 작업량(압축 + 검증 + 원본 다시 확인 + 원본 삭제 = 파일 크기의 4배, steps=4)이다 (BACKLOG B-02, D-123).
+    cancel(): True를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
     반환: [{"path", "ok", "zip"|"error", "cancelled"?}]"""
     import pyzipper
@@ -639,7 +639,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
         _check_target(p)
     real = {p: os.path.getsize(long_path(p)) for p in paths}
     sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
-    # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123 에서 '다시 확인' 추가)
+    # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123에서 '다시 확인' 추가)
     st = {"done": 0, "total": 4 * sum(sizes.values()), "steps": 4, "files_done": 0, "files_total": len(paths),
           "stage": "compress", "name": ""}
     last = [0.0]
@@ -748,7 +748,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             report(force=True)
             continue
         # 검증 완료 → 원본 삭제 단계로 넘어가는 것과 취소가 겹치면 한쪽만 확정 (2차 심층 QA ①, D-123):
-        # enter_wipe() 가 취소가 먼저 왔다고 하면(또는 화면 없이 부를 때 cancel() 이 참이면) 지우지 않고 압축 파일을 지운다
+        # enter_wipe()가 취소가 먼저 왔다고 하면(또는 화면 없이 부를 때 cancel() 이 참이면) 지우지 않고 압축 파일을 지운다
         go = enter_wipe() if enter_wipe else not (cancel and cancel())
         if not go:
             try:

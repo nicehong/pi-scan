@@ -25,9 +25,9 @@ _LEAD = " \t\r\n\x0b\x0c"
 
 def _safe(v):
     """스프레드시트 수식으로 해석되지 않게 한다 (CSV 인젝션 방어, D-123 ⑥ 보완).
-    '=', '+', '-', '@' 로 시작하거나, 그 앞에 공백·탭·줄바꿈 같은 글자가 붙은 값, 탭·줄바꿈으로 시작하는 값은 앞에 ' 를 붙인다.
+    '=', '+', '-', '@'로 시작하거나, 그 앞에 공백·탭·줄바꿈 같은 글자가 붙은 값, 탭·줄바꿈으로 시작하는 값은 앞에 작은따옴표(')를 붙인다.
     정상적인 음수(-5, -3.2)와 '010-5234-5678' 같은 값은 그대로. 전에는 '-1+1'(숫자로 시작하는 음수 모양 수식)과
-    '\t=1+1'·' =1+1' 이 그대로 나갔음."""
+    '\t=1+1'·' =1+1'이 그대로 나갔음."""
     if not isinstance(v, str) or not v:
         return v
     if v[0] in "\t\r\n":
@@ -193,7 +193,7 @@ def _write_csv_rows(path: str, rows):
 
 
 def _write_xlsx_rows(path: str, rows):
-    """엑셀 한 시트 쓰기(시험·간단 내보내기용) — export_xlsx 와 같은 수식 방어."""
+    """엑셀 한 시트 쓰기(시험·간단 내보내기용) — export_xlsx와 같은 수식 방어."""
     from openpyxl import Workbook
     wb = Workbook(write_only=True)
     ws = wb.create_sheet("결과")
@@ -231,7 +231,7 @@ EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json, "pdf":
 
 def check_export_path(path: str, fmt: str | None = None) -> tuple:
     """저장 경로를 검사 전에 확인한다 (3차 검토 B-5): 형식(.xlsx·.csv·.json·.pdf)과 저장할 폴더가 있는지.
-    형식은 파일 이름의 확장자로만 본다 — 전에는 'C:\\v1.0\\result' 의 '0\\result' 를 형식으로 오인했음."""
+    형식은 파일 이름의 확장자로만 본다 — 전에는 'C:\\v1.0\\result'의 '0\\result'를 형식으로 오인했음."""
     ext = os.path.splitext(os.path.basename(path))[1].lower().lstrip(".")
     fmt = (fmt or ext).lower()
     if fmt not in EXPORTERS:

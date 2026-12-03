@@ -88,7 +88,7 @@ def wipe_dir(d: str) -> dict:
 
 def cleanup_owned(pids, since: float = 0.0) -> dict:
     """이번 검사에서 끝낸 작업자(pids)가 만든 임시 폴더만 정리한다 (D-123 ④). 주인이 아직 살아 있으면 건드리지 않음 —
-    다른 PI-Scan(또는 그 작업자)이 쓰는 폴더는 주인 번호가 달라 대상이 아님. 남으면 다음 실행의 cleanup_orphans 가 다시 정리."""
+    다른 PI-Scan(또는 그 작업자)이 쓰는 폴더는 주인 번호가 달라 대상이 아님. 남으면 다음 실행의 cleanup_orphans가 다시 정리."""
     pids = {int(p) for p in pids if p}
     total = {"dirs": 0, "ok": 0, "unwiped": 0, "left": 0}
     base = tempfile.gettempdir()

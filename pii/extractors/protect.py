@@ -1,6 +1,6 @@
 """DRM·암호화 파일 식별 (DECISIONS D-27).
 
-Fasoo 등 문서 DRM 은 허용된 프로그램이 열 때만 복호화되므로, PI-Scan 이 읽으면 암호문이 보인다.
+Fasoo 등 문서 DRM은 허용된 프로그램이 열 때만 복호화되므로, PI-Scan이 읽으면 암호문이 보인다.
 이를 그대로 검사하면 텍스트 파일은 '미검출'로 잘못 판정될 수 있어, 검사 전에 다음을 확인한다.
   1) 확장자가 요구하는 파일 머리 표시(매직 넘버)가 없으면 → 암호화되었거나 형식이 다른 파일
   2) 텍스트·CSV 인데 제어문자 비율이 높거나 바이트 분포가 무작위(엔트로피 높음)이면 → 암호화 의심
@@ -25,11 +25,11 @@ MAGIC = {
     ".rtf": (b"{\\rtf",), ".7z": (b"7z\xbc\xaf\x27\x1c",), ".rar": (b"Rar!\x1a\x07",),
 }
 TEXT_LIKE = {".txt", ".log", ".md", ".json", ".xml", ".html", ".htm", ".sql", ".ini", ".yaml", ".yml", ".csv", ".tsv", ".eml"}
-# 파일 앞부분에서 찾는 DRM 제품 표시 (사유 문구용 — 판정 자체는 1)·2) 로 한다)
+# 파일 앞부분에서 찾는 DRM 제품 표시 (사유 문구용 — 판정 자체는 1)·2)로 한다)
 DRM_HINTS = {b"fasoo": "Fasoo DRM", b"markany": "MarkAny DRM", b"softcamp": "SoftCamp DRM",
              b"documentsafer": "Document SAFER"}
 
-ENTROPY_LIMIT = 7.5      # 바이트당 비트. 한글 UTF-8·CP949 문서는 약 5~7, 암호문은 8 에 가깝다
+ENTROPY_LIMIT = 7.5      # 바이트당 비트. 한글 UTF-8·CP949 문서는 약 5~7, 암호문은 8에 가깝다
 CTRL_LIMIT = 0.02        # 텍스트에 거의 없는 제어문자(NUL 등) 비율
 
 
@@ -50,7 +50,7 @@ def _hint(head: bytes) -> str:
 
 
 def check_protected(path: str, ext: str) -> Optional[str]:
-    """암호화·DRM 으로 보이면 사유 문자열, 아니면 None."""
+    """암호화·DRM으로 보이면 사유 문자열, 아니면 None."""
     try:
         with open(path, "rb") as fh:
             head = fh.read(65536)

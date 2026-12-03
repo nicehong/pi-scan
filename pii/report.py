@@ -151,7 +151,7 @@ def export_pdf(scanner, path: str):
         todo.append(GUIDANCE["suspect_only"])
     if s["files_skipped"]:
         todo.append((f"검사하지 못한 파일 {_n(s['files_skipped'])}개(DRM·암호·손상 등)는 따로 확인하세요."
-                     + (f" DRM 으로 읽지 못한 파일 {_n(s['files_protected'])}개는 PI-Scan 을 DRM 허용 프로그램으로 등록하면 검사할 수 있습니다."
+                     + (f" DRM으로 읽지 못한 파일 {_n(s['files_protected'])}개는 PI-Scan을 DRM 허용 프로그램으로 등록하면 검사할 수 있습니다."
                         if s.get("files_protected") else ""), ""))
     if s.get("files_partial"):
         todo.append((f"일부만 검사한 파일 {_n(s['files_partial'])}개(동영상 글자 인식 상한·글자 인식 응답 없음)는 "

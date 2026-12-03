@@ -1,8 +1,8 @@
 """엑셀 추출기: xlsx·xlsm(빠른 해석기 → 실패 시 openpyxl 읽기 전용), xls(xlrd).
 
-빠른 해석기(D-18 확정, BACKLOG B-03): 시트 XML 을 압축을 풀면서 조각 단위로 읽고
-칸(<c>)만 정규식으로 골라 값을 만든다. 칸 하나마다 객체를 만드는 openpyxl 보다 빠르다.
-값 해석 규칙(공유 문자열, 숫자형, 날짜 서식, 참/거짓, 수식 결과값)은 openpyxl 과 같게 맞춘다.
+빠른 해석기(D-18 확정, BACKLOG B-03): 시트 XML을 압축을 풀면서 조각 단위로 읽고
+칸(<c>)만 정규식으로 골라 값을 만든다. 칸 하나마다 객체를 만드는 openpyxl보다 빠르다.
+값 해석 규칙(공유 문자열, 숫자형, 날짜 서식, 참/거짓, 수식 결과값)은 openpyxl과 같게 맞춘다.
 """
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
 
 
 def _openpyxl_sheets(path: str):
-    """openpyxl 경로: [(시트 이름, 행 생성기)] 를 차례로 내준다."""
+    """openpyxl 경로: [(시트 이름, 행 생성기)]를 차례로 내준다."""
     try:
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -146,7 +146,7 @@ _T = re.compile(rf"<{_P}t(?:\s[^>]*)?>(.*?)</{_P}t>", re.S)
 _ENT = re.compile(r"&(lt|gt|amp|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
 _ENT_MAP = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}
 _REF = re.compile(r"([A-Za-z]{1,3})(\d+)")
-# 빠른 길 (B-25 ②): 행은 행 번호만, 칸은 엑셀·LibreOffice 가 쓰는 흔한 모양 r="D3" s="1" t="s" 을 한 번에.
+# 빠른 길 (B-25 ②): 행은 행 번호만, 칸은 엑셀·LibreOffice가 쓰는 흔한 모양 r="D3" s="1" t="s"을 한 번에.
 # 모양이 다르면(순서가 다르거나 다른 속성·이름공간이 있으면) 원래 방식으로 읽는다 → 결과는 같다.
 _SI_FAST = re.compile(r'<si><t(?: xml:space="preserve")?>([^<]*)</t></si>|<si/>|<si>(.*?)</si>', re.S)
 _ROW_R = re.compile(r"""(?<![\w:.-])(?:[\w.-]+:)?r\s*=\s*(?:"([^"]*)"|'([^']*)')""")
@@ -157,7 +157,7 @@ CHUNK = 1 << 20
 
 def _xml_text(s: str) -> str:
     if "\r" in s:
-        s = s.replace("\r\n", "\n").replace("\r", "\n")    # XML 줄바꿈 정규화(ElementTree 와 같게)
+        s = s.replace("\r\n", "\n").replace("\r", "\n")    # XML 줄바꿈 정규화(ElementTree와 같게)
     if "&" not in s:
         return s
 
@@ -165,7 +165,7 @@ def _xml_text(s: str) -> str:
 
 
 _NUMREF = re.compile(r"&#(x[0-9A-Fa-f]+|X[0-9A-Fa-f]+|\d+);")
-# 구조에 쓰이는 글자와 \r(줄바꿈 정규화 대상이 아님)은 그대로 두고 _xml_text 가 칸마다 푼다
+# 구조에 쓰이는 글자와 \r(줄바꿈 정규화 대상이 아님)은 그대로 두고 _xml_text가 칸마다 푼다
 _KEEP_REF = {"<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;", "\r": "&#13;"}
 
 
@@ -194,7 +194,7 @@ def _ent_sub(m):
 
 
 def _rich_text(inner: str) -> str:
-    """<si>·<is> 안의 글자: 서식 조각(<r><t>)을 이어 붙이고 발음 표기(<rPh>)는 뺀다 (openpyxl Text.content 와 같음)."""
+    """<si>·<is> 안의 글자: 서식 조각(<r><t>)을 이어 붙이고 발음 표기(<rPh>)는 뺀다 (openpyxl Text.content와 같음)."""
     if "rPh" in inner:
         inner = _RPH.sub("", inner)
     return "".join(_xml_text(t) for t in _T.findall(inner))
@@ -235,7 +235,7 @@ def _rels(z: zipfile.ZipFile, part: str) -> dict:
 
 
 class _Book:
-    """통합 문서 구조(시트 목록·공유 문자열·날짜 서식)를 먼저 읽는다. 실패하면 openpyxl 로 넘긴다."""
+    """통합 문서 구조(시트 목록·공유 문자열·날짜 서식)를 먼저 읽는다. 실패하면 openpyxl로 넘긴다."""
 
     def __init__(self, z: zipfile.ZipFile):
         from openpyxl.styles.numbers import builtin_format_code, is_date_format, is_timedelta_format
@@ -262,7 +262,7 @@ class _Book:
             data = _decode_numrefs(z.read(ss).decode("utf-8"))
             if "<si " in data or ":si>" in data or ":si/>" in data:     # 속성·이름공간이 있는 드문 파일: 원래 방식
                 self.strings = [(_rich_text(m) if m else "").replace("x005F_", "") for m in _SI.findall(data)]
-            else:                                                        # 엑셀·LibreOffice 의 흔한 모양: 빠른 길 (B-25 ②)
+            else:                                                        # 엑셀·LibreOffice의 흔한 모양: 빠른 길 (B-25 ②)
                 self.strings = [(_xml_text(a) if a is not None else (_rich_text(b) if b else "")).replace("x005F_", "")
                                 for a, b in ((m.group(1), m.group(2)) for m in _SI_FAST.finditer(data))]
         self.date_styles, self.td_styles = set(), set()
@@ -293,7 +293,7 @@ class _Book:
                     self.td_styles.add(idx)
 
     def cell_value(self, a: dict, inner: str):
-        """(값, 숫자형 여부) — openpyxl WorkSheetParser.parse_cell(data_only) 와 같은 규칙."""
+        """(값, 숫자형 여부) — openpyxl WorkSheetParser.parse_cell(data_only)와 같은 규칙."""
         t = a.get("t", "n")
         if t == "inlineStr":
             m = _IS.search(inner or "")
@@ -326,7 +326,7 @@ class _Book:
 
 
 def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
-    """시트 XML 을 1MB 조각씩 풀면서 완성된 <row> 만 해석한다 → (행 번호, [(값, 숫자형)])."""
+    """시트 XML을 1MB 조각씩 풀면서 완성된 <row>만 해석한다 → (행 번호, [(값, 숫자형)])."""
     import codecs
     dec = codecs.getincrementaldecoder("utf-8")()
     buf = ""
@@ -384,7 +384,7 @@ def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
 
 
 def extract_xlsx_fast(path: str, settings: dict = None):
-    """빠른 해석기. 구조를 못 읽으면 ValueError 등을 그대로 올린다(호출하는 쪽이 openpyxl 로 넘김)."""
+    """빠른 해석기. 구조를 못 읽으면 ValueError 등을 그대로 올린다(호출하는 쪽이 openpyxl로 넘김)."""
     with zipfile.ZipFile(path) as z:
         book = _Book(z)
         rid = 0
@@ -395,8 +395,8 @@ def extract_xlsx_fast(path: str, settings: dict = None):
 
 
 def extract_xlsx(path: str, settings: dict):
-    """빠른 해석기로 읽고, 처음부터 못 읽으면 openpyxl 로 읽는다.
-    도중에 실패하면 그 시트부터 openpyxl 로 다시 읽되 이미 내보낸 행은 건너뛴다(중복 검출 방지)."""
+    """빠른 해석기로 읽고, 처음부터 못 읽으면 openpyxl로 읽는다.
+    도중에 실패하면 그 시트부터 openpyxl로 다시 읽되 이미 내보낸 행은 건너뛴다(중복 검출 방지)."""
     if is_ole(path):
         raise CannotScan("암호가 걸린 문서")
     done_sheets: list[str] = []
@@ -414,7 +414,7 @@ def extract_xlsx(path: str, settings: dict):
     except CannotScan:
         raise
     except Exception:
-        pass        # 빠른 해석기로 못 읽음 → openpyxl 로 이어서 읽기
+        pass        # 빠른 해석기로 못 읽음 → openpyxl로 이어서 읽기
     skip = set(done_sheets)
     for title, rows in _openpyxl_sheets(path):
         if title in skip:

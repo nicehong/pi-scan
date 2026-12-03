@@ -1,5 +1,5 @@
 ﻿; PI-Scan 설치 파일 정의 (Inno Setup 6) — 설계서 11장
-; 관리자 권한 없이 %LOCALAPPDATA%\Programs\PI-SCAN 에 설치, 바로가기·제거 프로그램 제공,
+; 관리자 권한 없이 %LOCALAPPDATA%\Programs\PI-SCAN에 설치, 바로가기·제거 프로그램 제공,
 ; WebView2 런타임이 없으면 함께 넣은 설치본을 실행한다.
 #ifndef AppVersion
   #define AppVersion "0.5.30"
@@ -18,7 +18,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
 #ifdef NoWebView2
-; 작은 설치판(D-58): WebView2 오프라인 설치본을 넣지 않는다 — Windows 11·WebView2 가 이미 있는 PC 용
+; 작은 설치판(D-58): WebView2 오프라인 설치본을 넣지 않는다 — Windows 11·WebView2가 이미 있는 PC용
 OutputBaseFilename=PI-Scan_Setup_{#AppVersion}_slim
 #else
 OutputBaseFilename=PI-Scan_Setup_{#AppVersion}
@@ -30,7 +30,7 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
-; PI-Scan 이 켜져 있으면 설치·제거 전에 닫으라고 안내 (3차 검토 S-4 — 프로그램이 같은 이름의 표시(mutex)를 만들어 둠)
+; PI-Scan이 켜져 있으면 설치·제거 전에 닫으라고 안내 (3차 검토 S-4 — 프로그램이 같은 이름의 표시(mutex)를 만들어 둠)
 AppMutex=PI-Scan-Instance-Mutex
 
 [Languages]
@@ -42,7 +42,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 #endif
 
 [InstallDelete]
-; 업그레이드 때 옛 판의 구성요소(.pyd·.dll)가 남아 섞이지 않게 설치 전에 지움 (S-4). 사용자 설정·결과는 %APPDATA%\PI-SCAN 에 있어 영향 없음
+; 업그레이드 때 옛 판의 구성요소(.pyd·.dll)가 남아 섞이지 않게 설치 전에 지움 (S-4). 사용자 설정·결과는 %APPDATA%\PI-SCAN에 있어 영향 없음
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Tasks]

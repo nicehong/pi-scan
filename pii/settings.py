@@ -15,7 +15,7 @@ GRADE_ORDER = {"sure": 3, "likely": 2, "suspect": 1}
 
 
 def app_dir() -> str:
-    """실행 파일(또는 소스) 폴더. PyInstaller onedir 에서는 exe 가 있는 폴더."""
+    """실행 파일(또는 소스) 폴더. PyInstaller onedir에서는 exe가 있는 폴더."""
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +33,7 @@ def data_dir() -> str:
 
 def secure_data_dir() -> str:
     """데이터 폴더(비밀키·조치 기록·지난 결과·로그)를 이 사용자만 읽게 한다 (D-123 ⑤): POSIX 폴더 700·파일 600.
-    이미 있던 파일도 바로잡는다. Windows 는 %APPDATA%(사용자 프로필) 권한을 따른다 — chmod 로는 접근 권한을 바꿀 수 없음."""
+    이미 있던 파일도 바로잡는다. Windows는 %APPDATA%(사용자 프로필) 권한을 따른다 — chmod로는 접근 권한을 바꿀 수 없음."""
     d = data_dir()
     os.makedirs(d, mode=0o700, exist_ok=True)
     if os.name == "nt":

@@ -2,10 +2,10 @@
 
 전에는 HTML 소스를 그대로 줄 단위로 검사해 다음 문제가 있었다 (PI-Scan 0.3.0 버그 리포트, 보도자료 HTML):
   - 스크립트 주석 속 개발자 이메일을 '확실'로 검출(오탐)
-  - 본문 전체가 소스 한 줄이라 이미지 base64 데이터 속 'dNa' 를 유전정보 키워드로 판단(민감정보 오탐)
+  - 본문 전체가 소스 한 줄이라 이미지 base64 데이터 속 'dNa'를 유전정보 키워드로 판단(민감정보 오탐)
   - 숫자 사이에 끼인 간격 태그 때문에 번호가 끊김, 위치가 '1969번째 줄 80552번째 글자'처럼 표시됨
-이제 script·style·주석·head 는 빼고, 블록 요소(div·p·li·td·br 등)마다 한 줄로 나눈다.
-pdf2htmlEX 로 PDF 를 바꾼 문서는 쪽(div.pf)을 세어 'N쪽 M번째 줄'로 위치를 표시한다.
+이제 script·style·주석·head는 빼고, 블록 요소(div·p·li·td·br 등)마다 한 줄로 나눈다.
+pdf2htmlEX로 PDF를 바꾼 문서는 쪽(div.pf)을 세어 'N쪽 M번째 줄'로 위치를 표시한다.
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class _Parser(HTMLParser):
             self.in_title = True
             return
         if tag == "body":
-            self.skip = 0                        # </head> 가 빠진 문서에서도 본문은 읽는다
+            self.skip = 0                        # </head>가 빠진 문서에서도 본문은 읽는다
         if tag in SKIP:
             self.skip += 1
             return

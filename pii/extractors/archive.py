@@ -81,7 +81,7 @@ def hinted_ext(ext: str) -> bool:
 
 def relabel(seg, k: int, root: bool, state: dict, ext: str):
     """압축 안 파일의 검사 단위에 번호를 다시 매긴다 (D-95).
-    맨 바깥 압축이고 안의 파일이 PDF·동영상이면 그 쪽·화면 안 번호를 그대로 두고 위치 표시를 zj 로 옮겨,
+    맨 바깥 압축이고 안의 파일이 PDF·동영상이면 그 쪽·화면 안 번호를 그대로 두고 위치 표시를 zj로 옮겨,
     [검출 값 보기]가 그 쪽·화면만 다시 읽게 한다. 그 밖에는 안의 파일마다 1부터 이어 센 번호."""
     if root and hinted_ext(ext) and seg.zidx >= 0:
         seg.zj = seg.zidx
@@ -96,7 +96,7 @@ def relabel(seg, k: int, root: bool, state: dict, ext: str):
 
 
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
-    """압축 형식에 맞는 꺼내기: zip 은 Python, 7z·rar 는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
+    """압축 형식에 맞는 꺼내기: zip은 Python, 7z·rar는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
     if os.path.splitext(path)[1].lower() == ".zip":
         return extract_zip(path, settings, prefix, depth, state)
     from .sevenzip import extract_7z
@@ -108,7 +108,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     from .protect import check_protected
     report = settings.get("_zip_report")
     top = state is None
-    root = top and not prefix and depth == 0          # 검사하는 zip 자체 (메일 첨부 zip 은 prefix 가 있음)
+    root = top and not prefix and depth == 0          # 검사하는 zip 자체 (메일 첨부 zip은 prefix가 있음)
     only = settings.get("_zip_members") if root else None
     state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
     # 큰 파일 안에서 이어서 검사 (D-109): 맨 바깥 압축만 '안의 몇 번째 파일까지 끝남'. 안의 파일은 표시를 남기지 않음
@@ -128,7 +128,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     stats = settings.get("_zip_stats") if root else None
 
     def mark(seg, k):
-        seg.zidx = k if root else -1               # 안의 압축에서 온 것: 위치 표시 없이 이어 센 번호 (relabel 이 이미 매김)
+        seg.zidx = k if root else -1               # 안의 압축에서 온 것: 위치 표시 없이 이어 센 번호 (relabel이 이미 매김)
         seg.zj = -1
         return seg
 

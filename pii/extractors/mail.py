@@ -3,7 +3,7 @@
 머리글(제목·보낸 사람·받는 사람·참조), 본문(글자·HTML), 첨부 파일을 검사한다.
 첨부는 압축 파일 안의 파일처럼(D-50) 임시 폴더에 꺼내 형식별로 읽고 바로 덮어쓴 뒤 지운다.
 위치: '제목', '보낸 사람', '본문 3번째 줄', "첨부 '명단.xlsx' › 시트 '자료' 2행 …"
-새 구성요소 없음(.eml 은 Python email, .msg 는 이미 쓰는 olefile).
+새 구성요소 없음(.eml은 Python email, .msg는 이미 쓰는 olefile).
 """
 from __future__ import annotations
 

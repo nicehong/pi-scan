@@ -1,4 +1,4 @@
-"""OpenDocument (D-65): .odt(글) · .ods(스프레드시트) · .odp(발표) — 한컴오피스·LibreOffice 가 쓰는 공개 표준 형식.
+"""OpenDocument (D-65): .odt(글) · .ods(스프레드시트) · .odp(발표) — 한컴오피스·LibreOffice가 쓰는 공개 표준 형식.
 
 zip 안의 content.xml(본문)과 meta.xml(만든 사람 등)을 읽는다. 새 구성요소 없음.
 - odt: 문단·제목 → 'N번째 문단', 표 → '표 N의 R행 C열'

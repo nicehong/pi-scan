@@ -16,7 +16,7 @@ TIMEOUT_LIST, TIMEOUT_EXTRACT = 300, 3600
 
 
 def find_7z() -> str:
-    """함께 넣은 7-Zip → 시스템의 7z(리눅스 7zip·p7zip). 7za 는 rar 를 못 열어 쓰지 않는다."""
+    """함께 넣은 7-Zip → 시스템의 7z(리눅스 7zip·p7zip). 7za는 rar를 못 열어 쓰지 않는다."""
     from ..settings import app_dir
     exe = "7z.exe" if os.name == "nt" else "7z"
     p = os.path.join(app_dir(), "third_party", "7zip", exe)
@@ -37,7 +37,7 @@ def _run(args, timeout):
     except subprocess.TimeoutExpired:
         raise CannotScan("압축을 여는 데 너무 오래 걸려 중단함")
     except OSError as e:
-        raise CannotScan(f"7-Zip 을 실행하지 못함 ({type(e).__name__})")
+        raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
 
 
 def list_members(path: str) -> list:
@@ -142,12 +142,12 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     try:
         with open(listfile, "w", encoding="utf-8") as fh:
             fh.write("\n".join(p for p, *_ in chosen) + "\n")
-        # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd 로 이름의 * ? 를 글자 그대로
+        # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd로 이름의 * ? 를 글자 그대로
         r = _run([find_7z(), "x", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}", f"-i@{listfile}",
                   "--", path], TIMEOUT_EXTRACT)
         if r.returncode >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
-        out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z 의 번호가 깨졌음 (3차 검토 B-4)
+        out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
             if zres and pos > 0:
@@ -173,7 +173,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 continue
             try:
                 if root:
-                    state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip 과 같게, D-95)
+                    state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip과 같게, D-95)
                 if nested:
                     for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                         seg.zidx, seg.zj = (k if root else -1), -1

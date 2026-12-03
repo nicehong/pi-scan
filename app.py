@@ -1,6 +1,6 @@
 """PI-Scan 진입점: pywebview 창 + 화면(JS) 연결 (설계서 5.4).
 
-    python app.py              # 데스크톱 창 (pywebview, Windows 는 WebView2)
+    python app.py              # 데스크톱 창 (pywebview, Windows는 WebView2)
     python app.py --browser    # 개발·화면 시험용: 127.0.0.1 전용 로컬 서버 (DECISIONS D-08)
 """
 import multiprocessing
@@ -131,7 +131,7 @@ class Api:
     # ---------------------------------------------------------------- 지난 결과 보관 (D-59)
     def _persist(self, from_scan=False):
         """지금 결과를 보관한다(설정에서 켠 경우). 검사·조치·오탐 처리·암호화 보관 뒤에 부른다.
-        from_scan: 검사 스레드가 끝나며 부름(아직 스레드가 살아 있어 running 이 참)."""
+        from_scan: 검사 스레드가 끝나며 부름(아직 스레드가 살아 있어 running이 참)."""
         if (self._scanner.running and not from_scan) or (not self._scanner.files and self._scanner.state == "idle"):
             return
         if not cfg.load().get("keep_last_result", True):
@@ -267,7 +267,7 @@ class Api:
         return {"ok": True}
 
     def verify_installer(self):
-        """[설치 파일 확인]: 받은 설치 파일을 골라 SHA-256 을 최신 릴리스에 적힌 값과 비교."""
+        """[설치 파일 확인]: 받은 설치 파일을 골라 SHA-256을 최신 릴리스에 적힌 값과 비교."""
         if self._window is not None:
             types = ("PI-Scan 설치 파일 (*.exe;*.zip)", "모든 파일 (*.*)")
             r = self._window.create_file_dialog(_dialog_type("open"), allow_multiple=False, file_types=types)
@@ -413,7 +413,7 @@ class Api:
     # ---------------------------------------------------------------- 이어서 검사 (D-108, 사용자 결정 2026-12-02 ⑥)
     def _start_autosave(self):
         """검사 중에도 끝난 파일 결과를 보관한다: 30초마다(보관이 오래 걸리면 그 5배마다), 일시 중지할 때 바로.
-        프로그램이 강제로 꺼지거나 PC 가 꺼져도 다음에 켜서 [이어서 검사]로 끝난 파일은 건너뛸 수 있게."""
+        프로그램이 강제로 꺼지거나 PC가 꺼져도 다음에 켜서 [이어서 검사]로 끝난 파일은 건너뛸 수 있게."""
         if not cfg.load().get("keep_last_result", True):
             return
         self._autosave_now.clear()
@@ -470,7 +470,7 @@ class Api:
                 "include_subfolders": s.get("include_subfolders", True)}
 
     def _compare_base(self, s: dict):
-        """지난 검사와 비교할 기준 (3차 검토 ②) — 지금 열린 결과(같은 실행)만. 보관본은 start_scan 이 검사 스레드에서 읽음.
+        """지난 검사와 비교할 기준 (3차 검토 ②) — 지금 열린 결과(같은 실행)만. 보관본은 start_scan이 검사 스레드에서 읽음.
         끝까지 마친 검사만 기준으로 씀(중지·강제 종료한 검사는 검사하지 못한 파일이 '새로 생김'으로 잡힘, D-127 N-2).
         지난 검사 대상·하위 폴더 포함 여부도 담아 그 범위 안에서만 비교. 보관을 끄면 비교하지 않음."""
         if not s.get("keep_last_result", True):
@@ -494,7 +494,7 @@ class Api:
     @staticmethod
     def _last_snapshot_loader(reuse: bool):
         """보관본을 검사 스레드에서 한 번만 읽는 함수 (D-127 N-2). 머리만 먼저 읽고, 목록이 필요할 때만(조건 지문이 같아
-        다시 쓸 수 있거나, 끝까지 마친 검사라 비교에 쓸 때) 전체를 읽는다 — 둘 다 아니면 목록은 읽지 않음(D-79 와 같음)."""
+        다시 쓸 수 있거나, 끝까지 마친 검사라 비교에 쓸 때) 전체를 읽는다 — 둘 다 아니면 목록은 읽지 않음(D-79와 같음)."""
         cache: dict = {}
 
         def get(fp, who):
@@ -556,7 +556,7 @@ class Api:
                                           file_limit=int(file_limit or 0))
 
     def poll_events(self):
-        """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js 로 바로 부름)."""
+        """브라우저 모드: 쌓인 콜백을 꺼내 간다 (데스크톱 모드는 evaluate_js로 바로 부름)."""
         with self._lock:
             ev, self._events = self._events, []
         return ev
@@ -709,7 +709,7 @@ class Api:
         return {"ok": True, "results": out, "summary": self._scanner.summary()}
 
     def encrypt_files(self, indices, password, bundle=False, reason=""):
-        """암호화 보관을 끝까지 하고 결과를 돌려준다(시험·명령줄용). 화면은 start_encrypt 를 쓴다."""
+        """암호화 보관을 끝까지 하고 결과를 돌려준다(시험·명령줄용). 화면은 start_encrypt를 쓴다."""
         from pii import actions as A
         idx, err = self._enc_prepare(indices, password)
         if err:
@@ -721,7 +721,7 @@ class Api:
         return self._enc_finish(idx, res)
 
     def start_encrypt(self, indices, password, bundle=False, reason=""):
-        """암호화 보관을 뒤에서 시작한다 (BACKLOG B-02). 진행은 get_encrypt_status 로, 취소는 cancel_encrypt 로.
+        """암호화 보관을 뒤에서 시작한다 (BACKLOG B-02). 진행은 get_encrypt_status로, 취소는 cancel_encrypt로.
         비밀번호는 작업이 끝나면 버리고 저장·기록하지 않는다."""
         from pii import actions as A
         idx, err = self._enc_prepare(indices, password)
@@ -795,7 +795,7 @@ class Api:
         if not cfg.load().get("allow_reveal", True):
             return {"error": "검출 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
         # 검사 중이어도 이미 검사가 끝난 파일이면 보여 준다(사용자 요청 2026-12-01, D-75). 화면 요청은 따로 스레드에서
-        # 처리되므로 새 스레드는 필요 없고, 같은 프로세스에서 겹칠 수 있는 PDFium 만 잠금으로 순서를 지킨다.
+        # 처리되므로 새 스레드는 필요 없고, 같은 프로세스에서 겹칠 수 있는 PDFium만 잠금으로 순서를 지킨다.
         try:
             fi, sq = int(file_index), int(seq)
             if not (0 <= fi < len(self._scanner.files)) or not (0 <= sq < len(self._scanner.files[fi]["findings"])):
@@ -1029,15 +1029,15 @@ def run_desktop() -> bool:
         return False
     api = Api("desktop")
     if os.name == "nt":
-        # 설치·제거 프로그램이 'PI-Scan 이 켜져 있음'을 알 수 있게 이름 붙은 표시(mutex)를 만들어 둠 (3차 검토 S-4).
-        # 여러 개 실행을 막지는 않음(같은 이름을 열기만 함). 프로세스가 끝나면 Windows 가 자동으로 닫음
+        # 설치·제거 프로그램이 'PI-Scan이 켜져 있음'을 알 수 있게 이름 붙은 표시(mutex)를 만들어 둠 (3차 검토 S-4).
+        # 여러 개 실행을 막지는 않음(같은 이름을 열기만 함). 프로세스가 끝나면 Windows가 자동으로 닫음
         try:
             import ctypes
             api._instance_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "PI-Scan-Instance-Mutex")
         except Exception:
             pass
     # 화면 자동 시험(tools/ui_test.py, D-63)만: 이 환경 변수가 있을 때만 WebView2 원격 디버깅 포트를 연다(127.0.0.1).
-    # pywebview 가 WebView2 추가 인자를 직접 정해 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 는 무시되므로 이 설정을 쓴다.
+    # pywebview가 WebView2 추가 인자를 직접 정해 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS는 무시되므로 이 설정을 쓴다.
     test_port = os.environ.get("PISCAN_UI_TEST_PORT", "")
     if test_port.isdigit():
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(test_port)
@@ -1068,7 +1068,7 @@ def run_desktop() -> bool:
             log_exc("끌어놓기 등록 실패")
 
     def on_closing():
-        """검사·암호화 중이거나 남기지 않은 결과가 있으면 닫기 전에 묻는다 (D-59). False 를 돌려주면 닫지 않음."""
+        """검사·암호화 중이거나 남기지 않은 결과가 있으면 닫기 전에 묻는다 (D-59). False를 돌려주면 닫지 않음."""
         try:
             msg = api.close_warning()
             if msg and not win.create_confirmation_dialog(f"{APP_NAME} 닫기", msg):
@@ -1156,7 +1156,7 @@ def run_browser(port=0, open_browser=True):
 
 
 def selftest(paths, out):
-    """빌드 점검용: 화면 없이 검사해 요약을 JSON 으로 저장 (build.bat 이 묶음 OCR 동작을 확인)."""
+    """빌드 점검용: 화면 없이 검사해 요약을 JSON으로 저장 (build.bat이 묶음 OCR 동작을 확인)."""
     sc = Scanner()
     sc.start(paths, cfg.load())
     sc.wait()

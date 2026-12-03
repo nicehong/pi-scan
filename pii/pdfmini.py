@@ -1,8 +1,8 @@
 """한 장 요약 보고서용 작은 PDF 그리기 (D-62) — 새 구성요소 없이 이미 쓰는 pypdfium2(PDFium)로 만든다.
 
-- 한글 글꼴: 이 PC 의 TrueType 글꼴(Windows 맑은 고딕, 없으면 나눔고딕 등)을 찾아 넣는다.
+- 한글 글꼴: 이 PC의 TrueType 글꼴(Windows 맑은 고딕, 없으면 나눔고딕 등)을 찾아 넣는다.
 - 글꼴 줄이기: 보고서에 쓴 글자의 모양만 남기고 나머지 글자 모양은 비운다(글자 번호·글자표는 그대로 →
-  PDFium 이 만드는 글자 폭·복사용 글자표가 바뀌지 않음). 맑은 고딕 전체(수 MB)를 넣지 않아 PDF 가 작다.
+  PDFium이 만드는 글자 폭·복사용 글자표가 바뀌지 않음). 맑은 고딕 전체(수 MB)를 넣지 않아 PDF가 작다.
 - 글꼴의 포함 허용 표시(OS/2 fsType)를 지킨다: '포함 금지(Restricted)'·'비트맵만' 글꼴은 쓰지 않고,
   '줄이기 금지' 글꼴은 줄이지 않고 통째로 넣는다.
 """
@@ -209,12 +209,12 @@ def find_font(bold: bool = False) -> TrueType:
             return f
     if bold:
         return find_font(False)
-    raise FontError("PDF 에 넣을 한글 글꼴(맑은 고딕·나눔고딕 등 TrueType)을 찾지 못했습니다")
+    raise FontError("PDF에 넣을 한글 글꼴(맑은 고딕·나눔고딕 등 TrueType)을 찾지 못했습니다")
 
 
 # ------------------------------------------------------------------ PDF 그리기
 class Canvas:
-    """A4 세로 한 쪽. 좌표는 위에서부터(mm 가 아닌 pt, 원점 왼쪽 위)로 받아 PDF 좌표로 바꾼다."""
+    """A4 세로 한 쪽. 좌표는 위에서부터(mm가 아닌 pt, 원점 왼쪽 위)로 받아 PDF 좌표로 바꾼다."""
     W, H = 595.28, 841.89
 
     def __init__(self):
@@ -275,7 +275,7 @@ class Canvas:
 
     def _save(self, path, pdfium, R):
         pdf = pdfium.PdfDocument.new()
-        keep = []                     # PDFium 이 저장할 때까지 쓰는 메모리
+        keep = []                     # PDFium이 저장할 때까지 쓰는 메모리
         try:
             page = pdf.new_page(self.W, self.H)
             handles = {}
@@ -285,7 +285,7 @@ class Canvas:
                 keep.append(buf)
                 h = R.FPDFText_LoadFont(pdf.raw, buf, len(data), R.FPDF_FONT_TRUETYPE, 1)
                 if not h:
-                    raise FontError(f"글꼴을 PDF 에 넣지 못했습니다 ({os.path.basename(f.path)})")
+                    raise FontError(f"글꼴을 PDF에 넣지 못했습니다 ({os.path.basename(f.path)})")
                 handles[id(f)] = h
             H = self.H
             for op in self.ops:

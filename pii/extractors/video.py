@@ -35,20 +35,20 @@ def _ts(sec: float) -> str:
 THUMB = (320, 180)
 # 바뀐 화면 판정 (D-96): 320×180 회색 축소본에서 밝기가 PIX_DIFF 넘게 바뀐 점이 MIN_CHANGED 개 이상이고,
 # 바뀐 점들이 '작은 덩어리 몇 개'(마우스 포인터의 옛·새 자리, 작업 표시줄 시계)만이 아니면 '바뀐 화면'.
-# 전에는 64×36 이라 1080p 화면에서 연락처 몇 줄이 바뀌어도 점 3개뿐이라 놓쳤음(사용자 제보 2026-12-02 측정).
+# 전에는 64×36이라 1080p 화면에서 연락처 몇 줄이 바뀌어도 점 3개뿐이라 놓쳤음(사용자 제보 2026-12-02 측정).
 # 비교는 늘 마지막으로 글자를 읽은 화면과 하므로, 조금씩 입력하는 글자는 쌓여서 결국 '바뀐 화면'이 된다.
 PIX_DIFF, MIN_CHANGED = 40, 4
-SMALL_BLOB = (10, 12)              # 이보다 작은 덩어리(축소본 기준 폭×높이, 1080p 에서 약 60×72)는 포인터·시계로 봄
+SMALL_BLOB = (10, 12)              # 이보다 작은 덩어리(축소본 기준 폭×높이, 1080p에서 약 60×72)는 포인터·시계로 봄
 MAX_SMALL_BLOBS = 3
 
 
 def _thumb(frame) -> bytes:
     """화면이 바뀌었는지 보려고 만든 회색 축소본 (numpy 없이)."""
     img = frame.reformat(width=THUMB[0], height=THUMB[1], format="gray").to_image()
-    return img.convert("L").tobytes()                      # 점 하나에 1바이트 (to_image 가 RGB 로 줄 때가 있음)
+    return img.convert("L").tobytes()                      # 점 하나에 1바이트 (to_image가 RGB로 줄 때가 있음)
 
 
-# 같은 장면은 간격을 늘렸다 줄이기 (D-110, 사용자 제안 2026-12-02 — TCP Slow Start 처럼):
+# 같은 장면은 간격을 늘렸다 줄이기 (D-110, 사용자 제안 2026-12-02 — TCP Slow Start처럼):
 # 화면 녹화에는 발표자 카메라·움직이는 영상처럼 늘 바뀌는 곳이 있어, 글자는 그대로인데 2초마다 '바뀐 화면'이 되어
 # 매번 글자를 읽었음(87분 영상 20분, 같은 값 반복 검출). → 축소본을 CELL 칸으로 나눠 최근 DYN_WIN 번 중 DYN_MIN 번 넘게
 # 바뀐 칸을 '움직이는 영역'으로 보고, 그 밖이 바뀌면 바로 읽고(간격 처음으로), 움직이는 영역만 바뀌면 간격을 두 배씩
@@ -204,7 +204,7 @@ def _meta_lines(container):
 
 
 def _sub_text(sub) -> list[str]:
-    """자막 한 개 → 줄 목록. PyAV 18 은 AssSubtitle(dialogue), 예전 판은 rects(text·ass)."""
+    """자막 한 개 → 줄 목록. PyAV 18은 AssSubtitle(dialogue), 예전 판은 rects(text·ass)."""
     raw = []
     if hasattr(sub, "dialogue"):
         raw.append(sub.dialogue or b"")
@@ -314,7 +314,7 @@ def extract_video(path: str, settings: dict):
         vstats = settings.get("_video_stats")
         # 자막과 화면을 한 번에 차례로 읽는다 (큰 파일을 두 번 읽지 않게)
         chk = settings.get("_checkpoint")              # 중지·일시 중지 (글자 없는 화면이 길게 이어져도 바로 듣게, D-92)
-        # 영상은 한 번만 풀고, 바뀐 화면의 글자 인식만 여러 개를 동시에 (Tesseract 는 별도 프로그램이라 스레드로 함께 돌 수 있음, D-96)
+        # 영상은 한 번만 풀고, 바뀐 화면의 글자 인식만 여러 개를 동시에 (Tesseract는 별도 프로그램이라 스레드로 함께 돌 수 있음, D-96)
         threads = max(1, int(settings.get("_ocr_threads", 1)))
         pool = None
         if threads > 1 and vs is not None:

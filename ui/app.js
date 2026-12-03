@@ -1,5 +1,5 @@
 /* PI-Scan 화면 동작 (화면 개편판).
-   Python 과는 pywebview js_api(데스크톱) 또는 로컬 API(개발용 브라우저 모드)로 통신한다. */
+   Python과는 pywebview js_api(데스크톱) 또는 로컬 API(개발용 브라우저 모드)로 통신한다. */
 "use strict";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -61,7 +61,7 @@ function renderFileBars(list, paused) {
       : s === "wait" ? "준비 중"
       : s === "live" ? `<span class="pf-live" aria-hidden="true"></span>진행 중`
       : s === "slow" ? `<span class="pf-live slow" aria-hidden="true"></span><span class="pf-warn">마지막 진행 ${secText(f.ago)} 전</span>`
-      : `<span class="pf-live stuck" aria-hidden="true"></span><span class="pf-stuck">${secText(f.ago)} 동안 진행 없음 — 작업 관리자에서 tesseract.exe 가 '일시 중단됨'인지 확인해 주세요</span>`;
+      : `<span class="pf-live stuck" aria-hidden="true"></span><span class="pf-stuck">${secText(f.ago)} 동안 진행 없음 — 작업 관리자에서 tesseract.exe가 '일시 중단됨'인지 확인해 주세요</span>`;
     const tip = f.name + (f.where ? ` › ${f.where}` : "");
     return `<div class="pf" title="${esc(tip)}"><span class="pf-line"><b class="pf-name">${esc(f.name)}</b>` +
       `<span class="pf-note">${live} · ${secText(f.secs)}째${f.text ? ` · ${esc(f.text)}` : ""}</span></span>` +
@@ -195,7 +195,7 @@ async function setUpdPref(on) {
 async function updateOnStart() {
   try {
     if (S.settings.update_check === null || S.settings.update_check === undefined) {
-      updBar(`<span><b>새 버전 알림을 받을까요?</b> 켜면 프로그램을 켤 때 하루 한 번 GitHub 에서 버전 번호와 바뀐 점만 받아 옵니다. 검사 내용·PC 정보는 보내지 않고, 설치는 직접 합니다.</span>
+      updBar(`<span><b>새 버전 알림을 받을까요?</b> 켜면 프로그램을 켤 때 하루 한 번 GitHub에서 버전 번호와 바뀐 점만 받아 옵니다. 검사 내용·PC 정보는 보내지 않고, 설치는 직접 합니다.</span>
         <span class="grow"></span><button class="btn primary sm" id="updYes">알림 받기</button><button class="btn sm" id="updNo">받지 않기</button>`);
       $("updYes").onclick = async () => { await setUpdPref(true); updBar(""); showUpdate(await call("check_update", true), false); };
       $("updNo").onclick = async () => { await setUpdPref(false); updBar(""); toast("새 버전 알림을 끕니다. 도움말 › 버전·새 버전 알림에서 다시 켤 수 있습니다", 5000); };
@@ -382,8 +382,8 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap"))
 
 // ------------------------------------------------------------------ 끌어놓기 (창 어디에나)
 // 안내('놓으면 검사 대상에 추가됩니다')가 사라지지 않고 화면을 가리던 문제 (사용자 제보 2026-12-02, D-101):
-// 전에는 dragenter 로 띄우고 dragleave 개수가 맞거나 drop 이 와야만 숨겨, 끌기 취소(Esc)·창 밖에서 놓기·화면 안 글자 끌기 때 남았음.
-// → 파일을 끌 때만 띄우고, 끄는 동안 계속 오는 dragover 가 0.4초 끊기면 숨김. dragend·drop·Esc·창 전환으로도 숨김(안내는 클릭을 막지 않음 — pointer-events: none).
+// 전에는 dragenter로 띄우고 dragleave 개수가 맞거나 drop이 와야만 숨겨, 끌기 취소(Esc)·창 밖에서 놓기·화면 안 글자 끌기 때 남았음.
+// → 파일을 끌 때만 띄우고, 끄는 동안 계속 오는 dragover가 0.4초 끊기면 숨김. dragend·drop·Esc·창 전환으로도 숨김(안내는 클릭을 막지 않음 — pointer-events: none).
 let lastNativeDrop = 0, dragTimer = 0;
 const isFileDrag = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
 function hideDropOverlay() {
@@ -495,7 +495,7 @@ $("btnForgetLast").onclick = async () => {
   renderLastBox(null);
   toast("보관해 둔 지난 결과를 지웠습니다", 2500);
 };
-// 개발용 브라우저 화면에서는 창 닫기를 막을 수 없어 브라우저 기본 확인 창을 띄운다 (데스크톱 창은 Python 이 확인)
+// 개발용 브라우저 화면에서는 창 닫기를 막을 수 없어 브라우저 기본 확인 창을 띄운다 (데스크톱 창은 Python이 확인)
 window.addEventListener("beforeunload", (e) => {
   if (!window.pywebview && (S.scanning || S.encBusy)) { e.preventDefault(); e.returnValue = ""; }
 });
@@ -538,7 +538,7 @@ function showOcrAlert(a) {
     보안 프로그램(백신·DRM 등)이 글자 인식 프로그램 <code>tesseract.exe</code>를 멈추고 있을 수 있습니다. 검사는 멈추지 않고 <b>응답 없는 파일만 건너뛰며 계속하는 중</b>입니다.</p>
     <ul class="small"><li><b>응답 없는 파일만 건너뛰고 계속</b>(지금 그대로): 응답이 없던 파일은 '검사 못함·일부만 검사'로 두고, 남은 파일은 글자 인식을 하며 검사합니다. 건너뛴 파일은 검사가 끝난 뒤 [다시 검사]로 다시 읽을 수 있습니다.</li>
     <li><b>글자 인식 끄고 계속</b>: 모든 이미지에서 응답이 없으면 이미지·쪽마다 2분씩 기다려 몇 시간이 걸릴 수 있습니다. 끄면 남은 파일의 이미지·스캔 쪽·동영상 화면 속 글자만 건너뛰고 나머지는 그대로 검사합니다.</li>
-    <li>정보보안 담당자에게 PI-Scan 의 <code>tesseract.exe</code> 가 허용되어 있는지 확인하면 다음 검사에서는 끝까지 읽을 수 있습니다.</li></ul>`;
+    <li>정보보안 담당자에게 PI-Scan의 <code>tesseract.exe</code>가 허용되어 있는지 확인하면 다음 검사에서는 끝까지 읽을 수 있습니다.</li></ul>`;
   openScrim("ocrScrim", "ocrSkip");
 }
 // 경고 줄: [닫기]를 누르면 새로 파일 3개에서 또 응답이 없을 때 다시 보임
@@ -662,7 +662,7 @@ function renderSummaryBar() {
   const go = (to, label, inner, cls = "") => `<button class="kpi go ${cls}" data-go="${to}" title="누르면 ${label}">${inner}</button>`;
   const review = s.fp_total || s.ok_total;
   // 검사 못함 칸: PI-Scan 암호화 보관본(열지 않는 것이 정상)이 섞여 있으면 작은 줄로 구분 — 숫자는 엑셀·보고서와 같게 둠 (D-127 N-4)
-  const vaultSub = (tab) => tab === "cannot" && s.files_vault ? `<em class="kpi-sub" title="PI-Scan 이 만든 암호화 보관본은 열지 않으므로 '검사 못함'으로 셉니다 — 조치가 끝난 정상 상태입니다">그중 보관본 ${fmt(s.files_vault)} (정상)</em>` : "";
+  const vaultSub = (tab) => tab === "cannot" && s.files_vault ? `<em class="kpi-sub" title="PI-Scan이 만든 암호화 보관본은 열지 않으므로 '검사 못함'으로 셉니다 — 조치가 끝난 정상 상태입니다">그중 보관본 ${fmt(s.files_vault)} (정상)</em>` : "";
   $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi go ${c}" data-kpi="${tab}" title="누르면 ${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b>${vaultSub(tab)}</button>`).join("") +
     `<div class="kpi go ksplit"><span>검출 / 서로 다른 값</span><b><button class="kgo" data-go="all" title="누르면 전체 검출 목록">${fmt(s.findings_total)}</button><small> / <button class="kgo" data-go="distinct" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준) — 누르면 같은 값 묶어 보기">${fmt(s.distinct_values || 0)}</button></small></b></div>` +
     go("riskA", "고유식별정보(위험도 A)만 검출 목록으로 보기", `<span>고유식별정보</span><b>${fmt(s.a_total)}</b>`, "danger") +
@@ -800,7 +800,7 @@ function renderScanPane() {
       <div class="kpi info"><span>검사 못함</span><b>${fmt(c.cannot)}</b></div>
       <div class="kpi"><span>검사한 파일</span><b>${fmt(S.files.length)}</b></div></div>
     <div class="notice"><strong>검사 중에도 결과를 볼 수 있습니다</strong><br>
-      <span class="muted">왼쪽 목록에서 이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC 를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
+      <span class="muted">왼쪽 목록에서 이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
 }
 
 // '다음에 할 일' 항목마다 할 수 있는 단추 (D-118 ②): 위치 보기·목록 보기·파일 선택(→ 조치 메뉴). 조치는 사람이 골라 실행
@@ -879,7 +879,7 @@ function typeChips(byType, active, counts, withAll) {
 async function renderSummaryPane() {
   const s = S.summary;
   const single = s.files_total === 1;
-  // 낮은 위험도(D·E: IP·MAC·위경도 등)는 요약에서 기본으로 빼고 봄 — A·B·C 가 있을 때만 (D-119 B3).
+  // 낮은 위험도(D·E: IP·MAC·위경도 등)는 요약에서 기본으로 빼고 봄 — A·B·C가 있을 때만 (D-119 B3).
   // 사용자가 위험도를 바꾸면 그 선택을 요약에서 계속 씀
   const bc = s.by_category || {}, lowN = (bc.D || 0) + (bc.E || 0), hasABC = (bc.A || 0) + (bc.B || 0) + (bc.C || 0) > 0;
   const runKey = `${s.started_at}|${s.restored_at || ""}`;    // 같은 검사 결과면 조치 뒤 요약이 새로 와도 고른 위험도 유지
@@ -932,14 +932,14 @@ const FP_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n같은 값이 다른 줄·다른 파일에 있으면 그대로 검출합니다.\n파일 내용이 바뀌면 다시 검사합니다.\n예) 이 줄의 번호는 주문번호라 개인정보가 아님",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.\n다른 파일의 같은 값은 그대로 검출합니다.",
   file_type: "범위: 이 파일 안에서 같은 항목(예: IP 주소)으로 검출된 위치 모두.\n다른 항목·다른 파일은 그대로 검출합니다.\n기술 문서·화면 녹화의 IP 주소처럼 한 파일에 같은 종류 오탐이 많을 때 씁니다.",
-  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
+  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC에 저장합니다.",
 };
 // '개인정보 맞음' 버튼 설명 (D-84)
 const OK_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n사람이 보고 개인정보가 맞다고 확인한 것으로 적습니다(등급은 그대로).\n파일 내용이 바뀌면 확인이 풀립니다.",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.",
   file_type: "범위: 이 파일 안에서 같은 항목으로 검출된 위치 모두.",
-  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디서 나와도 '개인정보 맞음'으로 적습니다.\n원문 대신 지문(HMAC)만 이 PC 에 저장합니다.",
+  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디서 나와도 '개인정보 맞음'으로 적습니다.\n원문 대신 지문(HMAC)만 이 PC에 저장합니다.",
 };
 // [검출 값 보기] (D-45): 한 건만, 파일에서 다시 읽어, 15초 동안. 값은 화면 요소에만 두고 저장하지 않는다
 const REVEAL_SEC = 15;
@@ -970,7 +970,7 @@ async function showReveal(box) {
   box.classList.add("on");
   box.innerHTML = `<b>검출 값</b> <code class="rv-val"></code> <button class="btn sm" data-unreveal="1">지금 가리기</button> <span class="muted small rv-left"></span>
     <br><b>앞뒤 문맥</b> <span class="rv-ctx"><span></span><mark></mark><span></span></span>`;
-  // 파일에서 읽은 값은 HTML 로 해석되지 않게 textContent 로만 넣는다
+  // 파일에서 읽은 값은 HTML로 해석되지 않게 textContent로만 넣는다
   box.querySelector(".rv-val").textContent = r.value;
   const ctx = box.querySelectorAll(".rv-ctx > *");
   ctx[0].textContent = r.before; ctx[1].textContent = r.value; ctx[2].textContent = r.after;
@@ -996,7 +996,7 @@ function locSummary(locs, n) {
   // 안의 경로가 모두 같으면 경로는 한 번만: 'a.zip 안/명단.txt › 13·16번째 줄 (2곳)'
   const parts = locs.map(splitLoc), pre = parts[0][0];
   if (pre && parts.every((p) => p[0] === pre)) return pre + LOC_SEP + locSummary(parts.map((p) => p[1]), n);
-  // '13번째 줄' · '16번째 줄' → '13·16번째 줄' 처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
+  // '13번째 줄' · '16번째 줄' → '13·16번째 줄'처럼 짧게. 형식이 다르면 앞 두 개만 보여 준다
   const m = locs.map((l) => /^(\d+)(번째 [^,]+)/.exec(l));
   if (m.every((x) => x && x[2] === m[0][2])) {
     const nums = m.map((x) => x[1]);
@@ -1295,7 +1295,7 @@ async function renderFilePane(index) {
     return;
   }
   if (f.status === "cannot" || f.status === "clean") {
-    const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan 을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
+    const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
     const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
       : `<strong>검사하지 못했습니다</strong><br>${msgHtml(f.message)}${f.protected ? drm : ""}`;
     $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>`;
@@ -1371,11 +1371,11 @@ async function confirmAction(action, indices) {
     files.forEach((f, i) => { if (kinds[i] === "network") netIdx.add(f.index); });
     const nNet = netIdx.size, hasSsd = kinds.includes("ssd");
     if (action === "wipe") {
-      warn = `<div class="warnbox">${hasSsd ? "<b>SSD 에 있는 파일이 있습니다.</b> SSD 는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD 에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+      warn = `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
         + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
         + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
     } else if (nNet) {
-      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows 는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
+      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
     }
   }
   const t = ACT[action];
@@ -1417,7 +1417,7 @@ function confirmEncrypt(files) {
       <label class="check"><input type="radio" name="encMode" value="each" checked><span><b>파일마다 따로</b> (기본) — 각 파일 옆에 <code>파일이름_암호화.zip</code></span></label>
       <label class="check"><input type="radio" name="encMode" value="bundle" id="encBundle"><span><b>하나로 묶기</b> — 첫 파일의 폴더에 <code>PI-Scan_암호화보관_날짜_시각.zip</code> 1개. 폴더가 달라도 한곳에 모이고, 같은 이름은 (2)를 붙입니다</span></label>
     </fieldset>` : ""}
-    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-Scan 은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
+    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-Scan은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
     <p class="muted small" id="encMsg" role="alert"></p>`;
   openAct(`암호화 보관 — ${fmt(files.length)}개 파일`, body, true, "암호화 보관", false, async (reason) => {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
@@ -1503,7 +1503,7 @@ function confirmFp(scope, fi, seq) {
   const body = scope === "file_type"
     ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 오탐으로 처리합니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다. 설정 › 예외·오탐에서 한 줄로 보이며 [해제] 한 번으로 되돌릴 수 있습니다.</p>`
     : scope === "value"
-    ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
+    ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC에 저장합니다.</p>"
     : scope === "file_value"
     ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 오탐으로 처리합니다. 다른 파일의 같은 값은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출만 오탐으로 처리합니다. 파일 내용이 바뀌면 다시 검사합니다.</p>";
@@ -1523,7 +1523,7 @@ function confirmOk(scope, fi, seq) {
   const body = (scope === "file_type"
     ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq, true))}건</b>을 모두 개인정보가 맞다고 적습니다(오탐 처리한 것 포함).</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로입니다. 파일 내용이 바뀌면 확인이 풀립니다. 설정 › 예외·오탐에서 한 번에 취소할 수 있습니다.</p>`
     : scope === "value"
-    ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
+    ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC에 저장합니다.</p>"
     : scope === "file_value" ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 개인정보가 맞다고 적습니다.</p>"
     : scope === "file" ? "<p>이 파일의 검출(오탐 처리한 것 빼고)을 <b>모두</b> 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출을 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>") +
@@ -1676,7 +1676,7 @@ $("privClose").onclick = () => closeScrim("privacyScrim");
 $("privacyScrim").onclick = (e) => { if (e.target === $("privacyScrim")) closeScrim("privacyScrim"); };
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (!$("encScrim").hidden) return;          // 암호화 진행 창은 Esc 로 닫지 않는다(취소 버튼만)
+  if (!$("encScrim").hidden) return;          // 암호화 진행 창은 Esc로 닫지 않는다(취소 버튼만)
   if (!$("ocrScrim").hidden) return ocrDecide("skip");   // Esc = 기본(응답 없는 파일만 건너뛰고 계속, 이미 그렇게 검사 중) (D-121)
   const openMenu = [...document.querySelectorAll(".menu")].some((m) => !m.hidden);
   if (openMenu) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); return; }

@@ -1,4 +1,4 @@
-"""워드(docx)·파워포인트(pptx)·한글(hwpx) 추출기 — ZIP 안 XML 을 직접 읽는다."""
+"""워드(docx)·파워포인트(pptx)·한글(hwpx) 추출기 — ZIP 안 XML을 직접 읽는다."""
 from __future__ import annotations
 
 import re
@@ -55,7 +55,7 @@ def _w_blocks(parent):
 
 
 def _w_text_pages(el, state) -> tuple[str, list]:
-    """_w_text 와 같은 글자 + 쪽 표시 [(글자 위치, 쪽)]. state["page"] 를 워드가 저장할 때 남긴
+    """_w_text와 같은 글자 + 쪽 표시 [(글자 위치, 쪽)]. state["page"]를 워드가 저장할 때 남긴
     '여기서 쪽이 넘어감'(w:lastRenderedPageBreak) 표시마다 1 씩 올린다 (D-54)."""
     out, n_chars = [], 0
     marks = [(0, state["page"])]
