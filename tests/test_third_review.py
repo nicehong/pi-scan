@@ -138,6 +138,38 @@ def cli(*args, appdata):
                           encoding="utf-8", env=env, cwd=ROOT, timeout=300)
 
 
+@unittest.skipUnless(shutil.which("7z") or shutil.which("7zz") or os.name == "nt", "7-Zip 없음")
+class SevenZipSizeSpoof(_AppData):
+    """S-1: 7z·rar 목록의 크기보다 실제로 풀린 크기가 크면 검사하지 않고 지움. (zip 은 Python 이 헤더 크기까지만 풀어
+    안전함을 실험으로 확인 — 헤더 1,000바이트·실제 50MB 를 넣으면 1,000바이트에서 내용 검사 오류로 멈춤)"""
+
+    def test_listed_smaller_than_real(self):
+        from unittest import mock
+        from pii.extractors import sevenzip as sz
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        src = os.path.join(self.d, "in")
+        os.makedirs(src)
+        with open(os.path.join(src, "큰파일.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-5234-5678\n" * 2000)
+        seven = shutil.which("7z") or shutil.which("7zz")
+        arc = os.path.join(self.d, "a.7z")
+        subprocess.run([seven, "a", "-bd", "-y", arc, os.path.join(src, "*")], check=True, capture_output=True)
+        real = sz.list_members
+
+        def spoofed(path):
+            items = real(path)
+            for it in items:
+                if not it["dir"]:
+                    it["size"] = 100                            # 목록의 크기를 작게 속임
+            return items
+        with mock.patch.object(sz, "list_members", spoofed):
+            r = scan_file(arc, defaults())
+        self.assertEqual(r["total"], 0, r["findings"][:2])
+        self.assertEqual(r["status"], "cannot")                          # 하나뿐인 파일을 건너뛰어 '검사할 수 있는 파일이 없음'
+        self.assertIn("건너뛴 파일 1개", r["message"])
+
+
 class CliChecks(_AppData):
     """B-5"""
 
@@ -210,3 +242,54 @@ class UpdateStateMode(_AppData):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReportFooterNoOverlap(_AppData):
+    """S-2: 요약 보고서(PDF)에서 본문이 아무리 많아도 아래쪽 확인란(서명란)과 겹치지 않음.
+    (가장 빽빽한 경우를 흉내 내도 전부터 겹치지 않았음 — 여유 27pt, 표 5줄. 안전장치를 넣고 회귀 시험으로 둠)"""
+
+    def test_dense_report(self):
+        from unittest import mock
+        from pii import report as R
+        from pii.pdfmini import Canvas, FontError, find_font
+        from pii.scanner import Scanner
+        from pii.settings import defaults
+        try:
+            find_font()
+        except FontError:
+            self.skipTest("한글 글꼴 없음")
+        for i in range(30):
+            with open(os.path.join(self.d, f"명단{i:02d}.txt"), "w", encoding="utf-8") as fh:
+                fh.write(f"성명: 김민수 주민번호 900101-1234568 연락처 010-5{i:03d}-5678 메일 a{i}@example.com\n")
+        sc = Scanner()
+        s = defaults()
+        s["workers"] = 1
+        sc.start([self.d], s)
+        sc.wait(120)
+        real = sc.summary
+        cats = {k: 10 for k in ("A", "B", "C", "D", "E", "X")}
+
+        def dense():
+            sm = real()
+            sm.update(ok_total=5, files_partial=2, files_skipped=7, files_protected=3, sensitive_files=4,
+                      rrn_total=30, ab_total=60, unreadable_dirs_total=2, skipped_by_type_total=9)
+            sm["by_category"] = cats
+            sm["by_type"] = (sm["by_type"] * 6)[:12]
+            sm["by_grade"] = {"sure": 0, "likely": 0, "suspect": sm["findings_total"]}   # '의심만' 안내까지
+            return sm
+        texts = []
+        real_text = Canvas.text
+
+        def rec(c, x, y, t, *a, **k):
+            texts.append((y, t))
+            return real_text(c, x, y, t, *a, **k)
+        with mock.patch.object(sc, "summary", dense), mock.patch.object(Canvas, "text", rec):
+            R.export_pdf(sc, os.path.join(self.d, "r.pdf"))
+        fy = Canvas.H - 112
+        body = []
+        for y, t in texts:
+            if t == "확인자":
+                break
+            body.append((y, t))
+        low = max(body)
+        self.assertLess(low[0] + 9, fy, f"본문 '{low[1][:30]}' 이 확인란 줄(y={fy})을 넘음 (y={low[0]})")

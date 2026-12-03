@@ -970,6 +970,14 @@ def run_desktop() -> bool:
     except ImportError:
         return False
     api = Api("desktop")
+    if os.name == "nt":
+        # 설치·제거 프로그램이 'PI-Scan 이 켜져 있음'을 알 수 있게 이름 붙은 표시(mutex)를 만들어 둠 (3차 검토 S-4).
+        # 여러 개 실행을 막지는 않음(같은 이름을 열기만 함). 프로세스가 끝나면 Windows 가 자동으로 닫음
+        try:
+            import ctypes
+            api._instance_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "PI-Scan-Instance-Mutex")
+        except Exception:
+            pass
     # 화면 자동 시험(tools/ui_test.py, D-63)만: 이 환경 변수가 있을 때만 WebView2 원격 디버깅 포트를 연다(127.0.0.1).
     # pywebview 가 WebView2 추가 인자를 직접 정해 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 는 무시되므로 이 설정을 쓴다.
     test_port = os.environ.get("PISCAN_UI_TEST_PORT", "")

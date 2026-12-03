@@ -161,7 +161,7 @@ def export_pdf(scanner, path: str):
     todo_h = 17 + sum(len(x) * 12.5 + 2 for x in todo_lines)
     fy = Canvas.H - 112                       # 확인란 위치
     room = fy - 14 - todo_h - (y + 17 + 17 + 14 + 12)
-    n_top = max(3, min(10, int(room // 15)))
+    n_top = max(1, min(10, int(room // 15)))   # 자리가 모자라면 1줄까지 줄임 (3차 검토 S-2 — 전에는 최소 3줄)
 
     # 위험도 높은 파일
     tops = top_files(scanner, n_top)
@@ -198,7 +198,10 @@ def export_pdf(scanner, path: str):
 
     c.text(L, y, "다음에 할 일", 10.5, True, NAVY)
     y += 17
-    for lines in todo_lines:
+    for n, lines in enumerate(todo_lines):
+        if y + len(lines) * 12.5 > fy - 8:     # 확인란과 겹치면 남은 안내는 한 줄로 갈음 (S-2 안전장치)
+            c.text(L + 12, y, f"나머지 안내 {len(todo_lines) - n}개는 엑셀 결과 파일 '요약' 시트를 참고하세요.", 9, False, MUTED)
+            break
         for j, line in enumerate(lines):
             if j == 0:
                 c.text(L + 2, y, "•", 9, True, NAVY)

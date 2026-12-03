@@ -32,13 +32,22 @@ jobs:
         shell: cmd
         run: build.bat
       - name: 화면 자동 시험 (빌드한 프로그램의 실제 창 — 검사·조치·닫기 확인·지난 결과 열기, D-63)
-        # 처음 도입한 시험이라 실패해도 설치 파일은 올린다(결과는 실행 요약과 build-report 의 ui_test). 안정되면 필수로 바꾼다
-        continue-on-error: true
-        timeout-minutes: 20
-        shell: cmd
+        # 배포 차단 조건 (3차 검토, D-126): 실패하면 설치 파일 올리기·릴리스 첨부를 하지 않는다(시험 기록은 늘 올림).
+        # 0.5.19·0.5.27 첫 실행처럼 '창은 떴으나 화면 연결 실패'(시험 도구 쪽 일시 문제)일 때만 한 번 다시 시험한다
+        timeout-minutes: 30
+        shell: pwsh
         run: |
           .venv\Scripts\python.exe -m pip install --disable-pip-version-check -q playwright==1.49.0
           .venv\Scripts\python.exe tools\ui_test.py build\ui_test --exe dist\PI-SCAN\PI-SCAN.exe
+          if ($LASTEXITCODE -ne 0) {
+            $md = Get-Content build/ui_test/ui_test.md -Raw -Encoding utf8
+            if ($md -match '화면을 찾지 못함') {
+              Write-Host "화면 연결 실패 — 한 번 다시 시험합니다"
+              Move-Item build/ui_test build/ui_test_try1
+              .venv\Scripts\python.exe tools\ui_test.py build\ui_test --exe dist\PI-SCAN\PI-SCAN.exe
+            }
+            if ($LASTEXITCODE -ne 0) { throw "화면 자동 시험 실패 — 설치 파일을 올리지 않습니다 (build-report 의 ui_test 참고)" }
+          }
       - name: 성능 측정 (CSV 10만 행, 문서 300개, 메모리) — BACKLOG B-04
         # 측정이 실패해도 설치 파일은 올린다. 결과는 build-report 의 perf_windows.md
         continue-on-error: true
@@ -80,8 +89,10 @@ jobs:
             build/selftest.json
             build/perf_windows.md
             build/ui_test/
+            build/ui_test_try1/
       - name: 릴리스에 설치 파일 붙이기 (릴리스를 게시했거나 release_tag 를 줬을 때)
-        if: github.event_name == 'release' || inputs.release_tag != ''
+        # 앞 단계(화면 자동 시험 포함)가 모두 성공했을 때만 — success() 와 함께 판정
+        if: success() && (github.event_name == 'release' || inputs.release_tag != '')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

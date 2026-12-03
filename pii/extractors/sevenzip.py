@@ -163,6 +163,15 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 note(inner, "꺼내지 못함")
                 continue
             try:
+                real_size = os.path.getsize(tmp)
+            except OSError:
+                real_size = 0
+            if real_size > size:
+                # 목록의 크기를 속인 압축(폭탄 등): 실제로 풀린 크기가 더 크면 검사하지 않고 바로 덮어써 지움 (3차 검토 S-1)
+                _shred(tmp)
+                note(inner, f"압축 안 크기 정보({size:,}바이트)보다 실제로 풀린 크기({real_size:,}바이트)가 커서 건너뜀")
+                continue
+            try:
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip 과 같게, D-95)
                 if nested:

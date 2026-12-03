@@ -30,6 +30,8 @@ SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+; PI-Scan 이 켜져 있으면 설치·제거 전에 닫으라고 안내 (3차 검토 S-4 — 프로그램이 같은 이름의 표시(mutex)를 만들어 둠)
+AppMutex=PI-Scan-Instance-Mutex
 
 [Languages]
 ; 한국어 메시지 파일이 없는 Inno Setup 판에서도 빌드되도록 확인 후 사용
@@ -38,6 +40,10 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 #else
 Name: "english"; MessagesFile: "compiler:Default.isl"
 #endif
+
+[InstallDelete]
+; 업그레이드 때 옛 판의 구성요소(.pyd·.dll)가 남아 섞이지 않게 설치 전에 지움 (S-4). 사용자 설정·결과는 %APPDATA%\PI-SCAN 에 있어 영향 없음
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Tasks]
 Name: "desktopicon"; Description: "바탕 화면에 바로가기 만들기"; GroupDescription: "추가 작업:"
@@ -82,4 +88,20 @@ begin
 #else
     MsgBox('WebView2 런타임이 없어 PI-Scan 화면이 열리지 않을 수 있습니다. Microsoft Edge WebView2 런타임을 설치해 주세요.', mbInformation, MB_OK);
 #endif
+end;
+
+// 제거할 때: 이 PC에 보관된 검사 결과·예외 설정·조치 이력·로그(%APPDATA%\PI-SCAN)도 지울지 묻는다 (3차 검토 U-4).
+// 기본은 [아니요] — 다시 설치해 쓸 때 예외·조치 이력이 사라지지 않게. 조용한 제거(/SILENT)에서는 묻지 않고 남긴다.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  D: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    D := ExpandConstant('{userappdata}\PI-SCAN');
+    if DirExists(D) and (not UninstallSilent()) then
+      if MsgBox('이 PC에 보관된 검사 결과·예외 설정·조치 이력·로그 폴더도 함께 지울까요?' + #13#10 + D + #13#10#13#10 +
+                '지우면 되돌릴 수 없습니다. 다시 설치해 쓸 계획이면 [아니요]를 누르세요.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        DelTree(D, True, True, True);
+  end;
 end;
