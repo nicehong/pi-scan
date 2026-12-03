@@ -530,7 +530,7 @@
 - 성능 개선:
   - `pii/context.py`: 행마다 50여 개 민감정보 단어를 하나씩 돌며 내부 `import`와 소문자 변환을 되풀이하던 병목을 단일 정규식 거름망 캐시(`_compile_sensitive`)로 단축
   - `pii/detectors.py`·`pii/scanner.py`: 표 열 제목 판정 캐시(`_header_kind`), `seg.cells` 직접 전달(`cells_for_header` 복사 제거), 열 제목 소문자 합침 캐시(`Segment.hdr_low`), 문맥 키워드 소문자 쌍 캐시, 자주 부르는 정규식 사전 컴파일
-  - `pii/actions.py`: `value_hash`에서 비밀키별 `SHA-256` 안팎 패딩 상태를 재사용(표준 `HMAC-SHA256` 결과와 100% 같음)
+  - `pii/actions.py`: `value_hash`에서 비밀키별 `SHA-256` 안팎 패딩 상태를 미리 계산해 재사용(표준 `HMAC-SHA256` 결과와 100% 같음)
   - `pii/extractors/text.py·base.py·excel.py·pages.py`: `extract_csv` 열 머리글·꼬리말 폭별 캐시, `build_row` `str.translate`, 8열 이상 표의 `Segment.cell_at` 이진 탐색, 엑셀 날짜 변환 함수 바깥 바인딩, 쪽 계산 글자 폭 인라인 처리
 - 측정 및 시험 확인(로컬 Windows Python 3.12.10 표준 라이브러리 환경 — 호스트 PC에 Fasoo DRM이 켜져 있어 `.csv·.docx·.xlsx` 생성 파일이 자동 암호화되므로 `CSV`는 같은 `10만 행×20열` 메모리 스트림으로, 폴더 병렬 검사는 암호화되지 않는 `TXT 60개(60MB)`로 전·후 비교):
   - `CSV 10만 행×20열`(18.0MB, 단일 스레드, 검출 300,000건·결합 100,000행 일치): 중앙값 **87.02초 → 27.71초**(약 **3.14배** 빠름, 최소 86.99초 → 25.80초)
