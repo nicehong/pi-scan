@@ -660,6 +660,18 @@ SENT_NIM = re.compile(r"(?<=[가-힣])님" + _JOSA[len("(?:님)?"):])
 SENT_ROLE = re.compile(r"(?P<kw>" + "|".join(sorted(map(re.escape, ROLE_BEFORE), key=len, reverse=True)) +
                        r")(?:[ \t]*[:：][ \t]*|[ \t]+)(?P<word>[가-힣]{2,6})(?P<tail>[ \t]+(?:" +
                        "|".join(sorted(map(re.escape, PERSON_TITLES), key=len, reverse=True)) + r")" + _JOSA + r")?(?=[^가-힣]|$)")
+# 이름 뒤 영문 직함 (D-131): '박서연 PM'·'한도윤PL'
+EN_TITLES = ("PMO", "PM", "PL", "PO", "PD", "CEO", "CTO", "CFO", "COO", "CIO", "CISO", "CPO")
+SENT_EN_TITLE = re.compile(r"(?<=[가-힣])[ \t]*(?P<kw>" + "|".join(sorted(EN_TITLES, key=len, reverse=True)) +
+                           r")(?![A-Za-z])")
+# 묶음 항목명·역할 표시 (D-131): '성명 · 전화 : (총괄)박서연', '성명/연락처: 한도윤', '성명: [총괄] 최지훈'
+_ROLE_TAG = r"(?:[\(\[（［][가-힣A-Za-z ]{1,8}[\)\]）］][ \t]*)"
+SENT_LABEL = re.compile(r"(?<![가-힣])(?P<kw>성명|이름|성함|담당자)(?P<more>(?:[ \t]*[·,/][ \t]*[가-힣A-Za-z]{1,6}){0,3})"
+                        r"[ \t]*[:：][ \t]*(?P<tag>" + _ROLE_TAG + r")?(?P<val>[가-힣]{3,4})(?![가-힣])")
+# 역할어·항목명 뒤에 이어 쓴 이름 (D-131): '작성 박서연 한도윤', '담당 박서연, 한도윤 및 최지훈'
+_CHAIN_SEP = re.compile(r"[ \t]*[,，·/][ \t]*|[ \t]+(?:(?:및|와|과)[ \t]+)?")
+_CHAIN_WORD = re.compile(r"[가-힣]{3,4}(?![가-힣])")
+_SENT_GATE2 = re.compile(r"[가-힣][ \t]*(?:" + "|".join(EN_TITLES) + r")|성명|이름|성함|담당자")
 _JOSA_WORDS = ("께서", "에게", "한테", "으로", "이며", "이고", "입니다", "이다", "께", "은", "는", "이", "가", "을", "를", "의",
                "과", "와", "도", "로", "만", "님")
 SENT_GATE = re.compile("|".join(sorted(map(re.escape, PERSON_TITLES + ROLE_BEFORE + ("님",)), key=len, reverse=True)))
@@ -708,9 +720,10 @@ def _sent_name_ok(v: str) -> bool:
 
 def sentence_names(text: str) -> list:
     """문장 속 이름 후보 → [(start, end, grade, evidence, masked)]."""
-    if not SENT_GATE.search(text):
+    if not SENT_GATE.search(text) and not _SENT_GATE2.search(text):
         return []
     found: dict = {}
+    chain_from: list = []                    # 이어 쓴 이름을 찾을 시작점 [(끝 위치, 근거, 강함)]
 
     def add(s, e, v, ev, strong):
         old = found.get((s, e))
@@ -745,6 +758,30 @@ def sentence_names(text: str) -> list:
         s0 = m.start("word")
         # 뒤에 직위가 있으면 직위 근거는 위 규칙(SENT_TITLE)이 이미 적었으므로 역할어만 보태고 '가능성 높음'으로
         add(s0, s0 + len(v), v, [f"앞에 역할어 '{m.group('kw')}'"], bool(tail))
+        if v == w:                            # 조사를 뗀 이름 뒤로는 잇지 않음
+            chain_from.append((s0 + len(v), f"앞에 역할어 '{m.group('kw')}'", bool(tail)))
+    for m in SENT_EN_TITLE.finditer(text):
+        pw = _PREV_WORD.search(text, max(0, m.start() - 5), m.start())
+        if pw and _sent_name_ok(pw.group()):
+            add(pw.start(), pw.end(), pw.group(), [f"뒤에 직함 '{m.group('kw')}'"], False)
+    for m in SENT_LABEL.finditer(text):
+        if not (m.group("more") or m.group("tag")):
+            continue                          # '성명: 박서연'은 원래 표지어 규칙이 찾음
+        v = m.group("val")
+        if _sent_name_ok(v):
+            ev = [f"표지어 '{m.group('kw')}{m.group('more').strip()}'"]
+            add(m.start("val"), m.end("val"), v, ev, True)
+            chain_from.append((m.end("val"), ev[0], True))
+    for pos, why, strong in chain_from:
+        for _ in range(5):
+            sep = _CHAIN_SEP.match(text, pos)
+            if not sep or sep.end() == pos:
+                break
+            w = _CHAIN_WORD.match(text, sep.end())
+            if not w or not _sent_name_ok(w.group()):
+                break
+            add(w.start(), w.end(), w.group(), [why, "앞 이름에 이어 씀"], strong)
+            pos = w.end()
     out = []
     for (s, e), (v, ev, strong) in found.items():
         out.append((s, e, "likely" if strong else "suspect", ev + ["성씨 목록 일치", "문장 속 이름 (오탐일 수 있음)"], mask_name(v)))
