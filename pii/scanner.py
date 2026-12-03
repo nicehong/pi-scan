@@ -573,6 +573,7 @@ class Scanner:
         self.started_at = self.finished_at = 0.0
         self.listed = 0
         self.paused_total = 0.0
+        self.pause_spans: list = []    # 끝난 일시 중지 구간 [(시작, 끝)] — 파일별 경과 시간에서 뺌 (사용자 제보 2026-12-03)
         self.slept_total = 0.0        # 검사 중 PC 가 절전했던 시간 — 걸린 시간에서 뺌 (D-107)
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
@@ -665,13 +666,26 @@ class Scanner:
 
     def resume(self):
         if self.pause_event.is_set():
-            self.paused_total += time.time() - self.pause_started
+            now = time.time()
+            self.paused_total += now - self.pause_started
+            self.pause_spans.append((self.pause_started, now))
             self.pause_started = 0.0
             self.pause_event.clear()
 
     @property
     def paused(self) -> bool:
         return self.pause_event.is_set()
+
+    def _active(self, t0: float, now: float) -> float:
+        """t0 부터 now 까지 중 일시 중지가 아니었던 시간(초). 파일별 'n초째'·'마지막 진행 n초 전'이 일시 중지 동안 늘지 않게
+        (사용자 제보 2026-12-03: 일시 중지했는데 두 번째 파일 시간이 계속 늘어 멈추지 않은 것처럼 보임)."""
+        if not t0:
+            return 0.0
+        spans = list(self.pause_spans)
+        if self.pause_event.is_set() and self.pause_started:
+            spans.append((self.pause_started, now))
+        paused = sum(max(0.0, min(e, now) - max(s, t0)) for s, e in spans)
+        return max(0.0, now - t0 - paused)
 
     def _wait_if_paused(self):
         if not self.pause_event.is_set():
@@ -1125,7 +1139,7 @@ class Scanner:
             done = len(self.files)
             found = sum(f["total"] for f in self.files)
         state = "paused" if (self.pause_event.is_set() and self.running) else self.state
-        cur_secs = round(time.time() - self.current_since) if self.current_since and state in ("scanning", "paused") else 0
+        cur_secs = round(self._active(self.current_since, time.time())) if self.current_since and state in ("scanning", "paused") else 0
         active = state in ("scanning", "paused")
         d = getattr(self, "detail", None) or {}
         detail = d.get("text", "") if active else ""
@@ -1142,7 +1156,8 @@ class Scanner:
                               # 일시 중지 때 이 파일이 이미 읽던 자리에서 멈췄는지 (여러 작업자: 작업자가 알려 줌, 차례로: 검사기)
                               "held": bool(e["held"]) if "held" in e else bool(self._held),
                               "queued": bool(e.get("queued")),             # 작업자 대기열에 있음(아직 시작 전, D-117)
-                              "secs": round(now - (e.get("since") or now)), "ago": round(now - (e.get("at") or now))})
+                              "secs": round(self._active(e.get("since") or now, now)),
+                              "ago": round(self._active(e.get("at") or now, now))})
         # 일시 중지를 눌렀지만 아직 읽던 자리에서 멈추지 않은 파일 수 → 화면 '멈추는 중' (0 이면 '일시 중지됨', D-104)
         settling = 0
         if state == "paused":

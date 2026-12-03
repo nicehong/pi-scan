@@ -152,3 +152,46 @@ class PauseTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PauseFreezesFileTimers(unittest.TestCase):
+    """일시 중지 동안 파일별 'n초째'·'마지막 진행 n초 전'이 늘지 않음 (사용자 제보 2026-12-03: 일시 중지했는데
+    두 번째 파일 시간이 계속 늘어 멈추지 않은 것처럼 보임)."""
+
+    def test_active_excludes_pauses(self):
+        sc = Scanner()
+        sc.pause_spans = [(100.0, 110.0), (130.0, 135.0)]
+        self.assertEqual(sc._active(90.0, 140.0), 35.0)               # 50초 중 일시 중지 15초 제외
+        self.assertEqual(sc._active(105.0, 140.0), 25.0)              # 시작 뒤 겹치는 부분만 제외
+        sc.pause_event.set()
+        sc.pause_started = 150.0
+        self.assertEqual(sc._active(140.0, 160.0), 10.0)              # 지금 일시 중지 중인 구간도 제외
+
+    @unittest.skipUnless(shutil.which("tesseract") or os.name == "nt", "글자 인식 구성요소 없음")
+    def test_secs_do_not_grow_while_paused(self):
+        try:
+            import av  # noqa: F401
+        except ImportError:
+            self.skipTest("PyAV 없음")
+        from test_cancel import make_blank_video
+        d = tempfile.mkdtemp()
+        try:
+            make_blank_video(os.path.join(d, "빈화면.mp4"), seconds=60)
+            sc = Scanner()
+            sc.start([d], dict(cfg.defaults(), workers=1, reuse_unchanged=False, video_adaptive=False, _test_frame_sleep=0.2))
+            t = time.time()
+            while time.time() - t < 60 and not any((f["frac"] or 0) > 0 for f in sc.progress()["current_files"]):
+                time.sleep(0.05)
+            sc.pause()
+            t = time.time()
+            while sc.progress()["pause_settling"] > 0 and time.time() - t < 30:
+                time.sleep(0.1)
+            a = sc.progress()["current_files"][0]
+            time.sleep(2.5)
+            b = sc.progress()["current_files"][0]
+            sc.resume()
+            sc.wait(120)
+            self.assertLessEqual(b["secs"] - a["secs"], 0, (a, b))
+            self.assertLessEqual(b["ago"] - a["ago"], 0, (a, b))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
