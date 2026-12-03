@@ -87,7 +87,9 @@ def summary_rows(scanner):
             ["개인정보파일 가능성 파일", s["pii_files"]],
             ["민감정보 동반 파일", s["sensitive_files"]],
             ["상세 기록 상한에 걸린 파일", s["truncated_files"]],
-            ["DRM·암호화로 읽지 못한 파일", s.get("files_protected", 0)],
+            ["DRM·암호화로 읽지 못한 파일",
+             f"{s.get('files_protected', 0)} (그중 PI-Scan 암호화 보관본 {s['files_vault']}개)"
+             if s.get("files_vault") else s.get("files_protected", 0)],
             ["열지 못한 폴더 (권한 없음 등)", s.get("unreadable_dirs_total", 0)],
             ["검사하지 않은 동영상", s.get("files_video", 0)],
             ["파일 형식 설정으로 건너뛴 파일", s.get("skipped_by_type_total", 0)
@@ -112,12 +114,16 @@ def scan_scope(scanner):
     norm = lambda p: os.path.normcase(os.path.abspath(p))   # noqa: E731
     files = {norm(f["path"]) for f in scanner.files}
     targets = [norm(t).rstrip(os.sep) for t in (scanner.targets or [])]
+    sub = scanner.options.get("include_subfolders", True)
 
     def inside(path: str) -> bool:
         if not path:
             return False
         p = norm(path)
-        return p in files or any(p == t or p.startswith(t + os.sep) for t in targets)
+        return p in files or any(
+            p == t or (p.startswith(t + os.sep) and (sub or os.path.dirname(p).rstrip(os.sep) == t))
+            for t in targets
+        )
     return inside
 
 

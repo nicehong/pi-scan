@@ -23,11 +23,14 @@ PROFILES = {
 
 
 def text_width(t: str) -> float:
-    """한글·한자 = 1, 영문·숫자·기호 = 0.55 (고정폭이 아닌 글꼴의 평균 폭 비율)."""
+    """한글·기호 밖 넓은 글자 = 1, 영문·숫자·기호 = 0.55 (고정폭이 아닌 글꼴의 평균 폭 비율)."""
     w = 0.0
     for ch in t:
-        o = ord(ch)
-        w += 1.0 if (0xAC00 <= o <= 0xD7A3 or 0x3130 <= o <= 0x318F or 0x4E00 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF) else 0.55
+        if ch < "\u3130":
+            w += 0.55
+        else:
+            w += 1.0 if ("\uac00" <= ch <= "\ud7a3" or "\u3130" <= ch <= "\u318f"
+                         or "\u4e00" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff") else 0.55
     return w
 
 
@@ -51,21 +54,24 @@ class PageEstimator:
             self.used = 0.0
             marks = [(0, self.page)]
         per_line = self.cpl
-        line_w, pos, n_lines = 0.0, 0, 0
+        lpp = self.lpp
+        line_w, n_lines = 0.0, 0
         for i, ch in enumerate(text):
-            cw = text_width(ch)
+            if ch < "\u3130":
+                cw = 0.55
+            else:
+                cw = 1.0 if ("\uac00" <= ch <= "\ud7a3" or "\u3130" <= ch <= "\u318f"
+                             or "\u4e00" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff") else 0.55
             if line_w + cw > per_line:
                 n_lines += 1
                 line_w = 0.0
-                if self.used + n_lines >= self.lpp:      # 이 줄부터 다음 쪽
+                if self.used + n_lines >= lpp:           # 이 줄부터 다음 쪽
                     self.page += 1
                     self.used = -n_lines                 # 아래에서 n_lines를 더하면 0부터
                     marks.append((i, self.page))
             line_w += cw
-            pos = i
         n_lines += 1
         self._advance(n_lines + self.gap)
-        del pos
         return marks
 
     def table_row(self, cells: list) -> list:

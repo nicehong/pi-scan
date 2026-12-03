@@ -11,6 +11,9 @@ from .settings import GRADE_ORDER, resource_dir
 IDENTIFIER_CATS = {"A", "B", "C"}
 RAISE = {"suspect": "likely", "likely": "sure", "sure": "sure"}
 KCD = re.compile(r"(?<![A-Za-z0-9])[A-Z]\d{2}(?:\.\d{1,2})?(?![A-Za-z0-9])")
+_is_korean_name = None
+_SENS_MEMO: tuple = (None, None, ())
+_SENS_BY_KEY: dict = {}
 
 
 def load_sensitive(path: str | None = None) -> dict[str, list[str]]:
@@ -26,47 +29,94 @@ def load_sensitive(path: str | None = None) -> dict[str, list[str]]:
     return out
 
 
-def _keyword_hits(text: str, word: str, spans) -> bool:
+def _compile_sensitive(dictionary: dict[str, list[str]]):
+    """사전 단어와 '상병·진단'을 한 번에 훑는 정규식 거름망(D-132). 걸리지 않는 행은 낱말별 반복 탐색을 건너뛴다."""
+    global _SENS_MEMO
+    if _SENS_MEMO[0] is dictionary:
+        return _SENS_MEMO[1], _SENS_MEMO[2]
+    key = tuple((cat, tuple(words)) for cat, words in dictionary.items())
+    cached = _SENS_BY_KEY.get(key)
+    if cached is None:
+        entries = []
+        all_words = {"상병", "진단"}
+        for cat, words in dictionary.items():
+            prepped = []
+            for w in words:
+                wl = w.lower()
+                prepped.append((w, wl, wl.isascii() and wl.isalnum()))
+                if wl:
+                    all_words.add(wl)
+            entries.append((cat, tuple(prepped)))
+        gate = re.compile("|".join(re.escape(w) for w in sorted(all_words, key=len, reverse=True)))
+        if len(_SENS_BY_KEY) > 16:
+            _SENS_BY_KEY.clear()
+        cached = _SENS_BY_KEY[key] = (gate, tuple(entries))
+    _SENS_MEMO = (dictionary, cached[0], cached[1])
+    return cached
+
+
+def _keyword_hits_low(text: str, low: str, w: str, ascii_alnum: bool, spans) -> bool:
     """키워드가 검출값(성명 등) 범위와 겹치거나 독립된 세 글자 이름의 일부이면 인정하지 않는다.
     예: 이름 '홍채원' 안의 '홍채'(생체특징) — DECISIONS D-17"""
-    from .detectors import is_korean_name
-    low, w = text.lower(), word.lower()
+    global _is_korean_name
+    if _is_korean_name is None:
+        from .detectors import is_korean_name as _fn
+        _is_korean_name = _fn
     start = 0
+    wlen = len(w)
+    tlen = len(text)
     while True:
         i = low.find(w, start)
         if i < 0:
             return False
         start = i + 1
-        j = i + len(w)
+        j = i + wlen
         if any(i < e and s < j for s, e in spans):
             continue
         # 영문·숫자 키워드(DNA 등)는 앞뒤가 영문·숫자가 아닐 때만 인정 — 'aDNAx' 같은 데이터 조각 제외 (D-36)
-        if w.isascii() and w.isalnum():
+        if ascii_alnum:
             if (i > 0 and text[i - 1].isascii() and text[i - 1].isalnum()) or \
-               (j < len(text) and text[j].isascii() and text[j].isalnum()):
+               (j < tlen and text[j].isascii() and text[j].isalnum()):
                 continue
         # 키워드를 포함한 한글 덩어리가 이름 모양(2~4자, 성씨로 시작)이면 이름으로 본다
         a, b = i, j
         while a > 0 and "가" <= text[a - 1] <= "힣":
             a -= 1
-        while b < len(text) and "가" <= text[b] <= "힣":
+        while b < tlen and "가" <= text[b] <= "힣":
             b += 1
         token = text[a:b]
-        if token != text[i:j] and len(token) == 3 and is_korean_name(token):
+        if token != text[i:j] and len(token) == 3 and _is_korean_name(token):
             continue
         return True
 
 
+def _keyword_hits(text: str, word: str, spans) -> bool:
+    wl = word.lower()
+    return _keyword_hits_low(text, text.lower(), wl, wl.isascii() and wl.isalnum(), spans)
+
+
 def sensitive_categories(text: str, dictionary: dict[str, list[str]], spans=()) -> list[tuple[str, str]]:
     """[(범주, 근거 키워드)] — 상병코드는 '상병·진단' 키워드가 있을 때만 근거로 쓴다."""
+    if not dictionary or not text:
+        return []
+    low = text.lower()
+    gate, entries = _compile_sensitive(dictionary)
+    if gate.search(low) is None:
+        return []
     found = []
-    for cat, words in dictionary.items():
-        hit = next((w for w in words if _keyword_hits(text, w, spans)), None)
-        diag = "상병" in text or "진단" in text
-        if cat == "건강" and hit is None and diag and KCD.search(text):
-            hit = "상병코드"
-        elif cat == "건강" and hit and diag and KCD.search(text):
-            hit = f"{hit}, 상병코드"
+    diag = "상병" in text or "진단" in text
+    kcd_checked = False
+    has_kcd = False
+    for cat, words in entries:
+        hit = next((orig for orig, wl, aln in words if wl in low and _keyword_hits_low(text, low, wl, aln, spans)), None)
+        if cat == "건강" and diag:
+            if not kcd_checked:
+                has_kcd = KCD.search(text) is not None
+                kcd_checked = True
+            if hit is None and has_kcd:
+                hit = "상병코드"
+            elif hit and has_kcd:
+                hit = f"{hit}, 상병코드"
         if hit:
             found.append((cat, hit))
     return found

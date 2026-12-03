@@ -88,6 +88,9 @@ def extract_csv(path: str, settings: dict):
         csv.field_size_limit(1 << 30)
         reader = csv.reader(fh, delimiter=delim)
         headers: list[str] = []
+        hdr_cache: dict[int, list[str]] = {}
+        suf_cache: dict[int, list[str]] = {}
+        hlow_cache: dict[int, str] = {}
         header_mode = opt.get("header", "auto")
         tell = _byte_progress(fh, path, settings)
         for n, row in enumerate(reader, 1):
@@ -97,10 +100,18 @@ def extract_csv(path: str, settings: dict):
                 use = header_mode == "yes" or (header_mode == "auto" and _looks_header(row))
                 if use:
                     headers = [h.strip() for h in row]
-            hdrs = [(headers[i] if i < len(headers) and headers[i] else "") for i in range(len(row))]
-            sufs = [(f", 열 '{h}'" if h else f", {i + 1}열") for i, h in enumerate(hdrs)]
+            m = len(row)
+            hdrs = hdr_cache.get(m)
+            if hdrs is None:
+                hdrs = hdr_cache[m] = [(headers[i] if i < len(headers) and headers[i] else "") for i in range(m)]
+                hlow_cache[m] = " ".join(h for h in hdrs if h).lower()
+            sufs = suf_cache.get(m)
+            if sufs is None:
+                sufs = suf_cache[m] = [(f", 열 '{h}'" if h else f", {i + 1}열") for i, h in enumerate(hdrs)]
+            hlow = hlow_cache[m]
             if n == 1 and headers:
-                hdrs = [""] * len(row)   # 머리글 행 자체는 열 제목 문맥을 쓰지 않음
+                hdrs = [""] * m   # 머리글 행 자체는 열 제목 문맥을 쓰지 않음
+                hlow = ""
             text, cells = build_row(row, sufs, hdrs)
             if text.strip():
-                yield Segment(f"{n}행", text, n, "행", cells=cells)
+                yield Segment(f"{n}행", text, n, "행", cells=cells, hdr_low=hlow)
