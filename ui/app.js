@@ -661,7 +661,9 @@ function renderSummaryBar() {
   // '가려진 값'은 검출 목록에 따로 남기지 않아 보여 줄 목록이 없으므로 누를 수 없는 모양(테두리 없음)으로 둔다.
   const go = (to, label, inner, cls = "") => `<button class="kpi go ${cls}" data-go="${to}" title="누르면 ${label}">${inner}</button>`;
   const review = s.fp_total || s.ok_total;
-  $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi go ${c}" data-kpi="${tab}" title="누르면 ${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b></button>`).join("") +
+  // 검사 못함 칸: PI-Scan 암호화 보관본(열지 않는 것이 정상)이 섞여 있으면 작은 줄로 구분 — 숫자는 엑셀·보고서와 같게 둠 (D-127 N-4)
+  const vaultSub = (tab) => tab === "cannot" && s.files_vault ? `<em class="kpi-sub" title="PI-Scan 이 만든 암호화 보관본은 열지 않으므로 '검사 못함'으로 셉니다 — 조치가 끝난 정상 상태입니다">그중 보관본 ${fmt(s.files_vault)} (정상)</em>` : "";
+  $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi go ${c}" data-kpi="${tab}" title="누르면 ${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b>${vaultSub(tab)}</button>`).join("") +
     `<div class="kpi go ksplit"><span>검출 / 서로 다른 값</span><b><button class="kgo" data-go="all" title="누르면 전체 검출 목록">${fmt(s.findings_total)}</button><small> / <button class="kgo" data-go="distinct" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준) — 누르면 같은 값 묶어 보기">${fmt(s.distinct_values || 0)}</button></small></b></div>` +
     go("riskA", "고유식별정보(위험도 A)만 검출 목록으로 보기", `<span>고유식별정보</span><b>${fmt(s.a_total)}</b>`, "danger") +
     `<div class="kpi static muted" title="문서에 이미 가려져 있던 값의 수 — 조치 완료로 보고 검출 건수에서 뺌 (목록은 따로 없음)"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
@@ -1048,6 +1050,7 @@ function rowHtml(x, all, inGroup) {
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
   // 이 파일의 같은 항목 수 (3차 검토 ①: 'IP 주소 모두 오탐'처럼 항목 단위로 한꺼번에) — 2건 이상일 때만 단추
   const ff = S.files.find((y) => y.index === x.file_index), nType = ff ? (ff.counts || {})[x.type_id] || 0 : 0;
+  const nTypeAll = nType + (ff ? (ff.fp_types || {})[x.type_id] || 0 : 0);   // '맞음'은 오탐 처리한 것도 바꿈 (D-127 N-1)
   const tn = esc(x.type_name || "");
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
         <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 오탐` : "이 위치만 오탐"}</button>
@@ -1059,7 +1062,7 @@ function rowHtml(x, all, inGroup) {
   const okBtns = !x.ok && x.seq !== undefined ? `<div class="acts ok-acts">
         <button class="btn sm" data-ok="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 개인정보 맞음` : "이 위치만 개인정보 맞음"}</button>
         ${rep > 1 || grp ? `<button class="btn sm" data-ok="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_value)}">이 파일의 같은 값 모두 맞음${rep > 1 ? ` (${fmt(rep)}곳)` : ""}</button>` : ""}
-        ${nType > 1 ? `<button class="btn sm" data-ok="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_type)}">이 파일의 ${tn} 모두 맞음 (${fmt(nType)}건)</button>` : ""}
+        ${nTypeAll > 1 ? `<button class="btn sm" data-ok="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_type)}">이 파일의 ${tn} 모두 맞음 (${fmt(nTypeAll)}건)</button>` : ""}
         <button class="btn sm" data-ok="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.value)}">이 값은 어디서나 맞음</button>
         <span class="muted small">사람이 확인한 결과를 따로 적습니다(등급은 그대로). '의심'만 있던 파일은 '검출'이 됩니다</span></div>` : "";
   const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
@@ -1170,7 +1173,7 @@ function filtersHtml(opt = {}) {
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-    <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
+    <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="파일·위치·가린 값·근거 검색" title="파일 이름·위치, 가린 값의 보이는 부분(예: 5678), 판정 근거 낱말로 찾습니다" value="${esc(S.pane.text)}">
     ${opt.noGroup ? "" : `<label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>`}
     ${opt.byFile ? `<label class="check small" title="파일마다 머리줄을 두고 그 아래에 검출을 모읍니다. [파일 위치]는 파일마다 한 번 (끄면 위험도 순 한 줄 목록, [파일 위치]는 줄을 펼쳤을 때)"><input type="checkbox" id="fByFile" ${S.byFile !== false ? "checked" : ""}> 파일별로 묶기</label>` : ""}
     ${opt.foldAll ? `<button class="btn sm" data-foldall title="펼친 파일을 모두 접습니다">모두 접기</button>` : ""}</div>`;
@@ -1486,9 +1489,11 @@ function watchEncrypt(nFiles) {
 // 확인 창에 대상(파일 이름·항목·건수)을 보여 주기 위한 도움 함수 (3차 검토 ①)
 function rowOf(fi, seq) { return (S.rows || []).concat(S.pageRows || []).find((r) => r.file_index === fi && r.seq === seq); }
 function typeName0(fi, seq) { const r = rowOf(fi, seq); return r ? r.type_name : "같은 항목"; }
-function typeCount0(fi, seq) {
+function typeCount0(fi, seq, withFp) {
+  // 오탐: 아직 오탐이 아닌 검출 수, 맞음: 오탐 처리한 것까지 (D-127 N-1 — 오탐을 맞음으로 바꿀 때 '0건'으로 보이던 것)
   const f = S.files.find((y) => y.index === fi), r = rowOf(fi, seq);
-  return f && r ? (f.counts || {})[r.type_id] || 0 : 0;
+  if (!f || !r) return 0;
+  return ((f.counts || {})[r.type_id] || 0) + (withFp ? (f.fp_types || {})[r.type_id] || 0 : 0);
 }
 function fileName0(fi) { return (S.files.find((y) => y.index === fi) || {}).name || ""; }
 function confirmFp(scope, fi, seq) {
@@ -1496,7 +1501,7 @@ function confirmFp(scope, fi, seq) {
   const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두"
     : scope === "file_type" ? `오탐: 이 파일의 ${tname} 모두` : "오탐: 이 위치만";
   const body = scope === "file_type"
-    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 오탐으로 처리합니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다. 설정 › 예외·오탐에서 되돌릴 수 있습니다.</p>`
+    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 오탐으로 처리합니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다. 설정 › 예외·오탐에서 한 줄로 보이며 [해제] 한 번으로 되돌릴 수 있습니다.</p>`
     : scope === "value"
     ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
     : scope === "file_value"
@@ -1516,7 +1521,7 @@ function confirmOk(scope, fi, seq) {
     : scope === "file_type" ? `개인정보 맞음: 이 파일의 ${tname} 모두`
     : scope === "file" ? "개인정보 맞음: 이 파일 전체" : "개인정보 맞음: 이 위치만";
   const body = (scope === "file_type"
-    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 개인정보가 맞다고 적습니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로입니다.</p>`
+    ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq, true))}건</b>을 모두 개인정보가 맞다고 적습니다(오탐 처리한 것 포함).</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로입니다. 파일 내용이 바뀌면 확인이 풀립니다. 설정 › 예외·오탐에서 한 번에 취소할 수 있습니다.</p>`
     : scope === "value"
     ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC 에 저장합니다.</p>"
     : scope === "file_value" ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 개인정보가 맞다고 적습니다.</p>"
@@ -1538,11 +1543,14 @@ async function loadExceptions() {
       <button class="btn sm" data-unex="${kind}" data-ident="${esc(ident)}">해제</button></div>`;
   $("exValCount").textContent = `${fmt(ex.values.length)}개`;
   $("exValues").innerHTML = ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`;
-  $("exLocCount").textContent = `${fmt(ex.locations.length)}개`;
-  $("exLocs").innerHTML = ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`)).join("") || `<p class="muted small">없음</p>`;
+  // 이 파일의 이 항목 모두(D-127)는 위치 단위 오탐 목록 맨 위에 한 줄씩
+  const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`));
+  $("exLocCount").textContent = `${fmt(ex.locations.length + fts.length)}개`;
+  $("exLocs").innerHTML = fts.concat(ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`))).join("") || `<p class="muted small">없음</p>`;
   $("exFileCount").textContent = `${fmt(ex.files.length)}개`;
   const oks = [].concat(
     (ex.ok_values || []).map((v) => row(`이 값은 어디서나: ${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "ok_values", v.hash)),
+    (ex.ok_file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_types", `${v.sha}|${v.type_id}`)),
     (ex.ok_locations || []).map((v) => row(`이 위치: ${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_locations", `${v.sha}|${v.type_id}|${v.location}`)),
     (ex.ok_files || []).map((v) => row(`파일 전체: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_files", v.sha)));
   $("exOkCount").textContent = `${fmt(oks.length)}개`;

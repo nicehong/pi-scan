@@ -85,7 +85,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     res = {"path": path, "name": name, "ext": ext, "format": FORMAT_NAME.get(ext, ext), "size": 0,
            "status": "clean", "message": "", "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
            "findings": [], "truncated": False, "record_combos": 0, "is_pii_file": False, "elapsed": 0.0,
-           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0, "ok_count": 0}
+           "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0, "ok_count": 0,
+           "fp_types": {}}
     exc = settings.get("_exceptions") or {}
     sha = _Sha(long_path(path))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
@@ -128,7 +129,41 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         ok_values = exc.get("ok_values") or {}
         ok_locs = [x for x in exc.get("ok_locations", []) if x["size"] == st.st_size]
         ok_files = [x for x in exc.get("ok_files", []) if x["size"] == st.st_size]
+        fp_types = [x for x in exc.get("file_types", []) if x["size"] == st.st_size]          # D-127
+        ok_types = [x for x in exc.get("ok_file_types", []) if x["size"] == st.st_size]
         _okf: list = []
+
+        def type_rule(rules, type_id):
+            """이 파일의 이 항목 모두 규칙 — 사유(빈 글자일 수 있음) 또는 None. 항목이 맞는 규칙이 있을 때만 SHA 를 계산."""
+            for x in rules:
+                if x["type_id"] == type_id and x["sha"] == sha.get():
+                    return x.get("reason") or ""
+            return None
+
+        def loc_rule(rules, f):
+            return next((x for x in rules if x["type_id"] == f.type_id and x["location"] == f.location
+                         and x["sha"] == sha.get()), None) if rules else None
+        fp_rows_hi = [None]          # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점
+
+        def add_row(row, is_fp):
+            """상세 상한(cap): 처리하지 않은 검출이 먼저 — 칸이 차면 오탐 줄을 뒤에서부터 빼고 넣는다 (D-127 N-1).
+            빼는 것은 오탐 줄의 상세 표시뿐이고 건수(fp_count)는 그대로."""
+            rows = res["findings"]
+            if len(rows) < cap:
+                rows.append(row)
+                return
+            if is_fp:
+                return
+            j = len(rows) - 1 if fp_rows_hi[0] is None else min(fp_rows_hi[0], len(rows) - 1)
+            while j >= 0 and not rows[j].get("fp"):
+                j -= 1
+            if j < 0:
+                fp_rows_hi[0] = -1
+                res["truncated"] = True
+                return
+            del rows[j]
+            fp_rows_hi[0] = j - 1
+            rows.append(row)
 
         def ok_file_hit():
             """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA 를 계산."""
@@ -269,28 +304,34 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 f.location, f.column = seg.locate(f.start, f.end)
                 f.record_id = seg.record_id
                 # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
+                # 판단 순서: 값 항상 제외 > 이 위치 오탐 > 이 위치 맞음 > 이 파일의 이 항목 모두 오탐 (위치 단위가 항목 단위보다 앞섬)
+                loc_ok = None
                 if f.vh and f.vh in fp_values:
                     f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
-                elif fp_locs:
-                    hit = next((x for x in fp_locs if x["type_id"] == f.type_id and x["location"] == f.location
-                                and x["sha"] == sha.get()), None)
+                else:
+                    hit = loc_rule(fp_locs, f)
                     if hit:
                         f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                    else:
+                        loc_ok = loc_rule(ok_locs, f)
+                        r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok else None
+                        if r_t is not None:
+                            f.fp = "오탐(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
                 if f.fp:
                     res["fp_count"] += 1
-                    if len(res["findings"]) < cap:
-                        res["findings"].append(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)))
+                    res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
+                    add_row(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)), True)
                     continue
                 # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
                 if ok_values and f.vh and f.vh in ok_values:
                     f.ok = "개인정보 맞음(어디서나)" + (f" — {ok_values[f.vh]}" if ok_values[f.vh] else "")
                 elif ok_file_hit():
                     f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
-                elif ok_locs:
-                    hit = next((x for x in ok_locs if x["type_id"] == f.type_id and x["location"] == f.location
-                                and x["sha"] == sha.get()), None)
-                    if hit:
-                        f.ok = "개인정보 맞음(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                elif loc_ok:
+                    f.ok = "개인정보 맞음(이 위치)" + (f" — {loc_ok['reason']}" if loc_ok.get("reason") else "")
+                elif ok_types and type_rule(ok_types, f.type_id) is not None:
+                    r_t = type_rule(ok_types, f.type_id)
+                    f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
                 if f.ok:
                     res["ok_count"] += 1
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
@@ -300,10 +341,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
                     res["max_risk"] = f.risk
                 seen_types.add(f.type_id)
-                if len(res["findings"]) < cap:
-                    res["findings"].append(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)))
-                else:
-                    res["truncated"] = True
+                add_row(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)), False)
             if table:
                 for t in seen_types:
                     rows_by_type[t] = rows_by_type.get(t, 0) + 1
@@ -493,7 +531,7 @@ VIDEO_DUP_GAP = 3            # 동영상: 같은 값이 최근 이만큼 읽은 
 
 # 이어서 검사(D-109)에 남기는 결과 칸 — 모두 가린 값·건수·위치뿐 (원래 값 없음)
 RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_combos", "masked_count", "a_count",
-                   "max_risk", "fp_count", "ok_count")
+                   "max_risk", "fp_count", "ok_count", "fp_types")
 
 
 def _fdict(f, seg, order: int = 0) -> dict:
@@ -846,6 +884,12 @@ class Scanner:
         try:
             self.state = "listing"
             self._load_previous()
+            if callable(self.compare_base):           # 보관본에서 읽는 비교 기준 — 검사 스레드에서 (D-127 N-2)
+                try:
+                    self.compare_base = self.compare_base()
+                except Exception:
+                    log.exception("지난 검사 비교 기준을 읽지 못함")
+                    self.compare_base = None
             paths = self._list()
             self.total = len(paths)
             self.state = "scanning"
@@ -1239,26 +1283,42 @@ class Scanner:
             "files_reused": sum(1 for f in files if f.get("reused")),
             "files_partial": sum(1 for f in files if f.get("partial")),      # 일부만 검사한 파일 (동영상 글자 인식 상한, D-116)
             "restored_at": self.restored_at,
-            "compare": self.compare(files) if getattr(self, "compare_base", None) else None,   # 지난 검사와 비교 (3차 검토 ②)
+            "compare": self.compare(files) if isinstance(getattr(self, "compare_base", None), dict) else None,   # 지난 검사와 비교 (3차 검토 ②)
         }
 
-    def compare(self, files: list) -> dict:
+    def compare(self, files: list):
         """지난 검사와 비교 (3차 검토 ②). 경로 기준 — 이름이 바뀐 파일은 '없어짐 + 새로 생김'으로 센다.
         새로 생김: 이번에 개인정보(검출·확인 필요)인데 지난번엔 없던 파일이거나 개인정보가 아니었던 파일.
         없어짐: 지난번 개인정보였는데 지금 파일이 없거나(지움·옮김) 검사해 보니 개인정보가 없는 파일.
-        이번에 '검사 못함'은 없어짐으로 세지 않고 따로(cannot_now). 이번 검사 대상 폴더 밖의 지난 결과와, 파일은 있는데
-        이번 검사에 들지 않은 것(형식·제외 폴더 설정 등)은 비교하지 않음. 경로·상태만 쓰고 원문은 쓰지 않음."""
+        이번에 '검사 못함'은 없어짐으로 세지 않고 따로(cannot_now). 파일은 있는데 이번 검사에 들지 않은 것(형식·제외 폴더
+        설정 등)은 비교하지 않음. 두 검사 범위가 겹치는 곳만 비교: 새로 생김은 지난 검사 범위 안, 없어짐은 이번 검사 범위
+        안(하위 폴더 포함 여부까지). 겹치는 범위가 없으면 None (D-127 N-2). 경로·상태만 쓰고 원문은 쓰지 않음."""
         norm = lambda p: os.path.normcase(os.path.abspath(p))   # noqa: E731
         base = self.compare_base or {}
         prev = {norm(p): st for p, st in (base.get("files") or {}).items()}
-        targets = [norm(t).rstrip(os.sep) for t in self.targets]
-        inside = lambda p: any(p == t or p.startswith(t + os.sep) for t in targets)   # noqa: E731
-        pii = ("detected", "need_check")
+        if not prev:
+            return None
+
+        def scope(raw_targets, sub):
+            ts = [norm(t).rstrip(os.sep) for t in raw_targets]
+
+            def inside(p):
+                for t in ts:
+                    if p == t or (p.startswith(t + os.sep) and (sub or os.path.dirname(p) == t)):
+                        return True
+                return False
+            return inside
+        inside_cur = scope(self.targets, self.options.get("include_subfolders", True))
+        prev_targets = base.get("targets")
+        inside_prev = scope(prev_targets, base.get("include_subfolders", True)) if prev_targets else (lambda p: True)
         cur = {norm(f["path"]): f for f in files}
-        new = [f["path"] for k, f in cur.items() if f["status"] in pii and prev.get(k) not in pii]
+        if prev_targets and not any(inside_prev(k) for k in cur) and not any(inside_cur(k) for k in prev):
+            return None                                    # 전혀 다른 곳을 검사함 — 비교할 것이 없음
+        pii = ("detected", "need_check")
+        new = [f["path"] for k, f in cur.items() if f["status"] in pii and inside_prev(k) and prev.get(k) not in pii]
         gone, cannot_now = [], []
         for k, st in prev.items():
-            if st not in pii or not inside(k):
+            if st not in pii or not inside_cur(k):
                 continue
             f = cur.get(k)
             if f is None:
@@ -1333,7 +1393,7 @@ class Scanner:
             f = self.files[index] = dict(self.files[index])     # 고치지 않고 바꿔 넣음 (뒤에서 보관 중일 수 있음, D-79)
             f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
-                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0})
+                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0, "fp_types": {}})
             self._gen += 1
 
     def file_rows(self) -> list[dict]:

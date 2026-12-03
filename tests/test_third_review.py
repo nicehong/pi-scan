@@ -488,5 +488,5 @@ class CompareWithLast(_AppData):
         os.makedirs(other)
         self.w("x.txt", "연락처 010-3131-4141\n", other)
         self.scan()
-        c = self.scan(app.Api("browser"), folder=other)._scanner.summary()["compare"]
-        self.assertEqual(c["gone_files"], [])                             # 대상 밖의 지난 결과는 '없어짐'이 아님
+        c = self.scan(app.Api("browser"), folder=other)._scanner.summary().get("compare")
+        self.assertIsNone(c)                       # 겹치는 범위가 없으면 비교하지 않음 (D-127 N-2, 전에는 빈 비교)

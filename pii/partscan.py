@@ -243,7 +243,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res = {k: v for k, v in parts[0].items() if k != "_part"}
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
-               a_count=0, fp_count=0, ok_count=0, is_pii_file=False)
+               a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False)
     res.pop("zip_skipped", None)
     res.pop("pii_file_reason", None)
     cap = int(settings.get("max_findings_per_file", 2000))
@@ -266,6 +266,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             res["counts"][t] = res["counts"].get(t, 0) + c
         for g, c in r["grade_counts"].items():
             res["grade_counts"][g] = res["grade_counts"].get(g, 0) + c
+        for t, c in (r.get("fp_types") or {}).items():
+            res["fp_types"][t] = res["fp_types"].get(t, 0) + c
         for key in ("record_combos", "masked_count", "a_count", "fp_count", "ok_count"):
             res[key] += r.get(key, 0)
         sens.update(r["sensitive"])
@@ -289,9 +291,15 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
     for x in findings:
         x.pop("_o", None)
-    if any(not x.get("fp") for x in findings[cap:]):
-        res["truncated"] = True
-    res["findings"] = findings[:cap]
+    if len(findings) > cap:
+        # 상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1)
+        live = [x for x in findings if not x.get("fp")]
+        if len(live) > cap:
+            res["truncated"] = True
+        room = cap - min(len(live), cap)
+        keep = {id(x) for x in live[:cap]} | {id(x) for x in [y for y in findings if y.get("fp")][:room]}
+        findings = [x for x in findings if id(x) in keep]
+    res["findings"] = findings
     need = int(settings.get("pii_file_min_rows", 10))
     hit = [t for t, n in rows.items() if n >= need]
     if hit:

@@ -311,6 +311,27 @@ def many_files(page, app):
         wait_js(page, f"S.files.some(f => f.name === '{name}' && f.status === 'detected')", 60)
         check("설정 › 예외·오탐 [해제] 뒤 다시 검사해 상태가 돌아옴", True, name)
         page.keyboard.press("Escape")
+        # 0.5.29 검토 N-1: '이 파일의 같은 항목 모두 오탐'은 설정에 한 줄, [해제] 한 번으로 모두 돌아옴 (D-127)
+        big = "01_고객명부.csv"
+        info = page.evaluate(f"""(() => {{ const f = S.files.find(x => x.name === '{big}');
+            const t = Object.entries(f.counts).sort((a, b) => b[1] - a[1])[0]; return [f.index, t[0], t[1]]; }})()""")
+        fi, tid, n0 = info
+        seq = page.evaluate(f"call('get_findings', {fi}, '{tid}', '', 0, 1).then(r => r.items[0].seq)")
+        page.evaluate(f"call('mark_finding', {fi}, {seq}, 'file_type', '화면 자동 시험').then(r => {{ S.summary = r.summary; return refreshFiles(true); }})")
+        wait_js(page, f"!(S.files.find(f => f.name === '{big}').counts['{tid}'])", 60)
+        page.click("#btnSettings")
+        page.click('[data-tab="except"]')
+        time.sleep(0.8)
+        rows = page.evaluate("""[...document.querySelectorAll('#setBody [data-unex="file_types"]')].length""")
+        locs = page.evaluate("""[...document.querySelectorAll('#setBody [data-unex="locations"]')].length""")
+        page.evaluate("""document.querySelector('#setBody [data-unex="file_types"]').click()""")
+        wait_js(page, f"(S.files.find(f => f.name === '{big}').counts['{tid}'] || 0) === {n0}", 60)
+        check("항목 단위 오탐: 설정에 한 줄·[해제] 한 번으로 모두 돌아옴", rows == 1 and locs == 0, f"{tid} {n0}건, 항목 규칙 {rows}줄, 위치 {locs}줄")
+        page.keyboard.press("Escape")
+        page.evaluate(f"(() => {{ S.sel = {fi}; S.pane = {{type:'', grade:'', text:'', offset:0, total:0, group:true, risk:''}}; renderFileList(); renderPane(); }})()")
+        wait_js(page, "document.querySelector('#fText')", 30)
+        ph = page.get_attribute("#fText", "placeholder") or ""
+        check("검색 칸 안내에 '가린 값'·'근거'", "가린 값" in ph and "근거" in ph, ph)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

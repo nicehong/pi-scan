@@ -393,16 +393,20 @@ class Api:
         s = cfg.normalize(options or cfg.load())
         s.update({k: v for k, v in (options or {}).items() if isinstance(k, str) and k.startswith("_test_")})   # 시험 전용 (D-123)
         previous = None
-        if s.get("reuse_unchanged", True):        # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
-            if self._scanner.files and self._scanner.fingerprint:
-                previous = {"fingerprint": self._scanner.fingerprint, "files": self._scanner.files}
-            elif s.get("keep_last_result", True):
-                self._flush_save()
-                # 크면 수 초 → 검사 스레드에서 읽음. 조건 지문이 같을 때만 목록까지 읽고, 읽으면서 작게 바꿈 (D-79)
-                previous = lambda fp: session_store.load(compact=True, fingerprint=fp)  # noqa: E731
+        compare_base = self._compare_base(s)
+        reuse = s.get("reuse_unchanged", True)
+        if reuse and self._scanner.files and self._scanner.fingerprint:   # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
+            previous = {"fingerprint": self._scanner.fingerprint, "files": self._scanner.files}
+        elif s.get("keep_last_result", True) and not self._scanner.files:
+            # 보관본: 크면 수 초 → 검사 스레드에서 한 번만 읽어 '다시 쓰기'와 '지난 검사와 비교'가 함께 씀 (D-79, D-127 N-2)
+            self._flush_save()
+            snap = self._last_snapshot_loader(reuse)
+            if reuse:
+                previous = lambda fp: snap(fp, "prev")      # noqa: E731
+            compare_base = lambda: self._base_from(snap(None, "cmp"))   # noqa: E731
         self._events.clear()
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous,
-                            compare_base=self._compare_base(s))
+                            compare_base=compare_base)
         self._start_autosave()
         return {"ok": True}
 
@@ -466,22 +470,50 @@ class Api:
                 "include_subfolders": s.get("include_subfolders", True)}
 
     def _compare_base(self, s: dict):
-        """지난 검사와 비교할 기준 (3차 검토 ②): 지금 열린 결과(같은 실행) 또는 보관한 지난 결과. 보관을 끄면 비교하지 않음."""
+        """지난 검사와 비교할 기준 (3차 검토 ②) — 지금 열린 결과(같은 실행)만. 보관본은 start_scan 이 검사 스레드에서 읽음.
+        끝까지 마친 검사만 기준으로 씀(중지·강제 종료한 검사는 검사하지 못한 파일이 '새로 생김'으로 잡힘, D-127 N-2).
+        지난 검사 대상·하위 폴더 포함 여부도 담아 그 범위 안에서만 비교. 보관을 끄면 비교하지 않음."""
         if not s.get("keep_last_result", True):
             return None
         sc = self._scanner
-        if sc.files and sc.state in ("done", "cancelled"):
-            return {"at": sc.finished_at or sc.started_at or sc.restored_at,
-                    "files": {f["path"]: f["status"] for f in sc.files}}
-        try:
-            self._flush_save()
-            snap = session_store.load(compact=True)
-        except Exception:
-            snap = None
-        if not snap or not snap.get("files"):
+        if not sc.files or sc.state != "done":
             return None
-        return {"at": snap.get("finished_at") or snap.get("saved_at") or 0,
-                "files": {f["path"]: f["status"] for f in snap["files"]}}
+        return {"at": sc.finished_at or sc.started_at or sc.restored_at, "targets": list(sc.targets),
+                "include_subfolders": sc.options.get("include_subfolders", True),
+                "files": {f["path"]: f["status"] for f in sc.files}}
+
+    @staticmethod
+    def _base_from(snap):
+        """보관본 → 비교 기준. 끝까지 마친 검사(state=done)만 (D-127 N-2)."""
+        if not snap or snap.get("state", "done") != "done" or not snap.get("files"):
+            return None
+        return {"at": snap.get("finished_at") or snap.get("saved_at") or 0, "targets": list(snap.get("targets") or []),
+                "include_subfolders": (snap.get("options") or {}).get("include_subfolders", True),
+                "files": {f["path"]: f["status"] for f in snap["files"] if isinstance(f, dict) and f.get("path")}}
+
+    @staticmethod
+    def _last_snapshot_loader(reuse: bool):
+        """보관본을 검사 스레드에서 한 번만 읽는 함수 (D-127 N-2). 머리만 먼저 읽고, 목록이 필요할 때만(조건 지문이 같아
+        다시 쓸 수 있거나, 끝까지 마친 검사라 비교에 쓸 때) 전체를 읽는다 — 둘 다 아니면 목록은 읽지 않음(D-79 와 같음)."""
+        cache: dict = {}
+
+        def get(fp, who):
+            if who == "prev":
+                cache["fp"] = fp
+            if "d" not in cache:
+                try:
+                    h = session_store.header()
+                    need = bool(h) and ((reuse and h.get("fingerprint") == cache.get("fp"))
+                                        or h.get("state", "done") == "done")
+                    cache["d"] = session_store.load(compact=True) if need else h
+                except Exception:
+                    log.exception("지난 결과를 읽지 못함")
+                    cache["d"] = None
+            d = cache["d"]
+            if who == "prev":
+                return d if d and d.get("files") is not None and d.get("fingerprint") == fp else None
+            return d
+        return get
 
     def cancel_scan(self):
         self._scanner.cancel()
@@ -786,16 +818,14 @@ class Api:
                 targets = [g["index"] for g in self._scanner.files
                            if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
             elif scope == "file_type":
-                # 이 파일의 같은 항목(예: IP 주소) 검출을 모두 '이 위치 오탐'으로 — 다른 항목·다른 파일은 그대로 (3차 검토 ①)
-                for y in f["findings"]:
-                    if y["type_id"] == x["type_id"] and not y.get("fp"):
-                        A.mark_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                # 이 파일의 같은 항목(예: IP 주소) 모두 오탐 — 규칙 한 줄(지문 계산·저장 한 번, 상세 상한 뒤 검출까지). 다른 항목·파일은 그대로 (D-127)
+                A.mark_file_type(f["path"], x["type_id"], reason)
                 targets = [fi]
             elif scope == "file_value":
-                # 이 파일 안에서 같은 값인 검출을 모두 '이 위치 오탐'으로 (B-01 ④). 다른 파일은 그대로 둔다.
-                for j in self._scanner.same_value_seqs(fi, sq):
-                    y = f["findings"][j]
-                    A.mark_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                # 이 파일 안에서 같은 값인 검출을 모두 '이 위치 오탐'으로 (B-01 ④) — 지문 계산·저장 한 번 (D-127). 다른 파일은 그대로
+                items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"])
+                         for j in self._scanner.same_value_seqs(fi, sq)]
+                A.mark_locations(f["path"], items, reason)
                 targets = [fi]
             else:
                 A.mark_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
@@ -824,15 +854,13 @@ class Api:
                     A.confirm_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
                     targets = [g["index"] for g in self._scanner.files
                                if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
-                elif scope == "file_type":       # 이 파일의 같은 항목 모두 '개인정보 맞음' (3차 검토 ①)
-                    for y in f["findings"]:
-                        if y["type_id"] == x["type_id"]:
-                            A.confirm_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                elif scope == "file_type":       # 이 파일의 같은 항목 모두 '개인정보 맞음' — 규칙 한 줄 (D-127)
+                    A.confirm_file_type(f["path"], x["type_id"], reason)
                     targets = [fi]
                 elif scope == "file_value":
-                    for j in self._scanner.same_value_seqs(fi, sq, include_fp=True):
-                        y = f["findings"][j]
-                        A.confirm_location(f["path"], y["type_id"], y["location"], y["masked"], reason)
+                    items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"])
+                             for j in self._scanner.same_value_seqs(fi, sq, include_fp=True)]
+                    A.confirm_locations(f["path"], items, reason)
                     targets = [fi]
                 else:
                     A.confirm_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
@@ -852,7 +880,7 @@ class Api:
 
     def remove_exception(self, kind, ident):
         from pii import actions as A
-        if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values"):
+        if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types"):
             return {"error": "알 수 없는 예외 종류"}
         r = A.remove_exception(kind, ident)
         rescanned = 0

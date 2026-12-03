@@ -27,7 +27,8 @@ ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle
                 "false_positive": "예외: 파일 전체 오탐", "fp_location": "오탐: 이 위치", "fp_value": "오탐: 이 값 항상 제외",
                 "unexcept": "예외 해제", "rescan": "다시 검사",
                 "ok_location": "검토: 이 위치 개인정보 맞음", "ok_value": "검토: 이 값 어디서나 개인정보 맞음",
-                "ok_file": "검토: 이 파일 전체 개인정보 맞음", "unconfirm": "검토 확인 취소"}
+                "ok_file": "검토: 이 파일 전체 개인정보 맞음", "unconfirm": "검토 확인 취소",
+                "fp_file_type": "오탐: 이 파일의 이 항목 모두", "ok_file_type": "검토: 이 파일의 이 항목 모두 개인정보 맞음"}
 
 
 # ------------------------------------------------------------------ 저장소
@@ -37,7 +38,8 @@ def _path() -> str:
 
 def _empty() -> dict:
     return {"v": 1, "files": [], "locations": [], "values": [], "history": [],
-            "ok_files": [], "ok_locations": [], "ok_values": []}      # 사람 검토 '개인정보 맞음' (D-84)
+            "ok_files": [], "ok_locations": [], "ok_values": [],      # 사람 검토 '개인정보 맞음' (D-84)
+            "file_types": [], "ok_file_types": []}                    # 이 파일(크기+SHA)의 이 항목 모두 (D-127)
 
 
 def load() -> dict:
@@ -146,6 +148,11 @@ def exceptions_for_scan() -> dict:
         "ok_locations": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "location": x["location"],
                           "reason": x.get("reason", "")} for x in d["ok_locations"]],
         "ok_files": [{"sha": x["sha"], "size": x["size"], "reason": x.get("reason", "")} for x in d["ok_files"]],
+        # 이 파일의 이 항목 모두 오탐·맞음 (D-127): 위치마다 적지 않고 규칙 한 줄 — 상세 상한 뒤의 검출까지 적용
+        "file_types": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "reason": x.get("reason", "")}
+                       for x in d["file_types"]],
+        "ok_file_types": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "reason": x.get("reason", "")}
+                          for x in d["ok_file_types"]],
     }
 
 
@@ -165,19 +172,72 @@ def mark_file(path: str, status: str, reason: str = "") -> dict:
     return {"ok": True}
 
 
-def mark_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
+def _same_loc(sha, type_id, location):
+    return lambda x: x["sha"] == sha and x["type_id"] == type_id and x["location"] == location   # noqa: E731
+
+
+def _loc_detail(type_id, items, reason):
+    """조치 이력 한 줄: 한 곳이면 '항목 가린값 (위치)', 여러 곳이면 '항목 가린값 N곳 (첫 위치 등)'."""
+    masked, loc = items[0][1], items[0][0]
+    what = f"{_tname(type_id)} {masked} " + (f"({loc})" if len(items) == 1 else f"{len(items)}곳 ({loc} 등)")
+    return what + (f" — {reason}" if reason else "")
+
+
+def mark_locations(path: str, items: list, reason: str = "") -> dict:
+    """이 파일의 여러 위치를 '이 위치 오탐'으로 — 원본 지문 계산·저장·이력은 한 번 (D-127 N-1).
+    items: [(type_id, location, masked), ...]. 같은 자리의 '맞음'은 지운다(판단을 바꿈, D-84)."""
+    if not items:
+        return {"ok": True}
     size = os.path.getsize(long_path(path))
     sha = file_sha256(path)
     with _lock:
         d = load()
-        d["ok_locations"] = [x for x in d["ok_locations"]          # 판단을 바꿈: 같은 자리의 '맞음'은 지운다 (D-84)
-                             if not (x["sha"] == sha and x["type_id"] == type_id and x["location"] == location)]
-        if not any(x["sha"] == sha and x["type_id"] == type_id and x["location"] == location for x in d["locations"]):
-            d["locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
-                                   "masked": masked, "reason": reason, "at": _now(), "user": _user()})
-        _history(d, "fp_location", path, detail=f"{_tname(type_id)} {masked} ({location})" + (f" — {reason}" if reason else ""))
+        for type_id, location, masked in items:
+            same = _same_loc(sha, type_id, location)
+            d["ok_locations"] = [x for x in d["ok_locations"] if not same(x)]
+            if not any(same(x) for x in d["locations"]):
+                d["locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
+                                       "masked": masked, "reason": reason, "at": _now(), "user": _user()})
+        by_type: dict = {}
+        for t, loc, m in items:
+            by_type.setdefault(t, []).append((loc, m))
+        for t, its in by_type.items():
+            _history(d, "fp_location", path, detail=_loc_detail(t, its, reason))
         save(d)
     return {"ok": True}
+
+
+def mark_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
+    return mark_locations(path, [(type_id, location, masked)], reason)
+
+
+def _file_type_rule(path: str, type_id: str, reason: str, kind: str) -> dict:
+    """이 파일(크기+SHA)의 이 항목 모두 오탐(kind=file_types) 또는 맞음(ok_file_types) — 규칙 한 줄 (D-127 N-1).
+    반대 판단(같은 파일·항목의 규칙, 그 항목의 위치 단위 반대 판단)은 지운다. 파일 내용이 바뀌면 맞지 않아 자동으로 풀린다."""
+    other = "ok_file_types" if kind == "file_types" else "file_types"
+    other_loc = "ok_locations" if kind == "file_types" else "locations"
+    size = os.path.getsize(long_path(path))
+    sha = file_sha256(path)
+    same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
+    with _lock:
+        d = load()
+        d[other] = [x for x in d[other] if not same(x)]
+        d[other_loc] = [x for x in d[other_loc] if not same(x)]
+        d[kind] = [x for x in d[kind] if not same(x)]
+        d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "reason": reason,
+                        "at": _now(), "user": _user()})
+        _history(d, "fp_file_type" if kind == "file_types" else "ok_file_type", path,
+                 detail=f"{_tname(type_id)} 모두" + (f" — {reason}" if reason else ""))
+        save(d)
+    return {"ok": True}
+
+
+def mark_file_type(path: str, type_id: str, reason: str = "") -> dict:
+    return _file_type_rule(path, type_id, reason, "file_types")
+
+
+def confirm_file_type(path: str, type_id: str, reason: str = "") -> dict:
+    return _file_type_rule(path, type_id, reason, "ok_file_types")
 
 
 def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str = "") -> dict:
@@ -194,19 +254,32 @@ def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str =
     return {"ok": True}
 
 
-def confirm_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
-    """사람 검토: 이 파일·이 위치의 검출은 개인정보가 맞음. 같은 자리의 '오탐(이 위치)'은 지운다(판단을 바꿈)."""
+def confirm_locations(path: str, items: list, reason: str = "") -> dict:
+    """사람 검토: 이 파일의 여러 위치가 개인정보가 맞음 — 지문 계산·저장·이력 한 번 (D-127). 같은 자리의 '오탐(이 위치)'은 지운다."""
+    if not items:
+        return {"ok": True}
     size = os.path.getsize(long_path(path))
     sha = file_sha256(path)
     with _lock:
         d = load()
-        d["locations"] = [x for x in d["locations"] if not (x["sha"] == sha and x["type_id"] == type_id and x["location"] == location)]
-        if not any(x["sha"] == sha and x["type_id"] == type_id and x["location"] == location for x in d["ok_locations"]):
-            d["ok_locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
-                                      "masked": masked, "reason": reason, "at": _now(), "user": _user()})
-        _history(d, "ok_location", path, detail=f"{_tname(type_id)} {masked} ({location})" + (f" — {reason}" if reason else ""))
+        for type_id, location, masked in items:
+            same = _same_loc(sha, type_id, location)
+            d["locations"] = [x for x in d["locations"] if not same(x)]
+            if not any(same(x) for x in d["ok_locations"]):
+                d["ok_locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
+                                          "masked": masked, "reason": reason, "at": _now(), "user": _user()})
+        by_type: dict = {}
+        for t, loc, m in items:
+            by_type.setdefault(t, []).append((loc, m))
+        for t, its in by_type.items():
+            _history(d, "ok_location", path, detail=_loc_detail(t, its, reason))
         save(d)
     return {"ok": True}
+
+
+def confirm_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
+    """사람 검토: 이 파일·이 위치의 검출은 개인정보가 맞음. 같은 자리의 '오탐(이 위치)'은 지운다(판단을 바꿈)."""
+    return confirm_locations(path, [(type_id, location, masked)], reason)
 
 
 def confirm_value(vh: str, type_id: str, masked: str, path: str = "", reason: str = "") -> dict:
@@ -238,7 +311,7 @@ def confirm_file(path: str, reason: str = "") -> dict:
 
 
 def remove_exception(kind: str, ident: str) -> dict:
-    """kind: files(sha) / locations(sha|type|location) / values(hash)"""
+    """kind: files(sha) / locations(sha|type|location) / values(hash) / file_types(sha|type) — ok_ 붙은 것도 같음"""
     with _lock:
         d = load()
         before = len(d[kind])
@@ -248,6 +321,10 @@ def remove_exception(kind: str, ident: str) -> dict:
         elif kind in ("values", "ok_values"):
             gone = [x for x in d[kind] if x["hash"] == ident]
             d[kind] = [x for x in d[kind] if x["hash"] != ident]
+        elif kind in ("file_types", "ok_file_types"):
+            sha, type_id = ident.split("|", 1)
+            gone = [x for x in d[kind] if x["sha"] == sha and x["type_id"] == type_id]
+            d[kind] = [x for x in d[kind] if not (x["sha"] == sha and x["type_id"] == type_id)]
         else:
             sha, type_id, location = ident.split("|", 2)
             match = lambda x: x["sha"] == sha and x["type_id"] == type_id and x["location"] == location  # noqa: E731
@@ -255,7 +332,7 @@ def remove_exception(kind: str, ident: str) -> dict:
             d[kind] = [x for x in d[kind] if not match(x)]
         ok_kind = kind.startswith("ok_")
         for g in gone:
-            what = (f"{_tname(g['type_id'])} {g.get('masked', '')}" if g.get("type_id")
+            what = (f"{_tname(g['type_id'])} " + (g.get("masked") or "모두") if g.get("type_id")
                     else ("파일 전체" if ok_kind else FILE_STATUS_LABEL.get(g.get("status", ""), "")))
             _history(d, "unconfirm" if ok_kind else "unexcept", g.get("path") or g.get("first_path", ""),
                      detail=f"{what} " + ("'개인정보 맞음' 확인을 취소" if ok_kind else "예외를 해제"))
@@ -268,7 +345,8 @@ def list_exceptions() -> dict:
     return {"files": d["files"], "locations": d["locations"],
             "values": [{k: v for k, v in x.items()} for x in d["values"]],
             "ok_files": d["ok_files"], "ok_locations": d["ok_locations"],
-            "ok_values": [{k: v for k, v in x.items()} for x in d["ok_values"]]}
+            "ok_values": [{k: v for k, v in x.items()} for x in d["ok_values"]],
+            "file_types": d["file_types"], "ok_file_types": d["ok_file_types"]}
 
 
 def history() -> list:
