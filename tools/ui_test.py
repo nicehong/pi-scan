@@ -294,6 +294,23 @@ def many_files(page, app):
                    and [n for n, _ in order["name"]] == sorted(n for n, _ in order["name"]) and order[""][0][0] == "01_고객명부.csv")
         check("왼쪽 목록 정렬(위험도·검출 수·이름·폴더)", ok_sort, json.dumps(order, ensure_ascii=False)[:180])
         app.shot("6_many_detail")
+        # 3차 검토 T-2: 예외 파일의 결과 상세 상태 표시(B-1)와 설정 › 예외·오탐 [해제] 뒤 상태가 돌아오는지(B-2)
+        name = "메모_000.txt"
+        fi = page.evaluate(f"S.files.find(f => f.name === '{name}').index")
+        page.evaluate(f"call('act_files', [{fi}], 'keep', '화면 자동 시험').then(r => {{ S.summary = r.summary; return refreshFiles(true); }})")
+        wait_js(page, f"S.files.some(f => f.name === '{name}' && f.status === 'excepted')", 60)
+        page.click(f'#fileList [data-sel="{fi}"]')
+        time.sleep(0.5)
+        badge = page.text_content("#pane .pane-head .badge") or ""
+        check("예외 파일 결과 상세의 상태 표시(undefined 아님)", badge.strip() == "예외", badge)
+        page.click("#btnSettings")
+        page.click('[data-tab="except"]')
+        time.sleep(0.8)
+        page.evaluate(f"""[...document.querySelectorAll('#setBody [data-unex="files"]')]
+                          .find(b => b.parentElement.textContent.includes('{name}')).click()""")
+        wait_js(page, f"S.files.some(f => f.name === '{name}' && f.status === 'detected')", 60)
+        check("설정 › 예외·오탐 [해제] 뒤 다시 검사해 상태가 돌아옴", True, name)
+        page.keyboard.press("Escape")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

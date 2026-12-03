@@ -64,10 +64,26 @@ def _main(argv=None) -> int:
     s = load()
     if a.min_grade:
         s["min_grade"] = a.min_grade
-    if a.workers:
+    # 잘못된 옵션은 검사 전에 막는다 (3차 검토 B-5): 전에는 --types 를 모두 잘못 쓰면 아무것도 검사하지 않고 0(없음)
+    if a.workers is not None:
+        if a.workers < 1:
+            print("--workers 는 1 이상이어야 합니다", file=sys.stderr)
+            return EXIT_ERROR
         s["workers"] = a.workers
-    if a.types:
-        s["enabled_types"] = [t.strip() for t in a.types.split(",") if t.strip() in ALL_TYPES]
+    if a.types is not None:
+        raw = [t.strip() for t in a.types.split(",") if t.strip()]
+        bad = [t for t in raw if t not in ALL_TYPES]
+        if bad or not raw:
+            print(f"알 수 없는 항목 ID: {', '.join(bad) or '(비어 있음)'}\n쓸 수 있는 항목: {', '.join(ALL_TYPES)}", file=sys.stderr)
+            return EXIT_ERROR
+        s["enabled_types"] = raw
+    if a.output:
+        from pii.exporter import check_export_path
+        try:
+            check_export_path(a.output)            # 형식·저장 폴더를 검사 전에 확인 — 오래 검사한 뒤 저장에서 실패하지 않게
+        except (ValueError, FileNotFoundError) as e:
+            print(str(e), file=sys.stderr)
+            return EXIT_ERROR
     if a.no_ocr:
         s["ocr_enabled"] = False
     if a.no_subfolders:
@@ -75,11 +91,17 @@ def _main(argv=None) -> int:
 
     sc = Scanner()
     sc.start(a.paths, s)
-    while sc.running:
-        if not a.quiet:
-            p = sc.progress()
-            print(f"\r[{p['state']}] {p['done']}/{p['total']} 파일, 검출 {p['findings']}건   ", end="", flush=True)
-        time.sleep(0.2)
+    try:
+        while sc.running:
+            if not a.quiet:
+                p = sc.progress()
+                print(f"\r[{p['state']}] {p['done']}/{p['total']} 파일, 검출 {p['findings']}건   ", end="", flush=True)
+            time.sleep(0.2)
+    except KeyboardInterrupt:                      # Ctrl+C: 작업자를 끝내고 임시 폴더를 정리한 뒤 결과 코드 2 (B-5)
+        sc.cancel()
+        sc.wait(15)
+        print("\n사용자가 검사를 중지했습니다.", file=sys.stderr)
+        return EXIT_ERROR
     sc.wait()
     sm = sc.summary()
     if not a.quiet:

@@ -73,7 +73,7 @@ def save(snapshot: dict) -> bool:
     """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79)."""
     from .compact import rows_file
     try:
-        os.makedirs(data_dir(), exist_ok=True)
+        os.makedirs(data_dir(), mode=0o700, exist_ok=True)
         data = dict(snapshot, format=FORMAT, app_version=VERSION, saved_at=time.time())
         data["options"] = {k: v for k, v in (data.get("options") or {}).items() if not k.startswith("_")}
         files = data.pop("files", [])

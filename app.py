@@ -825,10 +825,17 @@ class Api:
         if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values"):
             return {"error": "알 수 없는 예외 종류"}
         r = A.remove_exception(kind, ident)
+        rescanned = 0
         if not self._scanner.running and self._scanner.files:
-            targets = [f["index"] for f in self._scanner.files if f["status"] == "excepted" or f.get("fp_count")]
+            # '개인정보 맞음' 해제는 확인이 붙은 파일을, 예외·오탐 해제는 예외·오탐이 있는 파일을 다시 검사 (3차 검토 B-2)
+            ok_kind = kind.startswith("ok_")
+            targets = [f["index"] for f in self._scanner.files
+                       if (f.get("ok_count") if ok_kind else (f["status"] == "excepted" or f.get("fp_count")))]
             if targets:
                 self._scanner.rescan(targets)
+                rescanned = len(targets)
+            self._persist()                       # 해제가 지난 결과 보관에도 남게
+        r["rescanned"] = rescanned
         r["summary"] = self._scanner.summary() if self._scanner.files else None
         return r
 

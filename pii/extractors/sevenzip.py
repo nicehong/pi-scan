@@ -147,7 +147,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                   "--", path], TIMEOUT_EXTRACT)
         if r.returncode >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
-        root = os.path.realpath(out)
+        out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z 의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
             if zres and pos > 0:
@@ -159,7 +159,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 prog(frac=pos / len(chosen), text=f"{pos + 1}/{len(chosen)}", where=inner)
                 inner_settings = dict(settings, _progress=scaled_progress(prog, pos, len(chosen), f"{pos + 1}/{len(chosen)}", inner))
             tmp = os.path.realpath(os.path.join(out, raw))
-            if not tmp.startswith(root + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
+            if not tmp.startswith(out_real + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
                 note(inner, "꺼내지 못함")
                 continue
             try:
@@ -191,7 +191,10 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if top and state["scanned"] == 0 and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
     finally:
+        from ..tempfiles import OWNER
         for dirpath, _, names in os.walk(tmpdir):      # 남은 파일도 덮어써 지움
             for n in names:
+                if dirpath == tmpdir and n == OWNER:
+                    continue                            # 주인 표시는 폴더와 함께 마지막에 — 덜 지워지면 다음 실행이 주인을 알아야 함 (B-4)
                 _shred(os.path.join(dirpath, n))
         shutil.rmtree(tmpdir, ignore_errors=True)

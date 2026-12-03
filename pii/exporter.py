@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import re
 import json
 import time
@@ -212,11 +213,22 @@ def export_pdf(scanner, path: str):
 EXPORTERS = {"xlsx": export_xlsx, "csv": export_csv, "json": export_json, "pdf": export_pdf}
 
 
-def export(scanner, path: str, fmt: str | None = None) -> str:
-    fmt = (fmt or path.rsplit(".", 1)[-1]).lower()
+def check_export_path(path: str, fmt: str | None = None) -> tuple:
+    """저장 경로를 검사 전에 확인한다 (3차 검토 B-5): 형식(.xlsx·.csv·.json·.pdf)과 저장할 폴더가 있는지.
+    형식은 파일 이름의 확장자로만 본다 — 전에는 'C:\\v1.0\\result' 의 '0\\result' 를 형식으로 오인했음."""
+    ext = os.path.splitext(os.path.basename(path))[1].lower().lstrip(".")
+    fmt = (fmt or ext).lower()
     if fmt not in EXPORTERS:
-        raise ValueError(f"지원하지 않는 형식: {fmt}")
+        raise ValueError(f"지원하지 않는 결과 파일 형식입니다: {fmt or '(확장자 없음)'} (.xlsx, .csv, .json, .pdf 중 하나)")
     if not path.lower().endswith("." + fmt):
         path += "." + fmt
+    parent = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(parent):
+        raise FileNotFoundError(f"결과를 저장할 폴더가 없습니다: {parent}")
+    return path, fmt
+
+
+def export(scanner, path: str, fmt: str | None = None) -> str:
+    path, fmt = check_export_path(path, fmt)
     EXPORTERS[fmt](scanner, path)
     return path

@@ -1152,12 +1152,12 @@ const typeCat = (id) => ((S.info.catalog.find((t) => t.id === id) || {}).categor
 const groupOn = () => S.groupPref !== false;
 function filtersHtml(opt = {}) {
   return `<div class="filters${opt.sticky ? " sticky" : ""}">
+    ${opt.sort ? `<label class="sr" for="fSort">정렬</label><select id="fSort" title="검출을 보여 주는 순서"><option value="">위치 순 (파일 앞에서부터)</option><option value="risk" ${S.fileOrder === "risk" ? "selected" : ""}>위험도 순 (높은 것부터)</option></select>` : ""}
     <label class="sr" for="fRisk">위험도</label><select id="fRisk" title="개인정보 분류에 따른 위험도로 거릅니다 (A 고유식별정보·B 금융·인증정보·C 일반 개인정보)"><option value="">모든 위험도</option>${RISK_OPTS.map(([v, l]) => `<option value="${v}" ${S.pane.risk === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fGrade">등급</label><select id="fGrade"><option value="">모든 등급</option>${["sure", "likely", "suspect"].map((g) => `<option value="${g}" ${S.pane.grade === g ? "selected" : ""}>${GRADE[g][0]} ${GRADE[g][1]}</option>`).join("")}</select>
     <label class="sr" for="fReview">검토</label><select id="fReview" title="사람이 검토한 결과로 거릅니다"><option value="">모든 검토 결과</option>${[["todo", "검토 전"], ["ok", "개인정보 맞음(확인함)"], ["fp", "오탐"]].map(([v, l]) => `<option value="${v}" ${S.pane.review === v ? "selected" : ""}>${l}</option>`).join("")}</select>
     <label class="sr" for="fText">검색</label><input id="fText" type="search" placeholder="위치·파일 이름 검색" value="${esc(S.pane.text)}">
     ${opt.noGroup ? "" : `<label class="check small" title="같은 파일·같은 항목·같은 값을 한 줄로 모읍니다"><input type="checkbox" id="fGroup" ${S.pane.group ? "checked" : ""}> 같은 값 묶어 보기</label>`}
-    ${opt.sort ? `<label class="sr" for="fSort">정렬</label><select id="fSort" title="검출을 보여 주는 순서"><option value="">위치 순 (파일 앞에서부터)</option><option value="risk" ${S.fileOrder === "risk" ? "selected" : ""}>위험도 순 (높은 것부터)</option></select>` : ""}
     ${opt.byFile ? `<label class="check small" title="파일마다 머리줄을 두고 그 아래에 검출을 모읍니다. [파일 위치]는 파일마다 한 번 (끄면 위험도 순 한 줄 목록, [파일 위치]는 줄을 펼쳤을 때)"><input type="checkbox" id="fByFile" ${S.byFile !== false ? "checked" : ""}> 파일별로 묶기</label>` : ""}
     ${opt.foldAll ? `<button class="btn sm" data-foldall title="펼친 파일을 모두 접습니다">모두 접기</button>` : ""}</div>`;
 }
@@ -1259,7 +1259,7 @@ async function renderAllPane() {
 async function renderFilePane(index) {
   const f = S.files.find((x) => x.index === index);
   if (!f) { S.sel = "summary"; return renderPane(); }
-  const st = { detected: "검출", need_check: "확인 필요", cannot: "검사 못함", clean: "미검출" }[f.status];
+  const st = { detected: "검출", need_check: "확인 필요", cannot: "검사 못함", clean: "미검출", excepted: "예외", removed: "조치 완료" }[f.status] || "";   // 3차 검토 B-1
   const tags = (f.is_pii_file ? `<span class="tag warn" title="${esc(f.pii_file_reason || "")}">개인정보파일 가능성</span>` : "") +
     (f.sensitive.length ? `<span class="tag danger">민감정보 동반: ${esc(f.sensitive.join(", "))}</span>` : "");
   const head = `<div class="pane-head"><div class="ttl">
@@ -1453,7 +1453,8 @@ function watchEncrypt(nFiles) {
         const i = s.info, pct = Math.min(100, Math.floor((i.done / Math.max(1, i.total)) * 100));
         $("encBar").querySelector("i").style.width = pct + "%"; $("encBar").setAttribute("aria-valuenow", String(pct));
         $("encPct").textContent = pct + "%";
-        $("encCount").textContent = `파일 ${fmt(i.files_done)} / ${fmt(i.files_total)} · 작업량 ${fmtBytes(i.done / 3)} / ${fmtBytes(i.total / 3)}`;
+        const mult = i.steps || 4;              // 원본 크기의 몇 배 작업인지는 엔진이 알려 줌 (3차 검토 B-3 — D-123 뒤 3으로 나누던 회귀)
+        $("encCount").textContent = `파일 ${fmt(i.files_done)} / ${fmt(i.files_total)} · 작업량 ${fmtBytes(i.done / mult)} / ${fmtBytes(i.total / mult)}`;
         const k = order.indexOf(i.stage);
         document.querySelectorAll("#encSteps span").forEach((sp, j) => { sp.classList.toggle("on", j === k); sp.classList.toggle("past", k >= 0 && j < k); });
         $("encFile").textContent = i.name ? `${i.stage_label}: ${i.name}` : (i.stage_label || "");
@@ -1522,7 +1523,9 @@ $("setBody").addEventListener("click", async (e) => {
   const r = await call("remove_exception", b.dataset.unex, b.dataset.ident);
   if (r.error) return toast(r.error);
   if (r.summary) { S.summary = r.summary; await refreshFiles(true); renderSummaryBar(); }
-  toast("예외를 해제했습니다. 해당 파일을 다시 검사했습니다", 3500);
+  // 실제로 다시 검사했을 때만 그렇게 알림 (3차 검토 B-2)
+  const label = String(b.dataset.unex || "").startsWith("ok_") ? "'개인정보 맞음' 확인을 해제했습니다" : "예외를 해제했습니다";
+  toast(label + (S.scanning ? " (지금 검사가 끝난 뒤 다음 검사부터 적용됩니다)" : r.rescanned ? ` — 파일 ${fmt(r.rescanned)}개를 다시 검사했습니다` : ""), 3500);
   loadExceptions();
 });
 

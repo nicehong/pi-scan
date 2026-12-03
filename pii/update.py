@@ -95,9 +95,8 @@ def load_state() -> dict:
 def save_state(s: dict):
     from .settings import data_dir
     try:
-        os.makedirs(data_dir(), exist_ok=True)
-        with open(_state_path(), "w", encoding="utf-8") as fh:
-            json.dump(s, fh, ensure_ascii=False)
+        from .settings import write_private
+        write_private(_state_path(), json.dumps(s, ensure_ascii=False).encode("utf-8"))   # 600·원자적 (3차 검토 S-3)
     except OSError:
         pass
 

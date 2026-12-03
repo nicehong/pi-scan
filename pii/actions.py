@@ -548,7 +548,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     zip 을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
 
     progress(info): 진행 알림 — {"stage", "stage_label", "name", "done", "total", "files_done", "files_total"}.
-      done/total 은 바이트 기준 작업량(압축 + 검증 + 원본 삭제 = 파일 크기의 3배)이다 (BACKLOG B-02).
+      done/total 은 바이트 기준 작업량(압축 + 검증 + 원본 다시 확인 + 원본 삭제 = 파일 크기의 4배, steps=4)이다 (BACKLOG B-02, D-123).
     cancel(): True 를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip 을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
     반환: [{"path", "ok", "zip"|"error", "cancelled"?}]"""
@@ -562,7 +562,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     real = {p: os.path.getsize(long_path(p)) for p in paths}
     sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
     # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123 에서 '다시 확인' 추가)
-    st = {"done": 0, "total": 4 * sum(sizes.values()), "files_done": 0, "files_total": len(paths),
+    st = {"done": 0, "total": 4 * sum(sizes.values()), "steps": 4, "files_done": 0, "files_total": len(paths),
           "stage": "compress", "name": ""}
     last = [0.0]
 
