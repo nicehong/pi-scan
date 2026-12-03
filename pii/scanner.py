@@ -1685,6 +1685,9 @@ class Scanner:
                 opts = dict(opts, _pdf_pages={zi})
             if zj >= 0:                                 # 압축·첨부 안의 PDF 쪽·동영상 화면
                 opts = dict(opts, _pdf_pages={zj}, _video_at=zj)
+            elif ext in ARCHIVE_EXT:
+                # 압축 안의 압축: 검출 위치로 가는 길의 파일·그 쪽만 다시 읽음 (D-130 — 전에는 안쪽 압축 전체를 다시 읽음)
+                opts = dict(opts, _reveal_loc=x["location"])
         elif video and not old_count:
             opts = dict(opts, video_frames=False)       # 부가 정보·자막 검출: 화면 글자 인식 없이 (D-93)
         try:
@@ -1696,6 +1699,9 @@ class Scanner:
                 scope += 1
                 if zj >= 0:
                     hit = seg.zj == zj and seg.record_id == want
+                elif container and zi >= 0 and " › " in (getattr(seg, "member", None) or ""):
+                    # 압축 안의 압축: 건너뛴 파일이 있어 이어 센 번호가 검사 때와 다름 → 위치(아래)와 값 지문으로 맞춤 (D-130)
+                    hit = True
                 elif container and zi >= 0:
                     # 안의 파일마다 센 번호. 쪽·화면 표시가 있는 검사 단위는 예전 결과(그 안에서 모두 센 번호)와도 맞춰 봄
                     hit = (seg.record_id == want) if seg.zj < 0 else (scope == want)

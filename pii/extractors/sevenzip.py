@@ -67,7 +67,7 @@ def list_members(path: str) -> list:
 
 def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
-    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive, relabel
+    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive, relabel, reveal_pick
     from .protect import check_protected
     report = settings.get("_zip_report")
     top = state is None
@@ -107,6 +107,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         inner = it["path"].replace("\\", "/")
         ext = os.path.splitext(inner)[1].lower()
         nested = ext in ARCHIVE_EXT
+        if reveal_pick(settings, depth, prefix, inner, ext) is None:
+            continue                                     # [검출 값 보기]: 검출 위치로 가는 길이 아닌 파일 (D-130)
         if ext not in EXTRACTORS and not nested:
             if ext in VIDEO_EXT:
                 note(inner, "동영상 — 내용은 검사하지 않음")
@@ -153,7 +155,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             if zres and pos > 0:
                 yield resume_marker({"kind": "zip", "next": k, "total": tot_at[k], "rep": rep_at[k],
                                      "scanned": state["scanned"]})
-            inner_settings = settings
+            inner_settings = dict(settings, **(reveal_pick(settings, depth, prefix, inner, ext) or {}))
             if prog is not None:
                 from ..scanner import scaled_progress
                 prog(frac=pos / len(chosen), text=f"{pos + 1}/{len(chosen)}", where=inner)

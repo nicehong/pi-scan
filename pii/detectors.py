@@ -973,7 +973,20 @@ NAME_HEADER = re.compile(r"성명|이름|고객명|성함|신청인|보호자|�
 NOT_PERSON_HEADER = re.compile(r"(파일|폴더|기관|회사|업체|법인|단체|사업|과제|제품|상품|품목|항목|프로그램|시스템|서버|도메인|변수|필드|"
                                r"시트|표|문서|양식|서식|부서|팀|학교|은행|지점|기업|브랜드|모델|장비|자산|계정|그룹|역할|권한|코드|"
                                r"과목|강좌|행사|프로젝트|앱|사이트|메뉴|화면|테이블|컬럼|열|칼럼|태그|카테고리|분류|지역|도시|국가)\s*(명|이름)")
-PASSWORD_HEADER = re.compile(r"비밀번호|패스워드|password|passwd|pwd", re.I)
+PASSWORD_HEADER = re.compile(r"비밀번호|패스워드|password|passwd|pwd|^\s*PW\s*$", re.I)
+# '비밀번호 찾기'·'비밀번호 변경 방법'처럼 설명·기능을 적는 열은 비밀번호 열이 아님 (D-129)
+NOT_PASSWORD_HEADER = re.compile(r"찾기|분실|변경|재설정|설정|수정|초기화|방법|안내|절차|정책|규칙|설명|여부|주기|기한|화면|페이지|"
+                                 r"기능|메뉴|버튼|단추|입력란|오류|실패|만료|조건|항목", re.I)
+# 비밀번호처럼 생긴 값: 띄어쓰기 없음, 4~64글자, 한글만으로 된 말('없음'·'미설정')이 아님 (D-129)
+_PW_CELL = re.compile(r"\S{4,64}")
+
+
+def _password_cell(hdr: str, val: str) -> bool:
+    if not PASSWORD_HEADER.search(hdr) or NOT_PASSWORD_HEADER.search(hdr):
+        return False
+    if not _PW_CELL.fullmatch(val) or re.fullmatch(r"[*●•]+", val):
+        return False
+    return not re.fullmatch(r"[가-힣.,·]+", val)
 OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
 
 
@@ -990,7 +1003,7 @@ def header_cells(text: str, cells) -> list:
         if NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr) and is_korean_name(val):
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
-        elif PASSWORD_HEADER.search(hdr) and len(val) >= 4 and not re.fullmatch(r"[*●•]+", val):
+        elif _password_cell(hdr, val):
             out.append(("password", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], "****"))
         elif OTHER_ID_HEADER.search(hdr) and re.fullmatch(r"[A-Za-z0-9-]{6,14}", val) and sum(c.isdigit() for c in val) >= 4:
             out.append(("other_id", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'"], mask_keep(val, 2, 2)))

@@ -15,6 +15,7 @@ seg.zidx(안의 몇 번째 파일)를 붙인다. settings['_zip_members'](번호
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -95,6 +96,23 @@ def relabel(seg, k: int, root: bool, state: dict, ext: str):
 
 
 
+def reveal_pick(settings: dict, depth: int, prefix: str, inner: str, ext: str):
+    """[검출 값 보기]에서 압축 안의 압축을 다시 읽을 때 (D-130): 검출 위치(settings['_reveal_loc'])로 가는 길에 있는
+    파일만 읽고, 그 파일이 PDF면 그 쪽만 읽는다. 전에는 안쪽 압축 전체(모든 쪽 글자 인식)를 다시 읽어 수 분 걸렸다.
+    돌려주는 값: None = 이 파일은 건너뜀, 아니면 이 파일에 더할 설정(dict). 힌트가 없거나 맨 바깥이면 {} (그대로)."""
+    loc = settings.get("_reveal_loc")
+    if not loc or depth < 1:
+        return {}
+    here = prefix + inner + SEP
+    if not loc.startswith(here):
+        return None
+    if ext == ".pdf":
+        m = re.match(r"(?:약 )?(\d+)쪽", loc[len(here):])
+        if m:
+            return {"_pdf_pages": {int(m.group(1)) - 1}}
+    return {}
+
+
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     """압축 형식에 맞는 꺼내기: zip은 Python, 7z·rar는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
     if os.path.splitext(path)[1].lower() == ".zip":
@@ -168,6 +186,11 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             inner = member_name(info)
             ext = os.path.splitext(inner)[1].lower()
             nested = ext in ARCHIVE_EXT
+            pick = reveal_pick(settings, depth, prefix, inner, ext)
+            if pick is None:
+                continue                                 # [검출 값 보기]: 검출 위치로 가는 길이 아닌 파일 (D-130)
+            if pick:
+                inner_settings = dict(inner_settings, **pick)
             if ext not in EXTRACTORS and not nested:
                 if ext in VIDEO_EXT:
                     note(inner, "동영상 — 내용은 검사하지 않음")
