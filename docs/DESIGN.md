@@ -369,6 +369,8 @@ pi-scan/
 - HWP(구형)는 생성이 어려우므로 사용자가 직접 만든 샘플을 `tests/fixtures/manual/`에 넣어 검사하는 절차를 README에 적는다
 
 ### 10.2 정확도 기준
+> 이 기준과 `tests/accuracy.py` 결과(A 재현율·A·B 정밀도·위치 정확도 100% 등)는 **합성 시료(`tests/make_samples.py`, 정답 `answers.json`) 기준**이다. 실제 기관 업무 자료의 탐지 정확도로 해석하지 않는다. 실제에 가까운 자료로 재는 계획은 `docs/ACCURACY_PLAN.md` (D-123 ⑪).
+
 | 지표 | 기준 |
 |---|---|
 | 분류 A 재현율(놓치지 않는 비율) | 99% 이상 |
