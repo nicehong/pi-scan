@@ -114,7 +114,8 @@ class Ctx:
 
     def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
                 before: int = 30, after: int = 10) -> Optional[str]:
-        cache_key = (type_id, len(keywords))
+        # 키워드 목록 자체로 구분 (D-133 — 전에는 개수로만 구분해 같은 항목·같은 개수의 다른 목록이 섞일 수 있었음)
+        cache_key = (type_id, keywords if isinstance(keywords, tuple) else tuple(keywords))
         pairs = self._kw_pairs.get(cache_key)
         if pairs is None:
             kws = list(keywords) + list(self.custom.get(type_id, []))
@@ -604,6 +605,8 @@ def check_vehicle(m, ctx):
         # 두 자리 차종 분류기호 '00'(D-89), 0으로 시작하는 세 자리 차종기호, 일련번호 '0000'은 등록번호판이 아님 (D-132)
         return None
     kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
+    if not kw and not raw[len(head)].strip():
+        return None   # '12 가 3456'처럼 숫자와 글자 사이를 띄운 꼴은 '차량' 문맥이 있을 때만 (D-133)
     if not kw and _VEHICLE_BAD_TAIL.match(ctx.text, m.end()) is not None:
         return None   # '101호 1200만원'·'302호 2026년'·'12조 2026년'처럼 호실·조문 뒤 연도·금액·인원 제외 (D-132)
     ev = ["번호판 형식"]
@@ -1057,7 +1060,7 @@ TYPES: list[TypeDef] = [
             re.compile(NB + r"(?:(?:19|20)\d{2}\s?[.\-/]\s?\d{1,2}\s?[.\-/]\s?\d{1,2}\.?|(?:19|20)\d{2}년\s?\d{1,2}월\s?\d{1,2}일|\d{6})" + NA),
             check_birth),
     TypeDef("vehicle", "차량번호", "C", 11, ("차량",),
-            re.compile(r"(?<![0-9A-Za-z-])\d{2,3}[" + VEHICLE_CHARS + r"]\s?\d{4}(?![0-9])"),
+            re.compile(r"(?<![0-9A-Za-z-])\d{2,3}\s?[" + VEHICLE_CHARS + r"]\s?\d{4}(?![0-9])"),
             check_vehicle),
     TypeDef("address", "주소", "C", 12, ("주소",),
             re.compile(r"(?P<head>(?:" + SIDO + r")\s+[가-힣]{1,6}(?:시|군|구)\s+(?:[가-힣]{1,6}(?:구|읍|면)\s+)?)"
@@ -1067,7 +1070,10 @@ TYPES: list[TypeDef] = [
             re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS) + r")[ \t]*[:：]?[ \t]*(?P<val>[가-힣]{2,4})(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
     TypeDef("password", "비밀번호", "B", 14, ("비밀번호",),
-            re.compile(r"(?<![A-Za-z0-9_가-힣])(?P<kw>비밀번호|패스워드|(?i:password|passwd|pwd)|PW)\s*[:=]\s*(?P<val>\S{4,})"),
+            # '초기비밀번호'·'DB_PASSWORD'처럼 앞에 붙은 글자는 허용, 짧은 'pwd'·'PW'만 영문·숫자 낱말 가운데를 뺌 (D-133).
+            # 'reset_password = false'·'mypwd = /app/v1' 같은 코드 값은 check_password 의 값 거르기가 막음 (D-132)
+            re.compile(r"(?P<kw>비밀번호|패스워드|(?i:password|passwd)|(?<![A-Za-z0-9])(?i:pwd)|(?<![A-Za-z0-9])PW)"
+                       r"\s*[:=]\s*(?P<val>\S{4,})"),
             check_password, needs_digit=False, group="val"),
     TypeDef("other_id", "기타 식별번호", "C", 15, OTHER_ID_KW,
             re.compile(r"(?P<kw>" + _kwpat(OTHER_ID_KW) + r")(?:번호)?\s*[:：]?\s*(?P<val>(?<![A-Za-z0-9-])[A-Za-z0-9-]{6,14})(?![A-Za-z0-9-])"),
