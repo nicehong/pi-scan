@@ -535,6 +535,17 @@ def _load_exceptions() -> dict:
 
 
 # ------------------------------------------------------------------ 검사 관리자(주 프로세스)
+
+def cleanup_after_kill(pids, since: float):
+    """중지로 끝낸 작업자의 임시 폴더만 덮어써 지운다 (D-123 ④). 전에는 '이번 검사 시작 뒤에 만든 폴더'를 모두 지워
+    함께 실행 중인 다른 PI-Scan 의 압축 해제 폴더까지 지울 수 있었음. 결과 수는 기록(파일 이름은 남기지 않음)."""
+    from .tempfiles import cleanup_owned
+    r = cleanup_owned(pids, since)
+    if r["dirs"]:
+        log.info("scan: 끝낸 작업자 임시 폴더 %d개 정리 — 덮어쓴 뒤 지움 %d · 덮어쓰지 못하고 지움 %d · 남음 %d",
+                 r["dirs"], r["ok"], r["unwiped"], r["left"])
+    return r
+
 class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
@@ -907,6 +918,7 @@ class Scanner:
             groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
             gid_seq = itertools.count()
             killed = False
+            killed_pids: list = []         # 중지로 끝낸 작업자 — 그들의 임시 폴더만 정리 (D-123 ④)
 
             def path_of(job):
                 return groups[job[0]]["path"] if isinstance(job, tuple) else job
@@ -1010,6 +1022,7 @@ class Scanner:
                         killed = True
                         for proc in list(getattr(ex, "_processes", {}).values()):
                             try:
+                                killed_pids.append(proc.pid)
                                 proc.terminate()
                             except Exception:
                                 pass
@@ -1087,8 +1100,7 @@ class Scanner:
                 self.cur_files = live_files(time.time())
                 tick()
         if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
-            from .extractors.archive import cleanup_leftovers
-            cleanup_leftovers(self.started_at)
+            cleanup_after_kill(killed_pids, self.started_at)
 
     def _add(self, res: dict):
         self.partials.pop(res.get("path"), None)   # 끝까지 읽은 파일 — 멈춘 자리는 필요 없음

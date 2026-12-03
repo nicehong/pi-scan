@@ -10,6 +10,9 @@ import os
 import shutil
 import tempfile
 import time
+import logging
+
+log = logging.getLogger("pi-scan")
 
 PREFIX = "piscan_"
 OWNER = ".owner"
@@ -65,12 +68,50 @@ def _owner(d: str):
         return None
 
 
-def wipe_dir(d: str):
+def wipe_dir(d: str) -> dict:
+    """폴더 안 파일을 덮어써 지우고 폴더를 지운다. 결과 수를 돌려준다 (D-123 ③):
+    {"ok": 덮어쓴 뒤 지움, "unwiped": 지웠지만 덮어쓰지 못함, "left": 지우지 못하고 남음}. 남으면 폴더도 남겨 다음 실행 때 다시 정리."""
     from .extractors.archive import _shred
+    res = {"ok": 0, "unwiped": 0, "left": 0}
     for dirpath, _, files in os.walk(d):
         for f in files:
-            _shred(os.path.join(dirpath, f))
-    shutil.rmtree(d, ignore_errors=True)
+            if dirpath == d and f == OWNER:
+                continue                          # 주인 표시는 덮어쓰지 않고 맨 끝에 폴더와 함께 지움 — 정리가 덜 되면 다음 실행이 주인을 알아야 함
+            r = _shred(os.path.join(dirpath, f))
+            res["ok" if r == "ok" else "unwiped" if r == "deleted_unwiped" else "left"] += 1
+    if not res["left"]:
+        shutil.rmtree(d, ignore_errors=True)
+    if res["unwiped"] or res["left"]:
+        log.warning("임시 폴더 정리: 덮어쓴 뒤 지움 %d · 덮어쓰지 못하고 지움 %d · 남음 %d", res["ok"], res["unwiped"], res["left"])
+    return res
+
+
+def cleanup_owned(pids, since: float = 0.0) -> dict:
+    """이번 검사에서 끝낸 작업자(pids)가 만든 임시 폴더만 정리한다 (D-123 ④). 주인이 아직 살아 있으면 건드리지 않음 —
+    다른 PI-Scan(또는 그 작업자)이 쓰는 폴더는 주인 번호가 달라 대상이 아님. 남으면 다음 실행의 cleanup_orphans 가 다시 정리."""
+    pids = {int(p) for p in pids if p}
+    total = {"dirs": 0, "ok": 0, "unwiped": 0, "left": 0}
+    base = tempfile.gettempdir()
+    try:
+        names = [n for n in os.listdir(base) if n.startswith(PREFIX)]
+    except OSError:
+        return total
+    for n in names:
+        d = os.path.join(base, n)
+        owner = _owner(d)
+        if owner is None or owner not in pids:
+            continue
+        for _ in range(20):                       # 끝낸 작업자가 완전히 사라질 때까지 잠깐 기다림
+            if not pid_alive(owner):
+                break
+            time.sleep(0.1)
+        else:
+            continue
+        r = wipe_dir(d)
+        total["dirs"] += 1
+        for k in ("ok", "unwiped", "left"):
+            total[k] += r[k]
+    return total
 
 
 def cleanup_orphans(now: float | None = None) -> int:

@@ -19,6 +19,9 @@ import secrets
 import shutil
 import tempfile
 import zipfile
+import logging
+
+log = logging.getLogger("pi-scan")
 
 from .base import CannotScan, resume_marker
 
@@ -38,7 +41,12 @@ def member_name(info: zipfile.ZipInfo) -> str:
         return info.filename
 
 
-def _shred(path: str):
+def _shred(path: str) -> str:
+    """꺼낸 임시 파일을 무작위 값으로 덮어쓰고(디스크 반영 fsync) 지운다. 결과를 구분해 돌려준다 (D-123 ③):
+    'ok' 덮어쓴 뒤 지움 · 'deleted_unwiped' 지웠지만 덮어쓰기가 실패하거나 일부만 됨 · 'left' 지우지 못하고 남음.
+    덮어쓰기를 다 못 한 파일을 '안전하게 지웠다'고 하지 않는다. SSD·일부 파일 시스템은 덮어쓰기만으로 물리적 완전 삭제가
+    보장되지 않는다(내부 재배치·저널·스냅숏)."""
+    wiped = False
     try:
         size = os.path.getsize(path)
         with open(path, "r+b", buffering=0) as fh:
@@ -47,12 +55,22 @@ def _shred(path: str):
                 n = min(left, 1 << 20)
                 fh.write(secrets.token_bytes(n))
                 left -= n
-        os.remove(path)
+            fh.flush()
+            os.fsync(fh.fileno())
+        wiped = True
     except OSError:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        pass
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        log.warning("임시 파일을 지우지 못함 — 다음 실행 때 다시 정리")      # 경로는 남기지 않음(안의 파일 이름이 개인정보일 수 있음)
+        return "left"
+    if not wiped:
+        log.warning("임시 파일을 덮어쓰지 못하고 지움(덮어쓰기 실패·일부만 기록)")
+        return "deleted_unwiped"
+    return "ok"
 
 
 def hinted_ext(ext: str) -> bool:
@@ -75,24 +93,6 @@ def relabel(seg, k: int, root: bool, state: dict, ext: str):
     return seg
 
 
-def cleanup_leftovers(since: float):
-    """중지로 끝낸 작업자가 지우지 못한 임시 폴더(piscan_*)를 덮어써 지운다 — 이번 검사 시작 뒤에 만든 것만 (D-92)."""
-    base = tempfile.gettempdir()
-    try:
-        names = [n for n in os.listdir(base) if n.startswith("piscan_")]
-    except OSError:
-        return
-    for n in names:
-        d = os.path.join(base, n)
-        try:
-            if not os.path.isdir(d) or os.path.getmtime(d) < since - 1:
-                continue
-        except OSError:
-            continue
-        for dirpath, _, files in os.walk(d):
-            for f in files:
-                _shred(os.path.join(dirpath, f))
-        shutil.rmtree(d, ignore_errors=True)
 
 
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
