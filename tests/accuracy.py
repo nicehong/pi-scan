@@ -43,7 +43,7 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
     by_rel = {os.path.relpath(f["path"], samples).replace(os.sep, "/"): f for f in sc.files}
     rep = {"a_expected": 0, "a_found": 0, "ab_reported": 0, "ab_correct": 0, "loc_expected": 0, "loc_ok": 0,
            "grade_mismatch": [], "missing": [], "extra": [], "status_errors": [], "fp_violations": [],
-           "other_errors": [], "ocr_line_diff": []}
+           "other_errors": [], "ocr_line_diff": [], "missing_ocr_old": []}
     for rel, exp in ans.items():
         f = by_rel.get(rel)
         if f is None:
@@ -87,6 +87,13 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
                 msg = f"{rel}: {e['type']} @ {e['loc']} ({e['grade']})"
                 if exp.get("ocr"):
                     msg += f" | 파일 상태={f['status']} {f['message']} | 검출={found} | OCR 결과={_ocr_lines(f['path'])}"
+                if exp.get("ocr") and (f.get("partial") or {}).get("reason") == "ocr_old":
+                    # 지원 최소 버전 아래 엔진(D-138): 사용자에게 '일부만 검사'로 이미 알린 파일 — 조용한 미탐과 나눠 따로 보고 (D-144)
+                    rep["missing_ocr_old"].append(msg)
+                    rep["loc_expected"] -= 1
+                    if cat == "A":
+                        rep["a_expected"] -= 1
+                    continue
                 rep["missing"].append(msg)
         if exp.get("exact", True):
             rep["extra"] += [f"{rel}: {x}" for x in remaining]
@@ -107,7 +114,8 @@ if __name__ == "__main__":
     r = evaluate(run())
     for k in ("a_recall", "ab_precision", "loc_accuracy"):
         print(f"{k}: {r[k]:.4f}")
-    for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors", "ocr_line_diff"):
+    for k in ("status_errors", "missing", "extra", "grade_mismatch", "fp_violations", "other_errors", "ocr_line_diff",
+              "missing_ocr_old"):
         print(f"[{k}] {len(r[k])}")
         for x in r[k][:15]:
             print("   ", x)

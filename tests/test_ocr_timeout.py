@@ -17,6 +17,7 @@ os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 
 from pii import settings as cfg  # noqa: E402
 from pii.scanner import scan_file  # noqa: E402
+from _ocr_env import engine_settings  # noqa: E402
 
 
 def _timeout(*a, **k):
@@ -67,7 +68,7 @@ class OcrTimeoutTest(unittest.TestCase):
         img = Image.new("RGB", (900, 120), "white")
         ImageDraw.Draw(img).text((10, 40), "TEL 010-5234-5678", fill="black")
         img.save(p)
-        r = scan_file(p, cfg.defaults())
+        r = scan_file(p, dict(cfg.defaults(), **engine_settings()))      # 낮은 엔진 환경 (D-144)
         self.assertNotIn("partial", r)
 
 

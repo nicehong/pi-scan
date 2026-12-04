@@ -16,6 +16,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 
 REAL = shutil.which("tesseract") or "/usr/bin/tesseract"
@@ -24,6 +25,7 @@ SKIP = os.name == "nt" or not os.path.isfile(REAL)
 from pii.extractors import binary  # noqa: E402
 from pii.scanner import scan_file  # noqa: E402
 from pii.settings import defaults  # noqa: E402
+from _ocr_env import ENGINE_OLD  # noqa: E402
 
 try:
     from PIL import Image, ImageDraw  # noqa: E402
@@ -72,6 +74,7 @@ class EngineDetection(unittest.TestCase):
         self.assertIn("Tesseract 4.1", res.get("message", ""))
         self.assertTrue(res["findings"], "글자 인식 결과는 그대로 나와야 함")
 
+    @unittest.skipIf(ENGINE_OLD, "설치된 엔진이 5.0 아래 — 경고가 나오는 것이 맞음(D-138, 앞 시험이 확인)")
     def test_current_engine_has_no_warning(self):
         res = self._scan(REAL)
         self.assertIsNone(res.get("partial"), res.get("partial"))
