@@ -69,6 +69,9 @@ def partial_message(res: dict):
     if pt.get("reason") == "ocr_timeout":
         head = (f"⚠ 일부만 검사 — 글자 인식 응답 없음 {pt['count']}번(보안 프로그램이 글자 인식을 멈췄을 수 있음), "
                 "그 화면·쪽은 검사하지 않음")
+    elif pt.get("reason") == "ocr_old":
+        head = (f"⚠ 일부만 검사 — 글자 인식 엔진 Tesseract {pt.get('version', '?')}는 지원 최소 버전(5.0) 아래: "
+                "이미지·스캔 속 글자가 빠지거나 틀릴 수 있음 (설치 안내 참고)")
     elif pt.get("reason") == "ocr_off":
         head = "⚠ 일부만 검사 — 검사 중 글자 인식을 꺼서 화면·쪽 속 글자는 읽지 않음"
     else:
@@ -371,7 +374,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
             res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
                             "ocr_failed": zip_stats.get("ocr_failed"), "ocr_timeouts": ocr_stats.get("timeouts", 0),
-                            "ocr_off": ocr_stats.get("off", 0),
+                            "ocr_off": ocr_stats.get("off", 0), "ocr_old": ocr_stats.get("old", ""),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
@@ -384,6 +387,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if ocr_stats.get("timeouts") and not res.get("partial"):
             # 글자 인식이 응답 없어 일부 화면·쪽·이미지를 읽지 못함 — '일부만 검사'로 (D-119 B1)
             res["partial"] = {"reason": "ocr_timeout", "count": ocr_stats["timeouts"]}
+        elif ocr_stats.get("old") and not res.get("partial"):
+            res["partial"] = {"reason": "ocr_old", "version": ocr_stats["old"]}      # 지원 최소 버전 아래 (D-138)
         elif ocr_stats.get("off") and not res.get("partial"):
             res["partial"] = {"reason": "ocr_off", "count": ocr_stats["off"]}          # 검사 중 사용자가 끔 (D-121)
         partial_message(res)
@@ -835,7 +840,7 @@ class Scanner:
         old = self._prev.get(p)
         if not old or old.get("status") in ("cannot", "removed") or "mtime_ns" not in old:
             return None
-        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off"):
+        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old"):
             return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
         try:
             st = os.stat(long_path(p))

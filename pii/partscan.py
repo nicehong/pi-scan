@@ -249,6 +249,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     cap = int(settings.get("max_findings_per_file", 2000))
     segs = scanned = 0
     report, findings, sens, rows, ocr_failed, timeouts, off = [], [], set(), {}, None, 0, 0
+    old_ver = ""
     for r in parts:
         info = r["_part"]
         segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
@@ -259,6 +260,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             rows[t] = rows.get(t, 0) + c
         timeouts += int(info.get("ocr_timeouts") or 0)
         off += int(info.get("ocr_off") or 0)
+        old_ver = old_ver or info.get("ocr_old") or ""        # 지원 최소 버전 아래 엔진 (D-138)
         if info.get("ocr_failed") and (ocr_failed is None or info["ocr_failed"][0] > ocr_failed[0]):
             ocr_failed = info["ocr_failed"]
         res["truncated"] = res["truncated"] or r["truncated"]
@@ -322,6 +324,10 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         if timeouts:
             res["ocr_timeouts"] = timeouts
         partial_message(res)
+    elif old_ver:                            # 지원 최소 버전 아래 글자 인식 엔진 (D-138)
+        from .scanner import partial_message
+        res["partial"] = {"reason": "ocr_old", "version": old_ver}
+        partial_message(res)
     return done(_finish(res, 0))
 
 
@@ -351,8 +357,8 @@ def gap_plan(old: dict):
     for i, z in enumerate(zp):
         members.append({k: (set(v) if isinstance(v, list) else v) for k, v in z["extra"].items()})
         info = z["res"].get("_part") or {}
-        if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0):
-            continue                                  # 이 묶음의 글자 인식이 빠짐 → 다시 검사
+        if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0) or info.get("ocr_old"):
+            continue                                  # 이 묶음의 글자 인식이 빠지거나 낮은 엔진 → 다시 검사
         pre[i] = z["res"]
     return members, pre
 

@@ -7,6 +7,7 @@ import threading
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -58,6 +59,33 @@ def tesseract_cmd(settings: dict) -> str:
     raise CannotScan("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)")
 
 
+ENGINE_MIN = (5, 0)            # 지원 최소 Tesseract 버전 (docs/PORTING_LINUX.md 3-3, D-138)
+_ENGINE_CACHE: dict = {}
+
+
+def engine_info(cmd: str) -> tuple:
+    """(버전 (주, 부) 또는 None, 설치된 언어 집합). 실행 파일마다 한 번만 묻는다 (D-138).
+    호출하는 쪽이 TESSDATA_PREFIX를 맞춰 둬야 언어 목록이 그 데이터 폴더 기준이 된다. 묻지 못하면 (None, 빈 집합)."""
+    if cmd in _ENGINE_CACHE:
+        return _ENGINE_CACHE[cmd]
+    ver, langs = None, frozenset()
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}      # CREATE_NO_WINDOW: 검은 창을 띄우지 않음
+    try:
+        r = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, **kw)
+        m = re.search(r"tesseract\s+(\d+)\.(\d+)", (r.stdout or "") + (r.stderr or ""))
+        if m:
+            ver = (int(m.group(1)), int(m.group(2)))
+        r = subprocess.run([cmd, "--list-langs"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, **kw)
+        lines = ((r.stdout or "") + (r.stderr or "")).splitlines()
+        langs = frozenset(x.strip() for x in lines[1:] if x.strip())    # 첫 줄은 '사용 가능한 언어 …' 안내
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _ENGINE_CACHE[cmd] = (ver, langs)
+    return ver, langs
+
+
 def ocr_lines(img, settings: dict) -> list[str]:
     try:
         import pytesseract
@@ -90,6 +118,11 @@ def ocr_lines(img, settings: dict) -> list[str]:
     if use:
         _env_enter(tessdata)
     try:
+        ver, langs = engine_info(cmd)
+        if langs and not {"kor", "eng"} <= langs:      # 언어 데이터가 없으면 글자를 읽지 못함 — 조용히 넘기지 않고 실패로 알림
+            raise CannotScan("한국어(kor)·영어(eng) 학습 데이터가 없음 — 이미지 속 글자를 읽을 수 없음 (설치 안내: docs/PORTING_LINUX.md)")
+        if ver is not None and ver < ENGINE_MIN and stats is not None:
+            stats["old"] = f"{ver[0]}.{ver[1]}"        # 지원 최소 버전 아래 — 검사는 계속하고 결과에 '일부만 검사'로 표시 (D-138)
         if settings.get("_test_ocr_timeout_w") and img.width == int(settings["_test_ocr_timeout_w"]):
             raise RuntimeError("Tesseract process timeout")     # 시험 전용: 글자 인식에 넘기는 폭(확대 뒤)이 이 값인 그림은 응답 없음 (D-137)
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
