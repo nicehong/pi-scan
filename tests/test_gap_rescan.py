@@ -19,11 +19,13 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 
 from pii import partscan  # noqa: E402
 from pii.scanner import Scanner  # noqa: E402
 from pii.settings import defaults  # noqa: E402
+from _ocr_env import engine_settings  # noqa: E402
 
 try:
     from PIL import Image, ImageDraw  # noqa: E402
@@ -58,7 +60,7 @@ def make_zip(folder: str, tag: str = "a") -> str:
 
 def scan(folder: str, prev=None, extra=None, workers: int = 3) -> Scanner:
     sc = Scanner()
-    s = dict(defaults(), workers=workers, **(extra or {}))
+    s = dict(defaults(), workers=workers, **engine_settings(), **(extra or {}))   # 낮은 엔진 환경 (D-144)
     sc.start([folder], s, previous=prev)
     sc.wait(600)
     return sc

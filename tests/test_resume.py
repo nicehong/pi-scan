@@ -17,6 +17,7 @@ os.environ["APPDATA"] = tempfile.mkdtemp()
 import app  # noqa: E402
 from pii import session_store  # noqa: E402
 from pii import settings as cfg  # noqa: E402
+from _ocr_env import engine_settings  # noqa: E402
 
 SAMPLES = os.path.join(ROOT, "tests", "samples")
 
@@ -45,7 +46,7 @@ class ResumeTest(unittest.TestCase):
         make_blank_video(os.path.join(cls.src, "zz_긴영상.mp4"), seconds=60)   # 끝나기 전에 멈출 시간을 줌
         s = cfg.defaults()
         # 긴 영상이 끝나기 전에 멈출 시간이 필요 — '같은 장면 빨리 넘기기'(D-116)를 켜면 이 시험 영상은 너무 빨리 끝남
-        s.update(workers=1, video_frame_interval=0.5, keep_last_result=True, video_adaptive=False)
+        s.update(workers=1, video_frame_interval=0.5, keep_last_result=True, video_adaptive=False, **engine_settings())
         cfg.save(s)
         # 시험 전용 _test_frame_sleep(설정 파일에는 저장되지 않음): 화면 경로(start_scan)는 설정 정리로 화면 간격이 2초가 되어
         # 60초 영상이 30장 → 화면마다 0.2초면 6초 넘게. 빠른 리눅스 시험 서버에서 2.5초 안에 끝나
@@ -181,7 +182,7 @@ class InFileResumeTest(unittest.TestCase):
 
     def run_case(self, folder, kind):
         s = cfg.defaults()
-        s.update(workers=1, keep_last_result=True, video_frame_interval=2)
+        s.update(workers=1, keep_last_result=True, video_frame_interval=2, **engine_settings())
         cfg.save(s)
         a = app.Api("browser")
         a.start_scan([folder], s)
