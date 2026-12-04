@@ -49,7 +49,7 @@
 
 ## 5. 시험 (고친 뒤 반드시)
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 462개, 2개 건너뜀)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 470개, 2개 건너뜀)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
@@ -61,12 +61,13 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
   python tools/ui_test.py 출력폴더                 # 개발용 브라우저 모드(Chromium). 다른 Chromium 을 쓰려면 PW_CHROMIUM_PATH
   ```
   Windows 빌드는 빌드한 프로그램의 실제 창으로 같은 시험을 돌리고, **실패하면 설치 파일을 올리지 않습니다.**
+- 리눅스 CI 의 Rocky 9 작업은 참고용이라 실패해도 전체 결과는 성공으로 나옵니다. **전체 결과만 보고 '통과'라고 적지 말고** 실행 요약의 'Rocky Linux 9 시험' 칸이나 경고를 확인하세요.
 - `ui/app.js` 를 고친 뒤 `node --check ui/app.js` 로 문법을 확인합니다.
 - 화면 확인용 실행: `python app.py --browser --port 8800 --no-open` (설정·결과는 `APPDATA` 를 임시 폴더로 바꿔서 실행하세요).
 
 ## 6. 기록
 - **진행**: `PROGRESS.md` 에 무엇을 고쳤는지, 재현 시험과 고치기 전·후 결과, 아직 확인하지 못한 환경을 적습니다. 맨 위 '현재 상태' 표도 최신으로 맞춥니다.
-- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-04 기준 D-156부터)로 한 줄 표를 추가합니다.
+- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-04 기준 D-157부터)로 한 줄 표를 추가합니다.
 - 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기

@@ -34,8 +34,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "realdoc"))
 import corpus  # noqa: E402
 from corpus import _digits, _fill, _luhn  # noqa: E402
 
+# tests/make_samples.py 와 같은 후보 (마지막: RHEL·Rocky 계열 google-noto-sans-cjk-ttc-fonts — 2026-12-04 Rocky CI)
 FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf",
-                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") if os.path.exists(p)), None)
+                         "C:/Windows/Fonts/gulim.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc") if os.path.exists(p)), None)
 
 # ------------------------------------------------------------------ 정답 종류
 # 비교표 주요 열 (A 제품 기본 패턴과 겹치는 것) / PI-Scan 전용 열
@@ -438,24 +440,45 @@ def _font(size):
     return ImageFont.truetype(FONT, size)
 
 
+_PDF_FONT = []
+
+
+def _pdf_font() -> str:
+    """PDF 한글 글꼴 이름 — reportlab 이 못 쓰는 글꼴(RHEL 계열 Noto Sans CJK .ttc 의 PostScript 윤곽선)이면
+    글꼴 파일이 필요 없는 내장 한글 CID 글꼴로 (tests/make_samples.py 와 같은 방식)"""
+    if _PDF_FONT:
+        return _PDF_FONT[0]
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFError, TTFont
+    name = "HYGothic-Medium"
+    try:
+        if FONT:
+            pdfmetrics.registerFont(TTFont("KR", FONT, subfontIndex=0) if FONT.lower().endswith(".ttc") else TTFont("KR", FONT))
+            name = "KR"
+    except TTFError:
+        pass
+    if name != "KR":
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+        pdfmetrics.registerFont(UnicodeCIDFont(name))
+    _PDF_FONT.append(name)
+    return name
+
+
 def w_pdf(path, doc, encrypt=None):
     from reportlab.lib.pagesizes import A4
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.pdfgen import canvas
-    if "KR" not in pdfmetrics.getRegisteredFontNames():
-        pdfmetrics.registerFont(TTFont("KR", FONT))
+    kr = _pdf_font()
     c = canvas.Canvas(path, pagesize=A4, encrypt=encrypt)
     c.setTitle(doc.title)
     y = 800
-    c.setFont("KR", 14)
+    c.setFont(kr, 14)
     c.drawString(50, y, doc.title)
     y -= 30
-    c.setFont("KR", 9.5)
+    c.setFont(kr, 9.5)
     for t in doc.texts():
         if y < 50:
             c.showPage()
-            c.setFont("KR", 9.5)
+            c.setFont(kr, 9.5)
             y = 800
         c.drawString(50, y, t.replace("|", "   ") if doc.fmt == "csv" else t)
         y -= 17

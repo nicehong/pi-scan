@@ -66,4 +66,25 @@ jobs:
       - name: 합성 샘플 만들기
         run: /opt/venv/bin/python tests/make_samples.py
       - name: 단위·통합 시험
-        run: /opt/venv/bin/python -m unittest discover -s tests -v
+        id: tests
+        shell: bash
+        run: |
+          set -o pipefail
+          /opt/venv/bin/python -m unittest discover -s tests -v 2>&1 | tee /tmp/rocky_tests.txt
+      # continue-on-error 라 전체 결과에는 실패가 드러나지 않음 — 실행 요약과 경고로 따로 보이게 (2026-12-04 외부 검토 3번)
+      - name: Rocky 시험 결과 요약
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Rocky Linux 9 (Tesseract 4.1, 참고용) 시험: ${{ steps.tests.outcome }}"
+            echo '```'
+            grep -E "^(FAIL|ERROR):|^Ran [0-9]+ tests|^(OK|FAILED)" /tmp/rocky_tests.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.tests.outcome }}" != "success" ]; then
+            echo "::warning title=Rocky 9 시험 실패(참고용)::$(grep -cE '^(FAIL|ERROR):' /tmp/rocky_tests.txt)건 — 실행 요약 참고"
+          fi
+      - name: 글자 인식 진단 (합성 시료를 엔진이 어떻게 읽었는지)
+        if: always()
+        run: /opt/venv/bin/python tools/ocr_probe.py tests/samples/08_신청서_스캔.png tests/samples/15_현장사진.jpg
