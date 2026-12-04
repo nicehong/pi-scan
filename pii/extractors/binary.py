@@ -42,6 +42,50 @@ def ocr_switched_off(settings: dict) -> bool:
     return False
 
 OCR_NOTE = "이미지 글자 인식(OCR) 결과"
+OCR_FIX_NOTE = "글자 인식 보정"
+
+# 글자 인식이 전화번호를 잘못 읽는 흔한 경우 (D-153, BMT 시료 3판 미탐 3건): 줄 길이를 바꾸지 않고 고친다(위치 정보 유지)
+# ① 지역·휴대전화 번호 첫 자리 0 을 6·8·O 로 읽음 — 고친 결과가 실제 번호대(02, 031~033, 041~044, 051~055, 061~064, 070, 010)일 때만
+# ② 번호 묶음 안에 빈칸 하나가 끼어듦 — 빈칸을 번호 끝으로 옮겨 붙인다 ('1 559' → '1559 ')
+_AREA = r"(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70|1[0O])"
+_FIX_LEAD = re.compile(r"(?<![0-9A-Za-z])[68O](?=" + _AREA + r"[-.)][ ]?\d{3,4}[-.][ ]?\d{4}(?!\d))")
+_FIX_SPACE = re.compile(r"(?<![0-9])(0\d{1,2}[-.)])(\d{1,4}) (\d{1,4})([-.])(\d{4})(?!\d)|(?<![0-9])(0\d{1,2}[-.)]\d{3,4}[-.])(\d{1,3}) (\d{1,3})(?![\d])")
+
+
+# 검출 시작 위치가 괄호 등 앞 글자에 잡힐 수 있어 고친 자리 구간은 두 글자 앞부터 잡는다
+class OcrLine(str):
+    """글자 인식 한 줄 — fixes: [(시작, 끝, 근거)] 고친 자리 (D-153)"""
+    fixes: list = []
+
+
+def ocr_fix(line: str) -> "OcrLine":
+    out = list(line)
+    fixes = []
+    for m in _FIX_LEAD.finditer(line):
+        out[m.start()] = "0"
+        if line[m.start() + 1:m.start() + 3] in ("1O",):
+            out[m.start() + 2] = "0"
+        fixes.append((max(0, m.start() - 2), m.start() + 13, f"{OCR_FIX_NOTE}(첫 자리 '{line[m.start()]}'→'0')"))
+    t = "".join(out)
+    for m in _FIX_SPACE.finditer(t):
+        if m.group(1) is not None:
+            a, b = m.group(2), m.group(3)
+            if not 3 <= len(a) + len(b) <= 4:
+                continue
+            st, en = m.start(2), m.end(5)
+            out[st:en] = list(a + b + m.group(4) + m.group(5) + " ")      # 빈칸은 번호 전체 끝으로
+            fixes.append((max(0, m.start() - 2), en, f"{OCR_FIX_NOTE}(번호 안 빈칸)"))
+            continue
+        else:
+            a, b = m.group(7), m.group(8)
+            if len(a) + len(b) != 4:
+                continue
+            st, en = m.start(7), m.end(8)
+        out[st:en] = list(a + b + " ")
+        fixes.append((max(0, m.start() - 2), en, f"{OCR_FIX_NOTE}(번호 안 빈칸)"))
+    r = OcrLine("".join(out))
+    r.fixes = fixes
+    return r
 
 
 # ------------------------------------------------------------------ OCR 공통
@@ -140,7 +184,7 @@ def ocr_lines(img, settings: dict) -> list[str]:
     finally:
         if use:
             _env_exit()
-    return [ln for ln in text.splitlines()]
+    return [ocr_fix(ln) for ln in text.splitlines()]     # 흔한 전화번호 오인식 보정 (D-153)
 
 
 _ENV_LOCK = threading.Lock()
@@ -303,7 +347,7 @@ def extract_image(path: str, settings: dict):
                 continue
             n += 1
             rid += 1
-            yield Segment(f"이미지 글자 {n}번째 줄", line, rid, "줄", notes=[(0, len(line), OCR_NOTE)])
+            yield Segment(f"이미지 글자 {n}번째 줄", line, rid, "줄", notes=[(0, len(line), OCR_NOTE)] + list(getattr(line, "fixes", [])))
     finally:
         img.close()
 
@@ -379,6 +423,7 @@ def extract_pdf(path: str, settings: dict):
                 seg.zidx = pno
                 if ocr:
                     seg.notes.append((0, len(ln), OCR_NOTE))
+                    seg.notes.extend(getattr(ln, "fixes", []))
                 yield seg
 
         for pno in range(n_pages):

@@ -318,6 +318,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 for s, e, note in seg.notes:
                     if s <= f.start < e + 1 and note not in f.evidence:
                         f.evidence.append(note)
+                if f.grade == "sure" and any(str(x).startswith("글자 인식 보정") for x in f.evidence):
+                    f.grade = "likely"                   # 글자 인식이 잘못 읽은 글자를 고친 값 — '확실'까지는 올리지 않음 (D-153)
+                    if GRADE_ORDER[f.grade] < min_order:
+                        continue
                 f.location, f.column = seg.locate(f.start, f.end)
                 f.record_id = seg.record_id
                 # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
