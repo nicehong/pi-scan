@@ -18,6 +18,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,10 @@ MAIN = [("rrn", "주민등록번호"), ("frn", "외국인등록번호"), ("drive
 EXTRA = [("name", "성명"), ("address", "주소"), ("birth", "생년월일"), ("vehicle", "차량번호"),
          ("password", "비밀번호"), ("other_id", "기타 식별번호")]
 # Privacy-i 기본 패턴에 있지만 PI-Scan 개인정보 종류가 아닌 것 — 따로 집계(개인정보 정답·오탐 계산에는 넣지 않음)
-AUX = [("corp", "법인등록번호"), ("bizno", "사업자등록번호"), ("health", "건강보험증번호")]
+AUX = [("corp", "법인등록번호"), ("bizno", "사업자등록번호"), ("health", "건강보험증번호"),
+       ("ip_other", "IP 주소(사람 연결 없음)")]
+# IP 는 같은 줄에 사람과 연결되는 문맥이 있을 때만 개인정보 정답, 그 밖(서버·내부망 주소)은 ※ 참고 (D-148, 사용자 승인 2026-12-04)
+IP_PERSON = re.compile(r"(?<![a-z])(?:user(?:name|id)?|uid|login|account)(?![a-z])|사용자|접속자|계정|성명|이름|아이디|로그인|회원")
 AUX_FILL = {"corp", "bizno"}
 TYPE_NAME = dict(MAIN + EXTRA + AUX)
 W = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
@@ -210,9 +214,14 @@ def fill(line: str, r: random.Random):
             out.append(v)
             if what in AUX_FILL:                 # 개인정보는 아니지만 Privacy-i 패턴이라 따로 센다
                 spans.append((what, start, start + len(v), v))
+            elif what == "privip":               # 내부망 주소 — ※ 사람 연결 없는 IP (D-148)
+                spans.append(("ip_other", start, start + len(v), v))
         pos = m.end()
     out.append(line[pos:])
-    return "".join(out).replace("{{", "{").replace("}}", "}"), spans
+    text = "".join(out)
+    if not IP_PERSON.search(text.lower()):       # 사람과 연결되는 문맥이 없는 줄의 IP 는 ※ 참고 (D-148)
+        spans = [("ip_other",) + s[1:] if s[0] == "ip" else s for s in spans]
+    return text.replace("{{", "{").replace("}}", "}"), spans
 
 
 # ------------------------------------------------------------------ 추가 문서 틀
@@ -987,6 +996,14 @@ def _add_big(key, path, spans, intent, fmt):
 
 
 # ------------------------------------------------------------------ PI-Scan 참고 검사
+def split_ip(found: int, ans_ip: int, ans_other: int):
+    """제품이 센 IP 개수 하나를 (사람 연결 IP, 그 밖 IP)로 나눈다 (D-148). 두 제품 모두 같은 규칙:
+    사람 연결 IP 정답까지 먼저, 남으면 그 밖 IP 정답까지, 그래도 남으면 IP 과탐."""
+    ip = min(found, ans_ip)
+    other = min(found - ip, ans_other)
+    return ip + (found - ip - other), other
+
+
 def reference_scan(base: str):
     os.environ.setdefault("APPDATA", tempfile.mkdtemp())
     from pii.scanner import Scanner
@@ -1059,6 +1076,9 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
         "- 가린 값(900101-1******, 010-****-1234)·바코드·주문번호·운송장번호·접수번호는 개인정보가 아닙니다(오탐 함정).",
         "- 법인등록번호·사업자등록번호는 개인정보가 아니지만 Privacy-i 기본 패턴이므로 '※' 열에 따로 셉니다(개인정보 합계·미탐·과탐에서 뺌).",
         "- 건강보험증번호(11자리, 형식은 추정)는 '※' 열에 따로 셉니다.",
+        "- IP 주소는 같은 줄에 사용자·계정·user= 등 사람과 연결되는 문맥이 있을 때만 정답입니다. 서버·내부망 주소는 '※ IP 주소(사람 연결 없음)' 열에 따로 셉니다.",
+        "  두 제품 모두 IP 개수를 하나로 내므로 같은 규칙으로 나눕니다: 사람 연결 IP 정답까지 먼저, 남으면 '사람 연결 없음' 정답까지, 그래도 남으면 IP 과탐.",
+        "  (개수로만 나누므로 어느 IP를 찾았는지는 확인하지 않음 — 두 제품 모두 같은 방향으로 유리하게 셈)",
         "- 2020년 10월 이후 출생자 주민등록번호는 옛 검증식에 맞지 않는 값만 넣었습니다(새 체계 지원 확인).",
         "- 암호 걸린 파일은 '열 수 없음'으로 알리면 정상이며 개수 정답은 0입니다(안쪽 개수는 정답 상세에 참고로 적음).",
         "- 이미지·스캔 PDF는 글자 인식 결과에 따라 차이가 날 수 있습니다.",
@@ -1275,6 +1295,11 @@ def main():
     ref, sec = (None, 0.0)
     if not a.no_reference:
         ref, sec = reference_scan(os.path.join(a.out, "BMT_시료"))
+        for rel, rf in ref.items():                   # PI-Scan 의 IP 개수도 Privacy-i 와 같은 규칙으로 나눔 (D-148)
+            ans = key.files.get(rel, {}).get("counts", {})
+            c = rf["counts"]
+            if c.get("ip"):
+                c["ip"], c["ip_other"] = split_ip(c["ip"], ans.get("ip", 0), ans.get("ip_other", 0))
         print(f"PI-Scan 참고 검사 {sec:.1f}초")
     meta = run_meta(a.seed, key)
     with open(os.path.join(a.out, "정답.json"), "w", encoding="utf-8") as fh:

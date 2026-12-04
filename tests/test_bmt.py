@@ -42,5 +42,30 @@ class AnswerKey(unittest.TestCase):
         self.assertFalse(set(trap.counts()) & {t for t, _ in mb.MAIN})
 
 
+class IpSplit(unittest.TestCase):
+    """IP 정답을 사람 연결 IP(정답)와 그 밖 IP(※ 참고)로 나눔 (D-148)."""
+
+    def test_line_classification(self):
+        r = random.Random(3)
+        _, sp = mb.fill("login ok user=hong01 src={P:ip}", r)
+        self.assertEqual([s[0] for s in sp], ["ip"])
+        _, sp = mb.fill("관리 서버 IP {P:ip}, 포트 {F:port}", r)
+        self.assertEqual([s[0] for s in sp], ["ip_other"])
+        _, sp = mb.fill("internal sync from {F:privip}", r)
+        self.assertEqual([s[0] for s in sp], ["ip_other"])
+        _, sp = mb.fill("계정 kim 접속 {P:ip}", r)
+        self.assertEqual([s[0] for s in sp], ["ip"])
+
+    def test_split_rule_same_for_both_products(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools", "bmt"))
+        import fill_privacy_i as fp
+        for found, a, o, exp in ((0, 1, 1, (0, 0)), (1, 1, 1, (1, 0)), (2, 1, 1, (1, 1)), (5, 1, 1, (4, 1)),
+                                 (2, 0, 3, (0, 2)), (4, 0, 3, (1, 3))):
+            self.assertEqual(mb.split_ip(found, a, o), exp, (found, a, o))
+            self.assertEqual(fp.split_ip(found, a, o), exp)
+        docs = mb.make_docs(20261204, 1)
+        self.assertNotIn("ip_other", {t for t, _ in mb.MAIN})
+
+
 if __name__ == "__main__":
     unittest.main()
