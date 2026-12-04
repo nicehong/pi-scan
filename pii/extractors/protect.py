@@ -29,6 +29,7 @@ TEXT_LIKE = {".txt", ".log", ".md", ".json", ".xml", ".html", ".htm", ".sql", ".
 DRM_HINTS = {b"fasoo": "Fasoo DRM", b"drmone": "Fasoo DRM", b"markany": "MarkAny DRM", b"softcamp": "SoftCamp DRM",
              b"documentsafer": "Document SAFER"}
 
+GENERIC_PROTECT = "DRM 등으로 암호화되었거나 확장자와 내용이 다른 파일"   # DRM 제품 표시가 없을 때의 사유 — 확장자 변조 판별 대상 (D-149)
 ENTROPY_LIMIT = 7.5      # 바이트당 비트. 한글 UTF-8·CP949 문서는 약 5~7, 암호문은 8에 가깝다
 CTRL_LIMIT = 0.02        # 텍스트에 거의 없는 제어문자(NUL 등) 비율
 
@@ -59,7 +60,7 @@ def check_protected(path: str, ext: str) -> Optional[str]:
     if not head:
         return None
     hint = _hint(head[:8192])
-    label = f"{hint} 등으로 암호화된 문서로 보임" if hint else "DRM 등으로 암호화되었거나 확장자와 내용이 다른 파일"
+    label = f"{hint} 등으로 암호화된 문서로 보임" if hint else GENERIC_PROTECT
     if head.startswith(b"\x9b DRMONE"):      # Fasoo DRMONE 머리 표시 — 짧은 텍스트·CSV도 즉시 식별 (D-132)
         return label
     if ext in (".heic", ".heif"):            # ISO 미디어 형식: 앞 4바이트는 길이, 그 뒤 'ftyp'

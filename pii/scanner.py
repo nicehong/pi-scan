@@ -17,7 +17,8 @@ from .detectors import Detector, TYPE_NAMES
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
-from .extractors.protect import check_protected
+from .extractors.protect import GENERIC_PROTECT, check_protected
+from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .legal_basis import CATEGORIES, RISK_ORDER
 from . import session_store
 from .session_store import exc_sig, fingerprint
@@ -93,6 +94,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     exc = settings.get("_exceptions") or {}
     sha = _Sha(long_path(path))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
+    spoof_dir = None
     try:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
@@ -122,7 +124,19 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
                 res["sha"] = x["sha"]
                 return _finish(res, t0)
-        reason = check_protected(long_path(path), ext)
+        src_path = long_path(path)
+        reason = check_protected(src_path, ext) if ext in SUPPORTED_EXT else None
+        # 확장자 변조·모르는 확장자 (D-149 ①): 확장자와 내용이 다르다고만 나온 파일(DRM 제품 표시 없음), 목록에 없는 확장자,
+        # 문서를 담은 .zip 은 내용으로 실제 형식을 알아내 그 형식으로 검사한다
+        if settings.get("sniff_content", True) and (ext not in SUPPORTED_EXT or ext == ".zip" or reason == GENERIC_PROTECT):
+            real = real_kind(src_path, ext)
+            if real and real in SUPPORTED_EXT:
+                spoof_dir, src_path = real_copy(src_path, real)
+                res["spoof"] = {"ext": ext or "(없음)", "real": real}
+                res["real_ext"] = real
+                res["format"] = f"{FORMAT_NAME.get(real, real)} ({SPOOF_NOTE})"
+                ext = real
+                reason = check_protected(src_path, ext)
         if reason:
             res["protected"] = True
             raise CannotScan(reason)
@@ -241,7 +255,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if local is not None:
                     local[path] = payload                # 같은 프로세스: 주 프로그램 메모리에 바로
                 progress.set_resume(payload)             # 작업자: 공유 사전으로 (10초에 한 번, 일시 중지 때 바로)
-        for seg in iter_segments(long_path(path), src_settings):
+        for seg in iter_segments(src_path, src_settings):
             ck = getattr(seg, "ck", None)
             if ck is not None:                       # '여기까지 끝남' 표시 (큰 파일 안에서 이어서, D-109)
                 if resume_sink is not None:
@@ -410,8 +424,14 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     except Exception as e:  # 손상 파일 등: 멈추지 않고 기록 (4.2)
         res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
         res["error_type"] = type(e).__name__
+    finally:
+        drop_copy(spoof_dir)                              # 확장자 변조 파일의 임시 복사본 (D-149)
     if ocr_stats.get("timeouts"):
         res["ocr_timeouts"] = ocr_stats["timeouts"]      # 검사 전체에서 응답 없음이 이어지는지 셈 (D-121)
+    if res.get("spoof"):
+        sp = res["spoof"]
+        note = f"{SPOOF_NOTE} — 확장자 {sp['ext']}, 실제 형식 {FORMAT_NAME.get(sp['real'], sp['real'])}({sp['real']})로 검사"
+        res["message"] = note + (f" · {res['message']}" if res.get("message") else "")
     return _finish(res, t0)
 
 
@@ -796,6 +816,7 @@ class Scanner:
     def _list(self) -> list[str]:
         out, seen = [], set()
         allow = allowed_ext(self.options.get("file_groups"))
+        sniff = bool(self.options.get("sniff_content", True))
 
         def add(p, explicit=False):
             ext = os.path.splitext(p)[1].lower()
@@ -804,7 +825,17 @@ class Scanner:
                 g = GROUP_OF_EXT.get(ext, "")
                 self.skipped_by_type[g] = self.skipped_by_type.get(g, 0) + 1
                 return
-            if ext in SUPPORTED_EXT and not base.startswith("~$") and p not in seen:
+            if ext not in SUPPORTED_EXT:
+                # 모르는 확장자(.dat·.bak·확장자 없음 등): 내용으로 본 실제 형식이 검사 대상이면 넣음 (D-149 ①)
+                if not sniff or base.startswith("~$") or p in seen:
+                    return
+                try:
+                    real = real_kind(long_path(p), ext)
+                except Exception:          # 판별 실패는 건너뜀 (목록 만들기를 멈추지 않음)
+                    real = None
+                if not real or real not in SUPPORTED_EXT or real not in allow:
+                    return
+            if not base.startswith("~$") and p not in seen:
                 seen.add(p)
                 out.append(p)
                 self.listed = len(out)
@@ -1703,7 +1734,7 @@ class Scanner:
         key = (opts.get("_exceptions") or {}).get("key", "")
         changed = {"error": "파일 내용이 검사 때와 달라 보여 줄 수 없습니다. [다시 검사]한 뒤 확인하세요."}
         zi, zj, want = x.get("zi", -1), x.get("zj", -1), x["record_id"]
-        ext = f.get("ext") or os.path.splitext(path)[1].lower()
+        ext = f.get("real_ext") or f.get("ext") or os.path.splitext(path)[1].lower()     # 확장자 변조: 실제 형식으로 (D-149)
         video = ext in VIDEO_EXT
         container = ext in ARCHIVE_EXT or ext in MAIL_EXT
         # 예전 결과: 파일 전체에서 이어 센 레코드 번호 (zip·pdf 0.5.14 이전, 동영상 0.5.17 이전, 7z·rar·메일 첨부 0.5.17 이전)
@@ -1726,9 +1757,13 @@ class Scanner:
                 opts = dict(opts, _reveal_loc=x["location"])
         elif video and not old_count:
             opts = dict(opts, video_frames=False)       # 부가 정보·자막 검출: 화면 글자 인식 없이 (D-93)
+        spoof_dir = None
         try:
+            src = long_path(path)
+            if f.get("real_ext"):
+                spoof_dir, src = real_copy(src, f["real_ext"])
             count = scope = 0
-            for seg in iter_segments(long_path(path), opts):
+            for seg in iter_segments(src, opts):
                 count += 1
                 if zi >= 0 and seg.zidx != zi:
                     continue
@@ -1778,6 +1813,8 @@ class Scanner:
             return {"error": f"파일을 다시 읽지 못했습니다 ({err})"}
         except Exception as err:          # 원래 값이 오류 문구에 섞이지 않게 종류만 알린다
             return {"error": f"파일을 다시 읽지 못했습니다 ({type(err).__name__})"}
+        finally:
+            drop_copy(spoof_dir)
         return changed
 
     def same_value_seqs(self, file_index: int, seq: int, include_fp: bool = False) -> list:

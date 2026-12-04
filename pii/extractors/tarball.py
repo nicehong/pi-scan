@@ -1,0 +1,229 @@
+"""tar · tar.gz · tgz · gz 꺼내기 (D-149 ③, 표준 라이브러리 tarfile·gzip 만 — 새 구성요소 없음).
+
+zip 과 같은 규칙을 따른다: 켜 둔 형식만, 파일 크기 상한, 풀린 크기 합계 상한(4GB), 안의 파일 수 상한,
+압축 폭탄 의심(압축 파일 크기의 200배를 넘게, 50MB 넘게 풀리면 멈춤), 압축 안의 압축 단계 상한,
+보호(DRM·변조) 확인, 꺼낸 임시 파일 덮어써 지우기, 건너뛴 파일 사유 기록.
+
+tar 는 안의 파일을 앞에서부터 차례로만 읽는다(스트림 방식 'r|*'): gz 로 묶인 tar 를 두 번 풀지 않는다.
+일반 파일만 꺼내고 링크·장치 파일은 건너뛴다. 꺼낸 내용은 무작위 이름의 임시 파일로만 쓰므로
+안의 경로('../' 등)가 밖을 가리켜도 아무 데도 풀리지 않는다.
+"""
+from __future__ import annotations
+
+import gzip
+import os
+import secrets
+import shutil
+import tarfile
+import zlib
+
+from .base import CannotScan, resume_marker
+
+TAR_EXT = {".tar", ".tgz", ".gz"}
+
+
+def _name(raw: str) -> str:
+    """tar 안 이름: UTF-8 로 읽고, 깨진 바이트(옛 한국어 Windows 에서 만든 tar)는 cp949 로 다시 읽는다."""
+    if any(0xDC80 <= ord(c) <= 0xDCFF for c in raw):
+        b = raw.encode("utf-8", "surrogateescape")
+        for enc in ("cp949", "latin-1"):
+            try:
+                return b.decode(enc)
+            except UnicodeDecodeError:
+                continue
+    return raw
+
+
+def _gz_stem(name: str) -> str:
+    """'자료.csv.gz' → '자료.csv'. 줄기가 없으면 '내용'."""
+    return (name[:-3] if name.lower().endswith(".gz") else name) or "내용"
+
+
+def _copy_capped(src, dst_path: str, cap: int) -> int:
+    """src 를 dst_path 로 cap 바이트까지만 복사. 넘으면 -1."""
+    n = 0
+    with open(dst_path, "wb") as dst:
+        while True:
+            b = src.read(1 << 20)
+            if not b:
+                return n
+            n += len(b)
+            if n > cap:
+                return -1
+            dst.write(b)
+
+
+def _is_tar(path: str) -> bool:
+    try:
+        with tarfile.open(path, "r|*") as tf:
+            tf.next()
+        return True
+    except (tarfile.TarError, OSError, EOFError, zlib.error):
+        return False
+
+
+def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
+    from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
+    from .archive import (BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive,
+                          relabel, reveal_pick)
+    from .protect import check_protected
+    report = settings.get("_zip_report")
+    top = state is None
+    root = top and not prefix and depth == 0
+    only = settings.get("_zip_members") if root else None
+    state = state if state is not None else {"rid": 0, "total": 0, "scanned": 0}
+    zres = bool(settings.get("_resumable")) and root and only is None
+    zck = settings.get("_resume_ck") if root else None
+    zck = zck if (zck and zck.get("kind") == "zip") else None
+    if zck:
+        state.update(total=int(zck["total"]), scanned=int(zck["scanned"]))
+    settings = dict(settings, _resumable=False, _resume_ck=None)
+    allow = allowed_ext(settings.get("file_groups"))
+    limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
+    stats = settings.get("_zip_stats") if root else None
+    prog = settings.get("_progress")
+    try:
+        packed = max(1, os.path.getsize(path))
+    except OSError as e:
+        raise CannotScan(f"압축 파일을 열 수 없음 ({type(e).__name__})")
+    bomb_cap = max(BOMB_MIN, BOMB_RATIO * packed)       # 이 압축 하나에서 풀어도 되는 크기
+
+    def note(inner, why):
+        if report is not None:
+            report.append((prefix + inner, why))
+
+    def mark(seg, k):
+        seg.zidx = k if root else -1
+        seg.zj = -1
+        return seg
+
+    def members():
+        """(번호, 안의 이름, 크기, 내용 읽개 또는 None). 일반 파일만. 단일 gz 는 파일 하나."""
+        ext0 = os.path.splitext(path)[1].lower()
+        if ext0 == ".gz" and not _is_tar(path):
+            stem = _gz_stem(os.path.basename(path))
+            if prefix:                                   # 안의 압축·첨부: 임시 이름 대신 바깥에서 붙인 이름의 줄기
+                last = prefix.strip().rstrip(SEP.strip()).strip().split(SEP.strip())[-1].strip()
+                if last.startswith("첨부 '") and last.endswith("'"):
+                    last = last[4:-1]
+                stem = _gz_stem(os.path.basename(last))
+            with gzip.open(path, "rb") as g:
+                yield 0, stem, None, g
+            return
+        with open(path, "rb") as raw:
+            try:
+                tf = tarfile.open(fileobj=raw, mode="r|*", encoding="utf-8", errors="surrogateescape")
+            except (tarfile.TarError, EOFError, zlib.error) as e:
+                raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
+            with tf:
+                k = -1
+                for m in tf:
+                    if not m.isfile():
+                        continue
+                    k += 1
+                    if k >= MAX_MEMBERS:
+                        raise CannotScan(f"압축 안의 파일이 너무 많음 ({MAX_MEMBERS:,}개 넘음)")
+                    if prog is not None:
+                        prog(frac=min(0.99, raw.tell() / packed), text=f"{k + 1}번째", where=_name(m.name))
+                    yield k, _name(m.name), m.size, (tf, m)
+
+    from ..tempfiles import make_dir
+    tmpdir = make_dir()
+    out = 0                                              # 이 압축에서 푼 크기 (폭탄 판정)
+    on_path = bool(settings.get("_reveal_loc")) and depth >= 1
+    done_path = False
+    try:
+        try:
+            for k, inner, size, src in members():
+                inner = inner.replace("\\", "/").lstrip("/")
+                if only is not None and k not in only:
+                    if k > max(only, default=-1):
+                        break                            # [검출 값 보기]: 고른 파일을 지나면 뒤는 풀지 않음
+                    continue
+                if done_path:
+                    break                                # [검출 값 보기]: 안쪽 압축에서 검출 위치로 가는 파일을 이미 읽음
+                if zck and k < int(zck["next"]):
+                    continue
+                if zres and k > 0:
+                    yield resume_marker({"kind": "zip", "next": k, "total": state["total"], "scanned": state["scanned"]})
+                if root:
+                    state["rid"] = 0
+                    if stats is not None and report is not None:
+                        stats.setdefault("marks", []).append((k, len(report)))
+                ext = os.path.splitext(inner)[1].lower()
+                nested = ext in ARCHIVE_EXT
+                pick = reveal_pick(settings, depth, prefix, inner, ext)
+                if pick is None:
+                    continue
+                done_path = on_path
+                inner_settings = dict(settings, **pick) if pick else settings
+                if ext not in EXTRACTORS and not nested:
+                    if ext in VIDEO_EXT:
+                        note(inner, "동영상 — 내용은 검사하지 않음")
+                    continue
+                if ext not in allow:
+                    note(inner, "설정 › 파일 형식에서 끈 형식")
+                    continue
+                if size is not None and size > limit:
+                    note(inner, f"파일 크기 상한({settings.get('max_file_mb', 500)}MB) 초과")
+                    continue
+                if size is not None and out + size > bomb_cap:
+                    note(inner, "압축률이 비정상적으로 높아 열지 않음 (압축 폭탄 의심)")
+                    break
+                if nested and depth >= MAX_DEPTH:
+                    note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
+                    continue
+                if size is not None and state["total"] + size > MAX_TOTAL:
+                    note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
+                    break
+                tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
+                try:
+                    if size is None:                     # 단일 gz: 풀린 크기를 미리 알 수 없어 상한까지만 풂
+                        cap = min(limit, bomb_cap, MAX_TOTAL - state["total"])
+                        got = _copy_capped(src, tmp, cap)
+                        if got < 0:
+                            note(inner, "풀린 크기가 상한(파일 크기 상한·압축 폭탄 의심·합계 4GB)을 넘어 검사하지 않음")
+                            continue
+                        size = got
+                    else:
+                        tf, m = src
+                        fh = tf.extractfile(m)
+                        got = _copy_capped(fh, tmp, size) if fh is not None else -1
+                        if got != size:
+                            note(inner, "꺼내지 못함 (크기 정보와 내용이 다름)")
+                            continue
+                    out += size
+                    state["total"] += size
+                    if nested:
+                        for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
+                            yield mark(seg, k)
+                        continue
+                    if size == 0:
+                        continue
+                    why = check_protected(tmp, ext)
+                    if why:
+                        note(inner, why)
+                        continue
+                    state["scanned"] += 1
+                    for seg in EXTRACTORS[ext](tmp, inner_settings):
+                        seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
+                        seg.member = prefix + inner
+                        yield relabel(seg, k, root, state, ext)
+                except CannotScan as e:
+                    note(inner, str(e))
+                except (tarfile.TarError, OSError, RuntimeError, EOFError, zlib.error) as e:
+                    note(inner, f"꺼내지 못함 ({type(e).__name__})")
+                finally:
+                    if os.path.exists(tmp):
+                        _shred(tmp)
+        except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile) as e:
+            if state["scanned"] == 0:
+                raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
+            note("(뒷부분)", f"압축 파일 뒷부분이 손상되어 읽지 못함 ({type(e).__name__})")
+        if stats is not None:
+            stats["scanned"] = state["scanned"]
+        if top and state["scanned"] == 0 and only is None:
+            skipped = len(report) if report is not None else 0
+            raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)

@@ -58,7 +58,14 @@ class LegacyOffice(unittest.TestCase):
             with open(p, "wb") as fh:
                 fh.write(b"not an ole file at all" * 20)
             r = scan_file(p, defaults())
-            self.assertEqual(r["status"], "cannot")                       # 머리 표시가 달라 DRM·형식 다름으로
+            # 글자 파일인 .doc: 내용으로 판별해 글자 파일로 검사하고 '확장자 변조'로 표시 (D-149 — 전에는 '검사 못함')
+            self.assertEqual(r["status"], "clean")
+            self.assertEqual(r["spoof"]["real"], ".txt")
+            with open(p, "wb") as fh:
+                fh.write(os.urandom(4000))                                # 무작위(암호문 모양)는 그대로 DRM·형식 다름
+            r = scan_file(p, defaults())
+            self.assertEqual(r["status"], "cannot")
+            self.assertTrue(r["protected"])
             from pii.extractors.legacy import doc_text
             word = bytearray(0x400)
             word[0:2] = (0xA5EC).to_bytes(2, "little")
