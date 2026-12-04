@@ -250,10 +250,14 @@ def frn_checksum(d: str) -> bool:
     return (13 - s % 11) % 10 == int(d[12])
 
 
+_CORP_KW_NS = tuple(k.replace(" ", "") for k in _CORP_KW)
+
+
 def _corp_header(ctx, m) -> bool:
-    """표의 열 제목이 법인 번호 열인가 (D-141). '주민(법인)등록번호'처럼 개인 번호도 함께 받는 열은 아님."""
-    hdr = ctx.header(m.start())
-    return bool(hdr) and any(k in hdr for k in _CORP_KW) and not any(k in hdr for k in ("주민", "외국인", "생년", "개인"))
+    """표의 열 제목이 법인 번호 열인가 (D-141). '주민(법인)등록번호'처럼 개인 번호도 함께 받는 열은 아님.
+    줄바꿈·공백이 낀 제목('법인\\n등록번호')도 알아본다 (D-146)."""
+    hdr = re.sub(r"\s+", "", ctx.header(m.start()))
+    return bool(hdr) and any(k in hdr for k in _CORP_KW_NS) and not any(k in hdr for k in ("주민", "외국인", "생년", "개인"))
 
 
 # 생산·제조 식별번호 문맥 (D-142, 사용자 승인 2026-12-04). 영문은 낱말 경계로만 ('pilot'·'slot' 제외)
@@ -331,6 +335,11 @@ def _id13(foreign: bool):
             return _drop(ctx, "LOT·제조번호 문맥 + 검증번호 불일치")
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
+        # 법인등록번호 열의 값이 주민 검증식에도 맞음 (D-146): 1800년대 생 모양(일곱째 자리 9·0)은 살아 있는 사람의 번호가
+        # 아니므로 뺀다. 그 밖에는 지우지 않고 '의심'으로 낮춰 사람이 보게 한다(D-81 — 주민번호는 놓치는 피해가 큼)
+        corp_col = not foreign and ok and not rrn_ctx and _corp_header(ctx, m)
+        if corp_col and d[6] in "90":
+            return _drop(ctx, "법인등록번호 열 + 1800년대 생 모양")
         if not foreign and not ok and not rrn_ctx:
             # 법인등록번호와 모양이 같다 (사용자 제보 2026-12-01: 140111-0049096, D-81)
             if d[6] in "90":                    # 1800년대 출생 — 살아 있는 사람의 번호가 아님(개인정보 보호법 제2조제1호)
@@ -369,6 +378,9 @@ def _id13(foreign: bool):
         if lot:
             grade = "suspect"
             ev.append("LOT·제조번호 문맥과 충돌" + (" — 주민·외국인 표지도 있음" if person else ""))
+        if corp_col:
+            grade = "suspect"
+            ev.append("법인등록번호 열과 충돌 — 주민 검증식도 맞음")
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)

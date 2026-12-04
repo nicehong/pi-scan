@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -207,3 +208,29 @@ def context_only(seg: "Segment") -> "Segment":
     """이어서 검사할 때 멈춘 화면·쪽을 다시 읽어 '근처 줄 문맥'만 되살리는 단위 — 탐지·집계하지 않음 (D-109)."""
     seg.ctx_only = True
     return seg
+
+
+_WS = re.compile(r"\s+")
+
+
+def norm_header(s: str) -> str:
+    """열 제목의 줄바꿈·연속 공백을 공백 하나로 ('법인\n등록번호' → '법인 등록번호', D-146)"""
+    return _WS.sub(" ", s or "").strip()
+
+
+def merge_header_rows(top: list, sub: list) -> Optional[list]:
+    """두 줄 머리 행: 윗줄이 묶음 제목처럼 듬성듬성(채운 칸이 아랫줄보다 적음)할 때만 합친다 (D-146).
+    윗줄 빈칸은 왼쪽 묶음 제목을 이어받는다(병합 셀). 합치지 않으면 None.
+    '성명·부서' 아래 '홍길동·총무과' 같은 첫 데이터 행은 두 줄 다 꽉 차 있어 합치지 않는다."""
+    top = [norm_header(x) for x in top]
+    sub = [norm_header(x) for x in sub]
+    if sum(1 for x in top if x) >= sum(1 for x in sub if x):
+        return None
+    out, carry = [], ""
+    for i in range(max(len(top), len(sub))):
+        t = top[i] if i < len(top) else ""
+        carry = t or carry
+        b = sub[i] if i < len(sub) else ""
+        out.append(f"{carry} {b}".strip() if b else carry)
+    return out
+

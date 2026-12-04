@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import re
 
-from .base import CannotScan, Segment, build_row, open_text
+from .base import CannotScan, Segment, build_row, merge_header_rows, norm_header, open_text
 
 def _byte_progress(fh, path, settings):
     """큰 텍스트·CSV: 읽은 바이트/전체 크기로 진행 정도를 알리는 함수 (D-97). 알 수 없으면 None."""
@@ -88,6 +88,7 @@ def extract_csv(path: str, settings: dict):
         csv.field_size_limit(1 << 30)
         reader = csv.reader(fh, delimiter=delim)
         headers: list[str] = []
+        top: list[str] = []
         hdr_cache: dict[int, list[str]] = {}
         suf_cache: dict[int, list[str]] = {}
         hlow_cache: dict[int, str] = {}
@@ -96,10 +97,20 @@ def extract_csv(path: str, settings: dict):
         for n, row in enumerate(reader, 1):
             if tell is not None and n % 5000 == 0:
                 tell("행", n)
+            hdr_row = n == 1
             if n == 1:
                 use = header_mode == "yes" or (header_mode == "auto" and _looks_header(row))
                 if use:
-                    headers = [h.strip() for h in row]
+                    headers = [norm_header(h) for h in row]
+                    top = row
+            elif n == 2 and headers and _looks_header(row):
+                merged = merge_header_rows(top, row)      # 두 줄 머리 행 (D-146)
+                if merged is not None:
+                    headers = merged
+                    hdr_cache.clear()
+                    suf_cache.clear()
+                    hlow_cache.clear()
+                    hdr_row = True
             m = len(row)
             hdrs = hdr_cache.get(m)
             if hdrs is None:
@@ -109,7 +120,7 @@ def extract_csv(path: str, settings: dict):
             if sufs is None:
                 sufs = suf_cache[m] = [(f", 열 '{h}'" if h else f", {i + 1}열") for i, h in enumerate(hdrs)]
             hlow = hlow_cache[m]
-            if n == 1 and headers:
+            if hdr_row and headers:
                 hdrs = [""] * m   # 머리글 행 자체는 열 제목 문맥을 쓰지 않음
                 hlow = ""
             text, cells = build_row(row, sufs, hdrs)
