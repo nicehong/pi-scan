@@ -310,6 +310,14 @@ def _frn_yields_to_corp(ctx, m) -> bool:
     return bool(_corp_header(ctx, m))
 
 
+def _ean13_kr(d: str) -> bool:
+    """한국 상품 바코드(GS1 국가 코드 880, EAN-13 검증식 맞음). 880 으로 시작하는 13자리는 주민번호로 읽으면 1988년생 모양이 된다 (D-152)"""
+    if len(d) != 13 or not d.startswith("880"):
+        return False
+    s = sum(int(x) * (3 if i % 2 else 1) for i, x in enumerate(d[:12]))
+    return (10 - s % 10) % 10 == int(d[12])
+
+
 def _id13(foreign: bool):
     genders = "5678" if foreign else "123490"
     tid = "frn" if foreign else "rrn"
@@ -342,6 +350,11 @@ def _id13(foreign: bool):
         if lot and not person and (not ok or birth >= RRN_NEW_SCHEME):
             return _drop(ctx, "LOT·제조번호 문맥 + 검증번호 불일치")
         kw = ctx.keyword(tid, kws, m.start(), m.end())
+        # 한국 상품 바코드 (D-152): 열 제목이 값과 이어지지 않는 HTML·한글·PDF 표에서는 '바코드' 문맥이 안 보여 남았음.
+        # 하이픈 없음 + 주민·외국인 표지 없음 + 검증번호 틀림 + 880 EAN-13 검증식 맞음이면 뺀다.
+        # 1988년생의 진짜 옛 체계 번호는 검증번호가 맞아 영향 없고, 1988년은 2020.10 이후 새 체계와도 겹치지 않는다.
+        if not ok and "-" not in raw and not kw and _ean13_kr(d):
+            return _drop(ctx, "한국 상품 바코드(EAN-13) 모양 + 검증번호 불일치")
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         # 법인등록번호 열의 값이 주민 검증식에도 맞음 (D-146): 1800년대 생 모양(일곱째 자리 9·0)은 살아 있는 사람의 번호가
         # 아니므로 뺀다. 그 밖에는 지우지 않고 '의심'으로 낮춰 사람이 보게 한다(D-81 — 주민번호는 놓치는 피해가 큼)
