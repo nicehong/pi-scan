@@ -736,4 +736,5 @@
 - 판 번호 0.5.32(pii/__init__.py·build.bat·installer/pi-scan.iss), 출시 안내 docs/RELEASE_NOTES_0.5.32.md 확정(초안 표시 뺌, D-159·5판 결과)
 - C단계 계획 문서 docs/BLIND_PLAN.md, 채우기 도구 tools/blind/fill_forms.py 완료(D-160, 시험 8개, 전체 498개 통과)
 - 1차 빌드 run 47356069386 실패: 시험 단계에서 test_sevenzip_cap 2건(Windows 에서 7z 추출 상한이 듣지 않음 — D-139 이후 첫 Windows 빌드) → D-139 보완으로 고치고 다시 빌드
-- 빌드 결과(2차): (진행 중)
+- 2차 빌드 run 47359111213 실패: 7z 상한 시험은 통과, 새로 만든 채우기 도구 시험 1개가 Windows 빌드 PC 에 LibreOffice 가 없어 PDF 가 안 생긴 것을 가정하지 못해 실패 → 시험을 설치 환경에 맞추고, 도구는 LibreOffice 가 없으면 PDF 를 건너뛰었다고 화면에 알림
+- 빌드 결과(3차): (진행 중)

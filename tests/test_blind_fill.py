@@ -113,7 +113,11 @@ class FillForms(unittest.TestCase):
         h = F["01_양식/민원_001.hwpx"]["counts"]
         self.assertEqual((h.get("ip"), h.get("ip_other"), h.get("driver"), h.get("passport")), (1, 1, 1, 1))
         self.assertTrue(F["01_양식/품목_001.txt"]["neg"], "함정만 있는 양식은 개인정보 없는 파일")
-        self.assertTrue(any(k.startswith("02_PDF/") for k in F) and any(k.startswith(("03_압축/", "04_전자우편/")) for k in F))
+        self.assertTrue(any(k.startswith(("03_압축/", "04_전자우편/")) for k in F))
+        if shutil.which("soffice") or shutil.which("libreoffice"):       # PDF 변환은 LibreOffice 가 있을 때만 (Windows 빌드 PC 에는 없음)
+            self.assertTrue(any(k.startswith("02_PDF/") for k in F))
+        else:
+            self.assertIn("LibreOffice", self.printed, "PDF 를 못 만들었으면 화면에 알림")
 
     def test_same_field_same_value(self):
         rows = self.det["01_양식/신청서_001.docx"]
