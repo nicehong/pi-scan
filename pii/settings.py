@@ -121,6 +121,7 @@ DEFAULTS = {
     "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
     "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억
     "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)
+    "sniff_content": True,                # 확장자 변조·모르는 확장자(.dat·.bak·확장자 없음 등)를 내용으로 판별해 검사 (D-149)
     "keep_last_result": True,             # 지난 검사 결과 보관(가린 값만) — 다시 켜서 [지난 결과 열기] (D-59)
     "reuse_unchanged": True,              # 바뀌지 않은 파일은 지난 결과를 다시 씀 (D-60)
     "image_meta": True,                   # 사진 부가 정보(촬영 위치 GPS·만든 사람 등, EXIF) (D-53)
@@ -185,7 +186,7 @@ def normalize(s: dict | None) -> dict:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):
         out["list_width"] = 360
-    for k in ("keep_last_result", "reuse_unchanged"):
+    for k in ("keep_last_result", "reuse_unchanged", "sniff_content"):
         out[k] = bool(out[k])
     if out["min_grade"] not in GRADES:
         out["min_grade"] = "suspect"

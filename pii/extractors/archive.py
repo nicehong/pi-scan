@@ -2,7 +2,7 @@
 
 안의 파일을 하나씩 임시 폴더에 꺼내 형식별 추출기로 읽고, 위치에 '안의 경로 › 위치'를 붙여 내보낸다.
 - 꺼낸 임시 파일은 읽은 직후 무작위 값으로 덮어쓴 뒤 지운다(검사 기록에는 남기지 않음).
-- 안의 파일 형식은 설정 › 파일 형식을 따른다. 압축 안의 압축은 2단계까지 연다.
+- 안의 파일 형식은 설정 › 파일 형식을 따른다. 압축 안의 압축은 8단계까지 연다(D-149). tar·gz 는 tarball.py.
 - 압축 폭탄 방지: 파일 수·풀린 크기 합계·압축률 상한. 크기 상한(max_file_mb)은 안의 파일에도 적용.
 - 한글 이름: UTF-8 표시가 없는 이름은 Windows 기본(CP949)으로 다시 읽는다.
 - 암호가 걸린 안의 파일은 건너뛰고 사유를 남긴다(모두 걸렸으면 '암호가 걸린 압축 파일').
@@ -29,7 +29,7 @@ from .base import CannotScan, EncryptedArchive, resume_marker
 MAX_MEMBERS = 20000
 MAX_TOTAL = 4 * 1024 ** 3          # 풀린 크기 합계 상한 4GB
 BOMB_RATIO, BOMB_MIN = 200, 50 * 1024 ** 2   # 50MB 넘게 풀리면서 압축률이 200배를 넘으면 폭탄으로 봄
-MAX_DEPTH = 2
+MAX_DEPTH = 8                      # 압축 안의 압축 단계 (D-149: 2→8, 크기·개수·폭탄 상한은 그대로)
 SEP = " › "
 
 
@@ -115,8 +115,12 @@ def reveal_pick(settings: dict, depth: int, prefix: str, inner: str, ext: str):
 
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     """압축 형식에 맞는 꺼내기: zip은 Python, 7z·rar는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
-    if os.path.splitext(path)[1].lower() == ".zip":
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".zip":
         return extract_zip(path, settings, prefix, depth, state)
+    from .tarball import TAR_EXT, extract_tar
+    if ext in TAR_EXT:
+        return extract_tar(path, settings, prefix, depth, state)      # tar·tar.gz·tgz·gz (D-149)
     from .sevenzip import extract_7z
     return extract_7z(path, settings, prefix, depth, state)
 

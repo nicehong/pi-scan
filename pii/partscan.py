@@ -129,6 +129,10 @@ def plan(path: str, settings: dict, workers: int):
         return None
     if size > int(settings.get("max_file_mb", 500)) * MB or size == 0:
         return None
+    if settings.get("sniff_content", True):
+        from .extractors.sniff import real_kind
+        if real_kind(long_path(path), ext):
+            return None            # 확장자 변조 파일은 나누지 않음 — 확장자대로 나누면(문서를 담은 .zip 등) 같은 검출을 여러 번 셈 (D-149)
     if ext == ".zip":
         m = _plan_zip(path, settings, workers)
         return [{"_zip_members": x} for x in m] if m else None
