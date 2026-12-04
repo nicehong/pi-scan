@@ -742,3 +742,8 @@
   - 크기: 설치 파일 376.0MB, 작은 설치판 95.1MB, 설치 후 270.3MB
   - 내려받기: 실행 화면 Artifacts(PI-Scan-Setup·PI-Scan-Setup-slim·PI-Scan-portable·build-report)
 - 다음: 사용자가 내려받아 직접 사용, 릴리스 게시는 사용자가 웹에서(설명 글 docs/RELEASE_NOTES_0.5.32.md)
+
+## 공개 탐지 엔진 조사 (2026-12-04 사용자 지시 '선택 반영해서 나은 부분만, 조사부터')
+- 결과 docs/RESEARCH_PII_ENGINES.md — 후보 10개(저장소를 읽기 전용으로 받아 라이선스·커밋·구성요소·규칙 확인, 코드 실행 안 함)
+- 측정 후보: ① Marker ko-pii(MIT, 구성요소 없음, 33개 라벨) ② pii-guard-ko(MIT, 구성요소 없음) ③ ko-pii-guard(Apache-2.0, Presidio 기반)
+- 다음: 별도 시험 환경에서 5판 시료로 측정할지 사용자 결정 대기
