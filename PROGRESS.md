@@ -613,3 +613,5 @@
 - 한 것: pii/detectors.py `_corp_header`, tests/test_corp_header.py, make_bmt.py 요약 시트(정답 탐지 합계·탐지율·비교 포함 표), tools/bmt/fill_privacy_i.py. 전체 시험 375개 통과
 - 기다리는 것: 사용자가 Privacy-i 설정(압축 검사 켬·단계 제한 없음·파일 종류 자동 탐지)을 바꿔 재측정 중
 - 다음: 결과 받으면 시료 재생성(같은 씨앗값)·PI-Scan 참고 재측정·비교표 작성·수식 확인 → 탐지율 중심 결과보고서
+- (추가) 법인 표기 줄 규칙으로 HTML·한글·PDF 표의 법인번호 오탐까지 0. Privacy-i 재측정(압축 검사 켬) 결과를 비교표에 옮김. 남은 PI-Scan 오탐: 주민번호 모양 로트 번호 27, 내부망 IP, 상품 목록 2
+- 다음: 탐지율 중심 결과보고서

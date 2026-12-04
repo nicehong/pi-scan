@@ -75,5 +75,45 @@ class CorpColumn(unittest.TestCase):
         self.assertEqual(self._csv("e.csv", "주민등록번호", [RRN]).get("rrn"), 1)
 
 
+def _frn_valid(body12: str) -> str:
+    c = (13 - sum(int(a) * b for a, b in zip(body12, W)) % 11) % 10
+    return f"{body12[:6]}-{body12[6:]}{c}"
+
+
+def _corp(body12: str) -> str:
+    c = (10 - sum(int(a) * (1 if i % 2 == 0 else 2) for i, a in enumerate(body12)) % 10) % 10
+    return f"{body12[:6]}-{body12[6:]}{c}"
+
+
+class OrgMarkedLine(unittest.TestCase):
+    """열 제목을 넘겨받지 못하는 HTML·한글·PDF 표: 줄에 '(주)' 같은 법인 표기 + 법인 검증식 맞음 → 법인 번호 (D-141)."""
+
+    def _types(self, text, near=""):
+        from pii.detectors import Detector
+        from pii.settings import ALL_TYPES
+        return [f.type_id for f in Detector(enabled=ALL_TYPES).scan(text, near=[near] if near else None)
+                if f.type_id in ("rrn", "frn")]
+
+    def test_corp_number_in_company_line(self):
+        found = 0
+        for body in ("120111359453", "284211519268", "110111634567", "134811412345", "160111223344"):
+            v = _corp(body)
+            d = v.replace("-", "")
+            if rrn_checksum(d):
+                continue                                    # 주민 검증식도 맞는 값은 남기는 정책 — 시험 대상 아님
+            found += 1
+            self.assertEqual(self._types(f"(주)가나정보   {v}   322-99-19258   1544-8061"), [], v)
+            self.assertEqual(self._types(v, near="주식회사 다라시스템"), [], v + " (앞 줄)")
+        self.assertGreater(found, 2)
+
+    def test_personal_numbers_in_company_line_kept(self):
+        self.assertEqual(self._types(f"(주)가나정보 대표이사 홍길동 {RRN}"), ["rrn"])
+        self.assertEqual(self._types(f"(주)가나정보 근로자 NGUYEN {_frn_valid('900101523456')}"), ["frn"])
+
+    def test_without_company_mark_unchanged(self):
+        v = _corp("110111634567")
+        self.assertEqual(self._types(f"등록번호 {v}") != [], True)
+
+
 if __name__ == "__main__":
     unittest.main()
