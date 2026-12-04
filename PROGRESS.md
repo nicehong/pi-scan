@@ -737,4 +737,8 @@
 - C단계 계획 문서 docs/BLIND_PLAN.md, 채우기 도구 tools/blind/fill_forms.py 완료(D-160, 시험 8개, 전체 498개 통과)
 - 1차 빌드 run 47356069386 실패: 시험 단계에서 test_sevenzip_cap 2건(Windows 에서 7z 추출 상한이 듣지 않음 — D-139 이후 첫 Windows 빌드) → D-139 보완으로 고치고 다시 빌드
 - 2차 빌드 run 47359111213 실패: 7z 상한 시험은 통과, 새로 만든 채우기 도구 시험 1개가 Windows 빌드 PC 에 LibreOffice 가 없어 PDF 가 안 생긴 것을 가정하지 못해 실패 → 시험을 설치 환경에 맞추고, 도구는 LibreOffice 가 없으면 PDF 를 건너뛰었다고 화면에 알림
-- 빌드 결과(3차): (진행 중)
+- 3차 빌드 run 47361481959 (커밋 8d09df1) **성공**: 시험 499개 통과(Windows 19개 건너뜀), 화면 자동 시험 1차 '화면을 찾지 못함'(창은 뜸, 규칙대로 한 번 다시) → 45/45 통과
+  - 성능(Windows 빌드 서버 4코어): CSV 10만 행 7.8초(목표 30초), 문서 300개 78.0초(목표 90초), 메모리 최대 297MB(목표 2GB), CSV 20만 행 나눠 검사 15.6초(나누지 않음 28.2초)
+  - 크기: 설치 파일 376.0MB, 작은 설치판 95.1MB, 설치 후 270.3MB
+  - 내려받기: 실행 화면 Artifacts(PI-Scan-Setup·PI-Scan-Setup-slim·PI-Scan-portable·build-report)
+- 다음: 사용자가 내려받아 직접 사용, 릴리스 게시는 사용자가 웹에서(설명 글 docs/RELEASE_NOTES_0.5.32.md)
