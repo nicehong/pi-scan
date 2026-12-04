@@ -504,6 +504,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(r["loc_accuracy"], 1.0, r["missing"][:5])
         if r["ocr_line_diff"]:   # OCR 줄 번호 차이는 실패가 아니라 참고 정보 (D-25)
             print("\n[참고] OCR 줄 번호 차이:", r["ocr_line_diff"])
+        if r.get("ocr_fix_grade"):  # 글자 인식 보정으로 찾은 값의 등급 상한 — 참고 (D-153·D-155)
+            print("\n[참고] 글자 인식 보정으로 찾아 '가능성 높음'으로 둔 값:", r["ocr_fix_grade"])
         if r["missing_ocr_old"]:  # 낮은 엔진 경고가 붙은 파일의 OCR 미탐 — 참고 (D-144)
             print("\n[참고] 지원 최소 버전 아래 엔진에서 못 읽은 그림 속 값:", len(r["missing_ocr_old"]), "건")
 

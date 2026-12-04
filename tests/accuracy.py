@@ -43,7 +43,7 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
     by_rel = {os.path.relpath(f["path"], samples).replace(os.sep, "/"): f for f in sc.files}
     rep = {"a_expected": 0, "a_found": 0, "ab_reported": 0, "ab_correct": 0, "loc_expected": 0, "loc_ok": 0,
            "grade_mismatch": [], "missing": [], "extra": [], "status_errors": [], "fp_violations": [],
-           "other_errors": [], "ocr_line_diff": [], "missing_ocr_old": []}
+           "other_errors": [], "ocr_line_diff": [], "missing_ocr_old": [], "ocr_fix_grade": []}
     for rel, exp in ans.items():
         f = by_rel.get(rel)
         if f is None:
@@ -60,6 +60,9 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
         if exp.get("is_pii_file") is not None and f["is_pii_file"] != exp["is_pii_file"]:
             rep["other_errors"].append(f"{rel}: 개인정보파일 {f['is_pii_file']} (기대 {exp['is_pii_file']})")
         found = [(x["type_id"], x["location"], x["grade"]) for x in f["findings"]]
+        # 글자 인식 보정·다시 읽기로 찾은 값(근거 '글자 인식 보정')은 설계상 '가능성 높음'까지 (D-153·D-155)
+        ocr_fixed = {(x["type_id"], x["location"]) for x in f["findings"]
+                     if any(str(e).startswith("글자 인식 보정") for e in x.get("evidence") or [])}
         if exp.get("fp_only"):
             bad = [x for x in found if x[2] in ("sure", "likely")]
             rep["fp_violations"] += [f"{rel}: {b}" for b in bad]
@@ -81,7 +84,10 @@ def evaluate(sc: Scanner, samples: str = SAMPLES) -> dict:
                 rep["loc_ok"] += 1
                 if cat == "A":
                     rep["a_found"] += 1
-                if hit[2] != e["grade"]:
+                if hit[2] != e["grade"] and e["grade"] == "sure" and hit[2] == "likely" and (hit[0], hit[1]) in ocr_fixed:
+                    # 엔진이 뭉갠 값을 보정해 찾은 경우 — 등급 상한은 설계대로, 실패가 아니라 참고 (2026-12-04 Rocky·Tesseract 4.1)
+                    rep["ocr_fix_grade"].append(f"{rel}: {e['type']} @ {e['loc']} 등급 likely (보정으로 찾음, 기대 sure)")
+                elif hit[2] != e["grade"]:
                     rep["grade_mismatch"].append(f"{rel}: {e['type']} @ {e['loc']} 등급 {hit[2]} (기대 {e['grade']})")
             else:
                 msg = f"{rel}: {e['type']} @ {e['loc']} ({e['grade']})"
