@@ -1033,6 +1033,17 @@ _IP_VER_PREFIX = re.compile(
 )
 
 
+# IP 주소가 특정 사람과 연결되는 문맥 (D-143, 사용자 지시 2026-12-04: 탐지하되 개인과의 연결 가능성으로 구분)
+_IP_PERSON = re.compile(r"(?<![a-z])(?:user(?:name|id)?|uid|login|account)(?![a-z])|사용자|접속자|계정|성명|이름|아이디|로그인|회원")
+_IP_PRIVATE = (ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("172.16.0.0/12"), ipaddress.ip_network("192.168.0.0/16"))
+
+
+def _ip_person_link(ctx, m) -> bool:
+    win = ctx.text[max(0, m.start() - 60): m.end() + 40].lower()
+    hdr = ctx.header(m.start()).lower()
+    return bool(_IP_PERSON.search(win) or (hdr and _IP_PERSON.search(hdr)))
+
+
 def check_ip(m, ctx):
     v = m.group(0)
     if ":" in v:
@@ -1062,7 +1073,13 @@ def check_ip(m, ctx):
     kw = ctx.keyword("ip", ("IP", "접속", "아이피"), m.start(), m.end())
     if kw:
         ev.append(kw)
-    return ("likely" if kw else "suspect"), ev, masked
+    # 'IP'라고 적혀 있다는 것만으로는 사람과 이어지지 않는다 — 사용자·계정·성명 등이 함께 있을 때만 '가능성 높음'
+    if _ip_person_link(ctx, m):
+        ev.append("사용자·계정 등 사람과 연결되는 문맥")
+        return "likely", ev, masked
+    private = ":" not in v and any(ipaddress.IPv4Address(v) in n for n in _IP_PRIVATE)
+    ev.append(("내부망 주소 — " if private else "") + "사람과 연결되는 문맥 없음")
+    return "suspect", ev, masked
 
 
 def check_mac(m, ctx):
