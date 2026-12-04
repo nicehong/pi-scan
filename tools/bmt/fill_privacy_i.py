@@ -1,6 +1,6 @@
 """Privacy-i 검사 보고서(HTML 내보내기)를 BMT 정답표 기록표에 옮긴다 (D-140·D-141, 보강 D-145).
 
-    python3 tools/bmt/fill_privacy_i.py <정답표.xlsx> <Privacy-i 보고서.html> <저장할 xlsx>
+    python3 tools/bmt/fill_privacy_i.py <정답표.xlsx> <Privacy-i 보고서.html> <저장할 xlsx> ["Privacy-i 검사 설정 설명"]
 
 보고서 읽기 (D-145)
 - html.parser 로 표를 읽는다(엔티티·태그 중첩·줄바꿈에 강함). UTF-8·UTF-16(BOM 있음·없음) 모두.
@@ -190,7 +190,7 @@ def judge(rows, rep: Report):
     return out, table
 
 
-def fill(xlsx: str, report: str, out: str):
+def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
     import openpyxl
     rep = read_report(report)
     wb = openpyxl.load_workbook(xlsx)
@@ -251,6 +251,7 @@ def fill(xlsx: str, report: str, out: str):
     r0 = g.max_row + 2
     lines = ["Privacy-i 결과: 검사 보고서(HTML)에서 옮김. 검출 내역에 없는 파일은 0. 보고서의 컴퓨터명·사용자명·IP 는 옮기지 않음.",
              "Privacy-i 검사 정보: " + (", ".join(f"{k} {v}" for k, v in rep.meta.items()) or "(보고서에 없음)"),
+             "Privacy-i 검사 설정: " + (settings_note or "(기록 안 함 — 네 번째 인자로 적을 수 있음)"),
              "'비교 포함': 형식마다 양성 대조 시료 가운데 Privacy-i가 하나라도 검출했으면 Y, 모두 검출 없음이면 N(읽지 못한 형식), "
              "양성 대조가 없으면 '확인 불가', 암호 파일은 N. 확장자 변조 파일은 실제 형식으로 판정. 근거는 '비교 포함 근거'·'형식별 판정' 시트.",
              f"보고서 오류 {len(rep.errors)}건 ('보고서 오류' 시트), 시료 폴더 밖 행 {rep.outside}개는 뺌."]
@@ -261,6 +262,6 @@ def fill(xlsx: str, report: str, out: str):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     print("검출 있는 파일", fill(*sys.argv[1:]))

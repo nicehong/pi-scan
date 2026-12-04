@@ -1006,7 +1006,35 @@ def reference_scan(base: str):
 
 
 # ------------------------------------------------------------------ 정답표 엑셀
-def write_answer(out, key: Key, ref, ref_sec):
+def answer_digest(key: Key) -> str:
+    """정답 지문: 파일별 형식·개수·암호·음성 여부의 SHA-256 앞 16자리 (D-147 — 같은 시료인지 결과끼리 맞춰 보기)"""
+    import hashlib
+    body = {k: [v["fmt"], v["counts"], v["locked"], v["neg"]] for k, v in sorted(key.files.items())}
+    return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def run_meta(seed, key: Key) -> dict:
+    """재현 정보 (D-147): 시드·정답 지문·PI-Scan 커밋·실행 환경. 사람·PC 를 알아볼 수 있는 값은 넣지 않는다."""
+    import platform
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    try:
+        commit = subprocess.run(["git", "-C", root, "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True,
+                                timeout=10).stdout.strip() or "알 수 없음"
+        if subprocess.run(["git", "-C", root, "status", "--porcelain", "--untracked-files=no"], capture_output=True,
+                          text=True, timeout=10).stdout.strip():
+            commit += " (커밋 안 된 수정 있음)"
+    except (OSError, subprocess.SubprocessError):
+        commit = "알 수 없음"
+    tess = shutil.which("tesseract")
+    try:
+        tv = subprocess.run([tess, "--version"], capture_output=True, text=True, timeout=10).stdout.split("\n")[0] if tess else "없음"
+    except (OSError, subprocess.SubprocessError):
+        tv = "알 수 없음"
+    return {"seed": seed, "answer_digest": answer_digest(key), "files": len(key.files), "pi_scan_commit": commit,
+            "python": platform.python_version(), "os": f"{platform.system()} {platform.release()}", "tesseract": tv}
+
+
+def write_answer(out, key: Key, ref, ref_sec, meta=None):
     import openpyxl
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter as L
@@ -1037,6 +1065,12 @@ def write_answer(out, key: Key, ref, ref_sec):
         "- 모든 값은 지어낸 합성 값입니다. 실존 인물 정보가 아닙니다.",
         "",
         f"PI-Scan 참고 검사 시간(이 기계): {ref_sec:.1f}초" if ref else "PI-Scan 참고 검사: 하지 않음",
+        "",
+        "재현 정보 (D-147)",
+        *([f"- 시드 {meta['seed']} · 정답 지문 {meta['answer_digest']} · 시료 {meta['files']}개",
+           f"- PI-Scan 커밋 {meta['pi_scan_commit']} · Python {meta['python']} · {meta['os']} · Tesseract {meta['tesseract']}"]
+          if meta else ["- (기록 없음)"]),
+        "- '요약'·'미탐'·'과탐' 칸은 수식입니다. 엑셀·LibreOffice 로 열면 계산되고, 파이썬(openpyxl)으로 값만 읽으면 비어 있습니다.",
     ]
     for i, t in enumerate(guide, 1):
         ws.cell(i, 1, t)
@@ -1242,13 +1276,14 @@ def main():
     if not a.no_reference:
         ref, sec = reference_scan(os.path.join(a.out, "BMT_시료"))
         print(f"PI-Scan 참고 검사 {sec:.1f}초")
+    meta = run_meta(a.seed, key)
     with open(os.path.join(a.out, "정답.json"), "w", encoding="utf-8") as fh:
-        json.dump({"seed": a.seed, "files": {k: {x: v[x] for x in ("fmt", "intent", "counts", "locked", "neg", "expect")}
+        json.dump({"seed": a.seed, "meta": meta, "files": {k: {x: v[x] for x in ("fmt", "intent", "counts", "locked", "neg", "expect")}
                                              for k, v in key.files.items()},
                    "pi_scan_reference": ref, "pi_scan_seconds": sec}, fh, ensure_ascii=False, indent=1)
     with open(os.path.join(a.out, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as fh:
         fh.write(README)
-    write_answer(a.out, key, ref, sec)
+    write_answer(a.out, key, ref, sec, meta)
     print("완료:", a.out)
 
 
