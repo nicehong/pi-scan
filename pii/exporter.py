@@ -103,6 +103,10 @@ def summary_rows(scanner):
             rows.append([f"  {c} {CATEGORIES[c]['name']} (위험도 {CATEGORIES[c]['risk']})", s["by_category"][c]])
     rows += [[], ["항목별 건수", ""]]
     rows += [[f"  {t['name']}", t["count"]] for t in s["by_type"]]
+    # 설명 가능성 (D-157): 번호 모양은 맞지만 문맥으로 검출하지 않은 후보 — 사유별 개수만, 값·위치는 남기지 않음
+    dr = s.get("dropped_by_reason") or {}
+    rows += [[], ["검출하지 않고 뺀 후보 (사유별 개수 — 값·위치는 기록하지 않음, 한 값을 여러 항목이 각각 뺐으면 따로 셈)", sum(dr.values())]]
+    rows += [[f"  {k}", v] for k, v in dr.items()] or [["  없음", 0]]
     rows += [[], ["안내", "결과 파일에는 원문 값이 없고 가린 값과 위치만 들어 있습니다. 파일별 상세는 최대 "
                   f"{scanner.options.get('max_findings_per_file', 2000):,}건까지 기록하고 건수는 끝까지 집계합니다."]]
     return rows

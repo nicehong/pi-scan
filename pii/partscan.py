@@ -274,6 +274,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             res["grade_counts"][g] = res["grade_counts"].get(g, 0) + c
         for t, c in (r.get("fp_types") or {}).items():
             res["fp_types"][t] = res["fp_types"].get(t, 0) + c
+        for t, c in (r.get("dropped") or {}).items():      # 뺀 후보 사유별 개수 (D-157)
+            res.setdefault("dropped", {})[t] = res.get("dropped", {}).get(t, 0) + c
         for key in ("record_combos", "masked_count", "a_count", "fp_count", "ok_count"):
             res[key] += r.get(key, 0)
         sens.update(r["sensitive"])
