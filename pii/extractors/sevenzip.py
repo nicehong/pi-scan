@@ -140,6 +140,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
     from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive, relabel, reveal_pick
     from .protect import check_protected
+    from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
     top = state is None
     root = top and not prefix and depth == 0          # 검사하는 압축 자체: 안의 파일 번호(zidx)·그 파일만 다시 읽기 (D-95)
@@ -180,11 +181,15 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         nested = ext in ARCHIVE_EXT
         if reveal_pick(settings, depth, prefix, inner, ext) is None:
             continue                                     # [검출 값 보기]: 검출 위치로 가는 길이 아닌 파일 (D-130)
+        probe = False
         if ext not in EXTRACTORS and not nested:
             if ext in VIDEO_EXT:
                 note(inner, "동영상 — 내용은 검사하지 않음")
-            continue
-        if ext not in allow:
+                continue
+            if not can_probe(ext, settings):
+                continue
+            probe = True                                 # 모르는 확장자: 꺼내서 내용으로 판별 (D-154)
+        if not probe and ext not in allow:
             note(inner, "설정 › 파일 형식에서 끈 형식")
             continue
         if it["encrypted"]:
@@ -203,7 +208,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
             break
         state["total"] += it["size"]
-        chosen.append((it["path"], inner, ext, nested, it["size"], k))
+        chosen.append((it["path"], inner, ext, nested, it["size"], k, probe))
     if not chosen:
         if top and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
@@ -225,7 +230,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         cap_txt = f"{cap / 1024 ** 3:.1f}GB" if cap >= 1024 ** 3 else f"{cap / 1024 ** 2:.0f}MB"
         out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
-        for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
+        for pos, (raw, inner, ext, nested, size, k, probe) in enumerate(chosen):
             if zres and pos > 0:
                 yield resume_marker({"kind": "zip", "next": k, "total": tot_at[k], "rep": rep_at[k],
                                      "scanned": state["scanned"]})
@@ -255,9 +260,24 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             try:
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip과 같게, D-95)
+                real = None
+                if real_size:
+                    tmp, real = member_kind(tmp, ext, settings)      # 안의 파일도 내용으로 형식 판별 (D-154)
+                if real:
+                    if real not in allow:
+                        note(inner, f"{member_note(real)} — 설정 › 파일 형식에서 끈 형식")
+                        continue
+                    ext, nested = real, real in ARCHIVE_EXT
+                    if nested and depth >= MAX_DEPTH:
+                        note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
+                        continue
+                elif probe:
+                    continue
                 if nested:
                     for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                         seg.zidx, seg.zj = (k if root else -1), -1
+                        if real:
+                            seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                         yield seg
                     continue
                 if size == 0:
@@ -270,6 +290,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 for seg in EXTRACTORS[ext](tmp, inner_settings):
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
                     seg.member = prefix + inner
+                    if real:
+                        seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                     yield relabel(seg, k, root, state, ext)
             except CannotScan as e:
                 note(inner, str(e))

@@ -55,6 +55,7 @@ def _attachments(items, settings: dict, rid_start: int):
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
     from .archive import _shred, extract_archive, hinted_ext
     from .protect import check_protected
+    from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
     allow = allowed_ext(settings.get("file_groups"))
     limit = int(settings.get("max_file_mb", 500)) * 1024 * 1024
@@ -76,9 +77,10 @@ def _attachments(items, settings: dict, rid_start: int):
                 break
             name = os.path.basename((name or "").replace("\\", "/")) or f"첨부{n + 1}"
             ext = os.path.splitext(name)[1].lower()
-            if ext not in EXTRACTORS and ext not in ARCHIVE_EXT:
+            probe = ext not in EXTRACTORS and ext not in ARCHIVE_EXT
+            if probe and not can_probe(ext, settings):
                 continue
-            if ext not in allow:
+            if not probe and ext not in allow:
                 note(name, "설정 › 파일 형식에서 끈 형식")
                 continue
             if data is None:
@@ -91,6 +93,16 @@ def _attachments(items, settings: dict, rid_start: int):
             try:
                 with open(tmp, "wb") as fh:
                     fh.write(data)
+                real = None
+                if data:
+                    tmp, real = member_kind(tmp, ext, settings)      # 첨부도 내용으로 형식 판별 (D-154)
+                if real:
+                    if real not in allow:
+                        note(name, f"{member_note(real)} — 설정 › 파일 형식에서 끈 형식")
+                        continue
+                    ext = real
+                elif probe:
+                    continue
                 why = check_protected(tmp, ext) if ext not in ARCHIVE_EXT else None
                 if why:
                     note(name, why)
@@ -115,6 +127,8 @@ def _attachments(items, settings: dict, rid_start: int):
                         seg.zj = -1
                     seg.member = f"첨부 '{name}'"
                     seg.zidx = n
+                    if real:
+                        seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                     yield seg
             except CannotScan as e:
                 note(name, str(e))

@@ -183,7 +183,7 @@ def real_kind(path: str, ext: str) -> Optional[str]:
 def _same(a: str, b: str) -> bool:
     """같은 형식의 다른 이름 (jpg·jpeg, tif·tiff, xlsx·xlsm, gz·tgz, htm·html)."""
     groups = ({".jpg", ".jpeg"}, {".tif", ".tiff"}, {".xlsx", ".xlsm"}, {".gz", ".tgz"}, {".html", ".htm", ".xhtml"},
-              {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml"})
+              {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml", ".properties", ".conf", ".cfg"})
     return any(a in g and b in g for g in groups)
 
 
@@ -211,3 +211,34 @@ def drop_copy(d: Optional[str]) -> None:
         if n != OWNER:
             _shred(os.path.join(d, n))
     shutil.rmtree(d, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ 압축·메일 첨부 안의 파일 (D-154)
+MEMBER_SPOOF_NOTE = "확장자 변조(안의 파일)"
+# jar 는 프로그램 꾸러미라 설정·글자 파일만 검사한다 (사용자 결정 2026-12-04): .class·안의 jar 등은 건너뜀
+JAR_SCAN_EXT = {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml", ".properties", ".conf", ".cfg",
+                ".csv", ".tsv"}
+
+
+def can_probe(ext: str, settings: dict) -> bool:
+    """확장자로 형식을 모르는 안쪽 파일을 꺼내서 내용으로 판별해 볼지 (동영상·실행 파일·글꼴 등은 아님)."""
+    from . import VIDEO_EXT
+    return bool(settings.get("sniff_content", True)) and ext.lower() not in BLOCK_EXT and ext.lower() not in VIDEO_EXT
+
+
+def member_kind(tmp: str, ext: str, settings: dict) -> tuple:
+    """꺼낸 안쪽 파일의 실제 형식이 확장자와 다르면 임시 파일 이름을 실제 확장자로 바꾼다 → (쓸 경로, 실제 확장자 또는 None).
+    맨 바깥 파일과 같은 판별(real_kind)을 쓴다. 원본(압축 파일)은 건드리지 않는다."""
+    if not settings.get("sniff_content", True):
+        return tmp, None
+    real = real_kind(tmp, ext)
+    if not real:
+        return tmp, None
+    base = tmp[:-len(ext)] if ext and tmp.lower().endswith(ext.lower()) else tmp
+    new = base + real
+    os.replace(tmp, new)
+    return new, real
+
+
+def member_note(real: str) -> str:
+    return f"{MEMBER_SPOOF_NOTE} — 실제 형식 {real.lstrip('.')}"

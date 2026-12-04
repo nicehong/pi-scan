@@ -116,8 +116,8 @@ def reveal_pick(settings: dict, depth: int, prefix: str, inner: str, ext: str):
 def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     """압축 형식에 맞는 꺼내기: zip은 Python, 7z·rar는 함께 넣은 7-Zip (D-68). 안의 압축도 이것으로 연다."""
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".zip":
-        return extract_zip(path, settings, prefix, depth, state)
+    if ext in (".zip", ".jar"):
+        return extract_zip(path, settings, prefix, depth, state)     # jar 는 zip 구조 — 설정 파일만 (D-154)
     from .tarball import TAR_EXT, extract_tar
     if ext in TAR_EXT:
         return extract_tar(path, settings, prefix, depth, state)      # tar·tar.gz·tgz·gz (D-149)
@@ -128,7 +128,9 @@ def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0,
 def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
     from .protect import check_protected
+    from .sniff import JAR_SCAN_EXT, can_probe, member_kind, member_note
     report = settings.get("_zip_report")
+    jar = path.lower().endswith(".jar")               # 자바 꾸러미: 설정·글자 파일만 (D-154)
     top = state is None
     root = top and not prefix and depth == 0          # 검사하는 zip 자체 (메일 첨부 zip은 prefix가 있음)
     only = settings.get("_zip_members") if root else None
@@ -189,17 +191,23 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     stats.setdefault("marks", []).append((k, len(report)))   # 이 파일부터의 건너뜀 기록 시작 위치
             inner = member_name(info)
             ext = os.path.splitext(inner)[1].lower()
+            if jar and ext not in JAR_SCAN_EXT:
+                continue                                 # jar 안의 .class·라이브러리 등은 건너뜀 (D-154)
             nested = ext in ARCHIVE_EXT
             pick = reveal_pick(settings, depth, prefix, inner, ext)
             if pick is None:
                 continue                                 # [검출 값 보기]: 검출 위치로 가는 길이 아닌 파일 (D-130)
             if pick:
                 inner_settings = dict(inner_settings, **pick)
+            probe = False
             if ext not in EXTRACTORS and not nested:
                 if ext in VIDEO_EXT:
                     note(inner, "동영상 — 내용은 검사하지 않음")
-                continue                                             # 지원하지 않는 형식은 조용히 건너뜀
-            if ext not in allow:
+                    continue
+                if not can_probe(ext, settings):
+                    continue                                         # 지원하지 않는 형식은 조용히 건너뜀
+                probe = True                                         # 모르는 확장자: 꺼내서 내용으로 판별 (D-154)
+            if not probe and ext not in allow:
                 note(inner, "설정 › 파일 형식에서 끈 형식")
                 continue
             if info.flag_bits & 0x1:
@@ -222,8 +230,23 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             try:
                 with zf.open(info) as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
+                real = None
+                if not jar and info.file_size:
+                    tmp, real = member_kind(tmp, ext, settings)      # 안의 파일도 내용으로 형식 판별 (D-154)
+                if real:
+                    if real not in allow:
+                        note(inner, f"{member_note(real)} — 설정 › 파일 형식에서 끈 형식")
+                        continue
+                    ext, nested = real, real in ARCHIVE_EXT
+                    if nested and depth >= MAX_DEPTH:
+                        note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
+                        continue
+                elif probe:
+                    continue                                         # 내용으로도 모르는 형식
                 if nested:
                     for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
+                        if real:
+                            seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                         yield mark(seg, k)
                     continue
                 if info.file_size == 0:
@@ -236,6 +259,8 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 for seg in EXTRACTORS[ext](tmp, inner_settings):
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
                     seg.member = prefix + inner
+                    if real:
+                        seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                     yield relabel(seg, k, root, state, ext)
             except CannotScan as e:
                 note(inner, str(e))
@@ -246,7 +271,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     _shred(tmp)
         if stats is not None:
             stats["scanned"] = state["scanned"]
-        if top and state["scanned"] == 0 and only is None:
+        if top and state["scanned"] == 0 and only is None and not jar:     # 설정 파일 없는 jar 는 '검사 못함'이 아님
             skipped = len(report) if report is not None else 0
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
     finally:
