@@ -595,3 +595,10 @@
 - 출시 안내 CSV 문구 수정(docs/RELEASE_NOTES_0.5.31.md 10만 행 기준 1.6~1.8배)
 - 확인 못한 것: Windows taskkill 종료 경로 (리눅스에서만 실행). 빌드 때 실제 PC 확인 필요
 - 다음: 전체 시험 → 통과 시 커밋·푸시(master→main, release-0.5.0 체리픽). 빌드는 사용자 요청 시에만
+
+## Privacy-i 비교 시험 시료 (2026-12-04 사용자 요청, D-140)
+- 한 것: tools/bmt/make_bmt.py (시료 621개·88MB, 정답표.xlsx·정답.json·README.txt), tests/test_bmt.py 3개 통과, 파일 열림·수식 계산 확인
+- 사용자에게 보낸 것: PI-Scan_BMT_시료.zip (약 17MB). 다시 만들기: `python3 tools/bmt/make_bmt.py <출력 폴더>`
+- PI-Scan 참고 결과로 드러난 개선 후보: ① 열 제목 '법인등록번호' 표의 법인번호 오탐(외국인·주민) ② 압축 3단계 초과·jar·tar.gz 미검사 ③ 확장자 변조 파일(내용으로 형식 판별 안 함) ④ 표 열 '주문자'·'연락 요청:' 뒤 이름 ⑤ 기관 주소 '의심'
+- 다음: 사용자의 Privacy-i 결과를 받아 비교·분석, ①은 오탐이라 우선 수정 후보
+
