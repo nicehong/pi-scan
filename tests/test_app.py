@@ -23,7 +23,7 @@ class ApiTest(unittest.TestCase):
     def test_init_payload(self):
         info = self.api.init()
         self.assertEqual(info["app"], "PI-Scan")
-        self.assertEqual(len(info["catalog"]), 19)
+        self.assertEqual(len(info["catalog"]), 21)      # 법인등록번호·건강보험증번호 추가 (D-150)
         self.assertIn("A", info["categories"])
         self.assertIn("rrn", info["guidance"])
 

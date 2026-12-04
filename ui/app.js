@@ -1597,7 +1597,7 @@ function fillSettings(s) {
     return `<div class="group" data-group="${label}"><div class="group-h">
         <label class="check"><input type="checkbox" class="gall"> <b>${label} ${esc(title)}</b></label><span class="risk">위험도 ${esc(risk)}</span></div>
       <div class="group-items">${items.map((t) => `<label class="check"><input type="checkbox" class="ti" value="${t.id}" ${s.enabled_types.includes(t.id) ? "checked" : ""}> ${esc(t.name)}${t.category === "X" ? ' <span class="badge-ref">참고</span>' : ""}</label>`).join("")}</div>
-      ${cs.includes("X") ? `<p class="hint">사업자등록번호는 원칙적으로 개인정보가 아닙니다. 켜면 대표자 성명과 같은 줄에 있을 때 '가능성 높음'으로 올립니다.</p>` : ""}</div>`;
+      ${cs.includes("X") ? `<p class="hint">사업자·법인등록번호는 원칙적으로 개인정보가 아니라 기본으로 꺼 둡니다. 검증번호가 맞는 값만 잡습니다(사업자는 대표자 성명과 같은 줄이면 '가능성 높음'). 주민·외국인 검증식에도 맞는 번호는 개인정보로 판정합니다.</p>` : ""}</div>`;
   }).join("");
   document.querySelectorAll("#typeGroups .group").forEach((g) => {
     const all = g.querySelector(".gall"), boxes = [...g.querySelectorAll(".ti")];

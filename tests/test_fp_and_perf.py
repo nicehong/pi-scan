@@ -179,7 +179,8 @@ class FalsePositiveReductionTest(unittest.TestCase):
         self.assertEqual(kinds("010-5234-5678"), [("mobile", "sure")])
         self.assertEqual(kinds("016-234-5678"), [("mobile", "likely")])
         self.assertEqual(kinds("사번 2024-00123"), [("other_id", "likely")])
-        self.assertEqual(kinds("건강보험증 12345678901"), [("other_id", "likely")])
+        self.assertEqual(kinds("건강보험증 12345678901", Detector()), [("other_id", "likely")])   # 기본 설정
+        self.assertEqual(kinds("건강보험증 12345678901"), [("health", "likely")])               # 건강보험증번호 켬 (D-150)
 
 
 class ValueHashAndContextEquivalenceTest(unittest.TestCase):
