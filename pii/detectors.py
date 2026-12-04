@@ -254,6 +254,15 @@ def _corp_header(ctx, m) -> bool:
     return bool(hdr) and any(k in hdr for k in _CORP_KW) and not any(k in hdr for k in ("주민", "외국인", "생년", "개인"))
 
 
+_ORG_MARK = re.compile(r"\(주\)|㈜|주식회사|\(재\)|재단법인|\(사\)|사단법인|\(유\)|유한회사|유한책임회사|합자회사|합명회사|\(합\)")
+
+
+def _org_record(ctx, d: str) -> bool:
+    """줄(행)이나 바로 앞 줄에 법인 표기('(주)'·'주식회사' 등)가 있고 법인등록번호 검증식이 맞는 번호 (D-141).
+    표 구조를 넘겨받지 못하는 HTML·한글·PDF 표에서 열 제목 대신 쓰는 근거. 주민·외국인 검증식이 맞는 번호에는 쓰지 않는다(호출 쪽에서 확인)."""
+    return corp_checksum(d) and bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
+
+
 def _id13(foreign: bool):
     genders = "5678" if foreign else "123490"
     tid = "frn" if foreign else "rrn"
@@ -281,6 +290,8 @@ def _id13(foreign: bool):
                 return None
             if _corp_header(ctx, m):            # 표의 열 제목이 '법인등록번호' (D-141)
                 return None
+            if not ok and for_end < 0 and "외국인" not in ctx.header(m.start()) and _org_record(ctx, d):
+                return None                     # 법인 표기가 있는 줄의 법인 번호 (D-141 — 외국인 검증식이 맞으면 남김)
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         if not foreign and not ok and not rrn_ctx:
@@ -288,7 +299,8 @@ def _id13(foreign: bool):
             if d[6] in "90":                    # 1800년대 출생 — 살아 있는 사람의 번호가 아님(개인정보 보호법 제2조제1호)
                 return None
             near = ctx.text[max(0, m.start() - 20):m.start()]
-            if any(k in near for k in _CORP_KW) or _corp_header(ctx, m):
+            # 법인 표기 줄 규칙은 2020.10 이전 생년 모양만 — 새 체계 주민번호(검증번호 없음)를 지우지 않도록
+            if any(k in near for k in _CORP_KW) or _corp_header(ctx, m) or (birth < RRN_NEW_SCHEME and _org_record(ctx, d)):
                 return None                     # '법인등록번호 …'처럼 법인 번호라고 적혀 있음(앞 글이나 표의 열 제목, D-141)
         # 주민 검증번호는 틀리고 법인등록번호 검증식은 맞아도 지우지 않는다: 2020.10 이후 번호를 바꾼 사람의 새 체계 번호가
         # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)

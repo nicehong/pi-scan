@@ -5,7 +5,7 @@
 - 보고서 '검출 내용' 표(번호·파일명·패턴 이름·패턴 개수·변조 여부·경로)를 읽어 파일×종류 개수로 합친다.
 - 시료 폴더(BMT_시료) 밖의 파일(같은 폴더에 둔 정답표 등)은 뺀다.
 - '비교 포함' 열: Privacy-i가 그 형식(확장자) 파일 가운데 어느 것에서도 검출하지 않았으면 읽지 못한 형식으로 보고 N.
-  (두 제품이 모두 읽은 형식끼리 탐지율을 비교하기 위함 — 요약 시트 ② 표)
+  판단은 (맨 위 폴더, 확장자) 단위. (두 제품이 모두 읽은 형식끼리 탐지율을 비교하기 위함 — 요약 시트 ② 표)
 - 보고서의 PC 이름·IP 등은 결과 파일에 옮기지 않는다.
 """
 from __future__ import annotations
@@ -57,7 +57,9 @@ def fill(xlsx: str, report: str, out: str):
             if h.endswith("\nPrivacy-i") and h.split("\n")[0].replace(" ※", "") in COL}
     st_col = hdr.index("Privacy-i 상태") + 1
     inc_col = next(i + 1 for i, h in enumerate(hdr) if h.startswith("비교 포함"))
-    ext = lambda rel: rel.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower() if "." in rel.rsplit("/", 1)[-1] else "(없음)"  # noqa: E731
+    # (맨 위 폴더, 확장자) 단위 — 08 폴더의 변조 .png 를 읽었다고 05 폴더의 진짜 이미지를 읽은 것으로 보지 않도록
+    ext = lambda rel: rel.split("/", 1)[0][:2] + ":" + (rel.rsplit("/", 1)[-1].rsplit(".", 1)[-1].lower()  # noqa: E731
+                                                        if "." in rel.rsplit("/", 1)[-1] else "(없음)")
     seen = {ext(r) for r, c in counts.items() if sum(c.values())}
     n = 0
     for row in range(2, ws.max_row + 1):
