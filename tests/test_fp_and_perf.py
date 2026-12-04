@@ -171,7 +171,8 @@ class FalsePositiveReductionTest(unittest.TestCase):
             self.assertEqual(kinds(s), [], s)
 
         self.assertEqual(kinds("192.168.10.20"), [("ip", "suspect")])
-        self.assertEqual(kinds("접속 IP 192.168.10.20"), [("ip", "likely")])
+        self.assertEqual(kinds("접속 IP 192.168.10.20"), [("ip", "suspect")])   # 사람과 연결되는 문맥 없음 (D-143)
+        self.assertEqual(kinds("사용자 kim 접속 IP 192.168.10.20")[-1], ("ip", "likely"))
         self.assertEqual(kinds("fe80::1ff:fe23:4567:890a"), [("ip", "suspect")])
         self.assertEqual(kinds("02-5234-5678"), [("tel", "suspect")])
         self.assertEqual(kinds("자택 031-523-4567"), [("tel", "likely")])
