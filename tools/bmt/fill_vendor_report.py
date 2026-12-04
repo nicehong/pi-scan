@@ -1,6 +1,6 @@
-"""Privacy-i 검사 보고서(HTML 내보내기)를 BMT 정답표 기록표에 옮긴다 (D-140·D-141, 보강 D-145).
+"""A 제품 검사 보고서(HTML 내보내기)를 BMT 정답표 기록표에 옮긴다 (D-140·D-141, 보강 D-145).
 
-    python3 tools/bmt/fill_privacy_i.py <정답표.xlsx> <Privacy-i 보고서.html> <저장할 xlsx> ["Privacy-i 검사 설정 설명"]
+    python3 tools/bmt/fill_vendor_report.py <정답표.xlsx> <A 제품 보고서.html> <저장할 xlsx> ["A 제품 검사 설정 설명"]
 
 보고서 읽기 (D-145)
 - html.parser 로 표를 읽는다(엔티티·태그 중첩·줄바꿈에 강함). UTF-8·UTF-16(BOM 있음·없음) 모두.
@@ -10,7 +10,7 @@
 - 보고서 머리의 컴퓨터명·사용자명·IP 는 읽지 않는다(결과 파일에 옮기지 않음). 검사 종류·시간·파일·패턴 합계만 옮긴다.
 
 비교 포함 판정 (D-145 — 전에는 '그 확장자에서 하나도 검출 안 함'이면 N, 08 폴더는 모두 N)
-- 형식마다 양성 대조(개인정보가 든 시료, 암호·확장자 변조 제외) 가운데 Privacy-i가 하나라도 검출했으면 그 형식을 읽는다고 본다.
+- 형식마다 양성 대조(개인정보가 든 시료, 암호·확장자 변조 제외) 가운데 A 제품이 하나라도 검출했으면 그 형식을 읽는다고 본다.
 - Y: 읽는 형식 / N: 양성 대조가 있으나 하나도 검출 못함(읽지 못한 형식) 또는 암호 파일 / 확인 불가: 양성 대조가 없는 형식
 - 확장자 변조(08) 파일은 실제 형식(확장자 기준)으로 판정한다.
 - 파일별 근거는 '비교 포함 근거', 형식별 판정은 '형식별 판정' 시트에 남긴다.
@@ -94,7 +94,7 @@ class Report:
     def __init__(self):
         self.counts = collections.defaultdict(collections.Counter)   # 상대 경로 → 종류 → 개수
         self.status = {}                                              # 상대 경로 → 상태 문구
-        self.spoof = set()                                            # Privacy-i가 '변조 Y'로 표시한 파일
+        self.spoof = set()                                            # A 제품이 '변조 Y'로 표시한 파일
         self.errors = []                                              # (종류, 상대 경로, 내용)
         self.meta = {}
         self.outside = 0                                              # 시료 폴더 밖 행 (정답표 등)
@@ -186,13 +186,13 @@ def judge(rows, rep: Report):
         table[k] = (n, hit)
         label = f"{k[0]} '{k[1]}'"
         if n == 0:
-            out[no] = ("확인 불가", label, "양성 대조 시료가 없어 Privacy-i가 이 형식을 읽는지 알 수 없음")
+            out[no] = ("확인 불가", label, "양성 대조 시료가 없어 A 제품이 이 형식을 읽는지 알 수 없음")
         elif hit == 0:
             out[no] = ("N", label, f"양성 대조 {n}개 모두 검출 없음 — 읽지 못한 형식으로 봄")
         else:
             why = f"양성 대조 {n}개 중 {hit}개 검출"
             if "→" in fmt:
-                why += " (확장자 변조 — 실제 형식으로 판정" + (", Privacy-i 변조 표시 Y" if rel in rep.spoof else "") + ")"
+                why += " (확장자 변조 — 실제 형식으로 판정" + (", A 제품 변조 표시 Y" if rel in rep.spoof else "") + ")"
             out[no] = ("Y", label, why)
     return out, table
 
@@ -204,10 +204,10 @@ def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
     ws = wb["기록표"]
     hdr = [c.value or "" for c in ws[1]]
     pcol = {COL[h.split("\n")[0].replace(" ※", "")]: i + 1 for i, h in enumerate(hdr)
-            if h.endswith("\nPrivacy-i") and h.split("\n")[0].replace(" ※", "") in COL}
+            if h.endswith("\nA 제품") and h.split("\n")[0].replace(" ※", "") in COL}
     acol = {COL[h.split("\n")[0].replace(" ※", "")]: i + 1 for i, h in enumerate(hdr)
             if h.endswith("\n정답") and h.split("\n")[0].replace(" ※", "") in COL}
-    st_col = hdr.index("Privacy-i 상태") + 1
+    st_col = hdr.index("A 제품 상태") + 1
     inc_col = next(i + 1 for i, h in enumerate(hdr) if h.startswith("비교 포함"))
     fmt_col = hdr.index("형식") + 1
     neg_col = next(i + 1 for i, h in enumerate(hdr) if h.startswith("음성"))
@@ -228,7 +228,7 @@ def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
     for no, rel, fmt, neg, locked in rows:
         row = by_rel[rel][1]
         c = dict(rep.counts.get(rel, {}))
-        if c.get("ip") and "ip_other" in pcol:      # Privacy-i 'IP 주소' 하나를 사람 연결·그 밖으로 나눔 (D-148)
+        if c.get("ip") and "ip_other" in pcol:      # A 제품 'IP 주소' 하나를 사람 연결·그 밖으로 나눔 (D-148)
             c["ip"], c["ip_other"] = split_ip(c["ip"], int(ws.cell(row, acol["ip"]).value or 0),
                                               int(ws.cell(row, acol["ip_other"]).value or 0))
         for t, col in pcol.items():
@@ -241,12 +241,12 @@ def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
         if name in wb.sheetnames:
             del wb[name]
     ev = wb.create_sheet("비교 포함 근거")
-    ev.append(["번호", "파일", "형식", "비교 포함", "판정 기준", "근거", "Privacy-i 상태"])
+    ev.append(["번호", "파일", "형식", "비교 포함", "판정 기준", "근거", "A 제품 상태"])
     for no, rel, fmt, neg, locked in rows:
         v = verdict[no]
         ev.append([no, rel, fmt, v[0], v[1], v[2], ws.cell(by_rel[rel][1], st_col).value])
     ft = wb.create_sheet("형식별 판정")
-    ft.append(["판정 기준", "양성 대조 수", "Privacy-i 검출 파일 수", "판정"])
+    ft.append(["판정 기준", "양성 대조 수", "A 제품 검출 파일 수", "판정"])
     for (kind, val), (cnt, hit) in sorted(table.items()):
         ft.append([f"{kind} '{val}'", cnt, hit, "확인 불가" if cnt == 0 else ("N" if hit == 0 else "Y")])
     er = wb.create_sheet("보고서 오류")
@@ -261,10 +261,10 @@ def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
 
     g = wb["안내"]
     r0 = g.max_row + 2
-    lines = ["Privacy-i 결과: 검사 보고서(HTML)에서 옮김. 검출 내역에 없는 파일은 0. 보고서의 컴퓨터명·사용자명·IP 는 옮기지 않음.",
-             "Privacy-i 검사 정보: " + (", ".join(f"{k} {v}" for k, v in rep.meta.items()) or "(보고서에 없음)"),
-             "Privacy-i 검사 설정: " + (settings_note or "(기록 안 함 — 네 번째 인자로 적을 수 있음)"),
-             "'비교 포함': 형식마다 양성 대조 시료 가운데 Privacy-i가 하나라도 검출했으면 Y, 모두 검출 없음이면 N(읽지 못한 형식), "
+    lines = ["A 제품 결과: 검사 보고서(HTML)에서 옮김. 검출 내역에 없는 파일은 0. 보고서의 컴퓨터명·사용자명·IP 는 옮기지 않음.",
+             "A 제품 검사 정보: " + (", ".join(f"{k} {v}" for k, v in rep.meta.items()) or "(보고서에 없음)"),
+             "A 제품 검사 설정: " + (settings_note or "(기록 안 함 — 네 번째 인자로 적을 수 있음)"),
+             "'비교 포함': 형식마다 양성 대조 시료 가운데 A 제품이 하나라도 검출했으면 Y, 모두 검출 없음이면 N(읽지 못한 형식), "
              "양성 대조가 없으면 '확인 불가', 암호 파일은 N. 확장자 변조 파일은 실제 형식으로 판정. 근거는 '비교 포함 근거'·'형식별 판정' 시트.",
              f"보고서 오류 {len(rep.errors)}건 ('보고서 오류' 시트), 시료 폴더 밖 행 {rep.outside}개는 뺌."]
     for i, t in enumerate(lines):
