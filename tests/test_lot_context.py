@@ -99,3 +99,44 @@ class LotContext(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _ean(body12: str) -> str:
+    s = sum(int(x) * (3 if i % 2 else 1) for i, x in enumerate(body12))
+    return body12 + str((10 - s % 10) % 10)
+
+
+class KoreanBarcode(unittest.TestCase):
+    """한국 상품 바코드(880, EAN-13)를 주민·외국인 '의심'으로 잡던 오탐 (D-152, BMT 시료 3판 상품 목록 함정)"""
+
+    def setUp(self):
+        self.det = Detector(enabled=ALL_TYPES)
+
+    def _ids(self, text):
+        return [(f.type_id, f.grade) for f in self.det.scan(text) if f.type_id in ("rrn", "frn")]
+
+    def _barcodes(self, gender_digits):
+        out = []
+        for g in gender_digits:
+            for tail in ("12345", "54321", "90817"):
+                d = _ean("880" + "1" + "15" + g + tail)          # 880115-g…: 1988-01-15 생 모양
+                if not (rrn_checksum(d) or frn_checksum(d)):
+                    out.append(d)
+        self.assertTrue(out)
+        return out
+
+    def test_bare_barcode_cell_dropped(self):
+        for d in self._barcodes("12345678"):
+            self.assertEqual(self._ids(d), [], "표 칸 하나에 바코드만 있는 경우")
+            self.assertEqual(self._ids(f"사무용 의자 {d} 12,000원"), [])
+        self.assertGreater(self.det.dropped["한국 상품 바코드(EAN-13) 모양 + 검증번호 불일치"], 0)
+
+    def test_real_numbers_kept(self):
+        good = _rrn("880115123456").replace("-", "")
+        self.assertEqual(self._ids(good), [("rrn", "sure")], "검증번호 맞는 1988년생 번호는 그대로")
+        bad = self._barcodes("1")[0]
+        self.assertEqual(len(self._ids(f"주민등록번호 {bad}")), 1, "주민 표지가 있으면 남김")
+        self.assertEqual(len(self._ids(f"{bad[:6]}-{bad[6:]}")), 1, "하이픈 있는 값은 남김")
+        not_ean = bad[:12] + str((int(bad[12]) + 1) % 10)
+        if not (rrn_checksum(not_ean) or frn_checksum(not_ean)):
+            self.assertEqual(len(self._ids(not_ean)), 1, "바코드 검증식이 틀리면 남김")
