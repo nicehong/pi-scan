@@ -153,7 +153,7 @@ def _frame_segments(frame, t, settings, lines=None):
         if not line.strip():
             continue
         n += 1
-        seg = Segment(f"화면 {_ts(t)} ({n}번째 줄)", line, n, "줄", notes=[(0, len(line), FRAME_NOTE)])
+        seg = Segment(f"화면 {_ts(t)} ({n}번째 줄)", line, n, "줄", notes=[(0, len(line), FRAME_NOTE)] + list(getattr(line, "fixes", [])))
         seg.zidx = int(round(t * 1000))
         yield seg
 
