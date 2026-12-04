@@ -651,13 +651,13 @@ class Key:
 
 
 # ------------------------------------------------------------------ 시료 만들기
-def build(out: str, seed: int, big_mb: int):
+def build(out: str, seed: int, big_mb: int, variants: int = 6):
     base = os.path.join(out, "BMT_시료")
     if os.path.exists(base):
         shutil.rmtree(base)
     stage = tempfile.mkdtemp(prefix="bmt_stage_")
     key = Key(base)
-    docs = make_docs(seed, variants=6)
+    docs = make_docs(seed, variants=variants)
     r = random.Random(seed)
     pos = [d for d in docs if not d.neg]
     neg = [d for d in docs if d.neg]
@@ -1307,6 +1307,7 @@ BMT_시료 폴더
 
 다시 만들기
   python3 tools/bmt/make_bmt.py <출력 폴더>      (같은 씨앗값이면 항상 같은 시료)
+  python3 tools/bmt/make_bmt.py <출력 폴더> --variants 12   (문서별 변형 수를 늘려 파일 수 늘림)
 """
 
 
@@ -1316,12 +1317,13 @@ def main():
     ap.add_argument("--seed", type=int, default=20261204)
     ap.add_argument("--big-mb", type=int, default=60)
     ap.add_argument("--no-reference", action="store_true")
+    ap.add_argument("--variants", type=int, default=6, help="문서마다 값을 바꾼 변형 수 (기본 6 = 621개, 늘리면 파일 수가 늘어남)")
     a = ap.parse_args()
     if not FONT:
         sys.exit("한글 글꼴이 없습니다 (PDF·이미지 시료에 필요)")
     os.makedirs(a.out, exist_ok=True)
     t0 = time.time()
-    key = build(a.out, a.seed, a.big_mb)
+    key = build(a.out, a.seed, a.big_mb, a.variants)
     print(f"시료 {len(key.files)}개 생성 ({time.time() - t0:.1f}초)")
     ref, sec = (None, 0.0)
     if not a.no_reference:
@@ -1334,7 +1336,7 @@ def main():
         print(f"PI-Scan 참고 검사 {sec:.1f}초")
     meta = run_meta(a.seed, key)
     with open(os.path.join(a.out, "정답.json"), "w", encoding="utf-8") as fh:
-        json.dump({"seed": a.seed, "meta": meta, "files": {k: {x: v[x] for x in ("fmt", "intent", "counts", "locked", "neg", "expect")}
+        json.dump({"seed": a.seed, "variants": a.variants, "meta": meta, "files": {k: {x: v[x] for x in ("fmt", "intent", "counts", "locked", "neg", "expect")}
                                              for k, v in key.files.items()},
                    "pi_scan_reference": ref, "pi_scan_seconds": sec}, fh, ensure_ascii=False, indent=1)
     with open(os.path.join(a.out, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as fh:
