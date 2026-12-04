@@ -90,6 +90,8 @@ def ocr_lines(img, settings: dict) -> list[str]:
     if use:
         _env_enter(tessdata)
     try:
+        if settings.get("_test_ocr_timeout_w") and img.width == int(settings["_test_ocr_timeout_w"]):
+            raise RuntimeError("Tesseract process timeout")     # 시험 전용: 글자 인식에 넘기는 폭(확대 뒤)이 이 값인 그림은 응답 없음 (D-137)
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
     except RuntimeError as e:
         if "timeout" not in str(e).lower():

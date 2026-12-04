@@ -42,7 +42,10 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                  # 느린 응답을 기다리다 시험 쪽이 먼저 끊은 경우 — 정상
 
 
 def j(d):
