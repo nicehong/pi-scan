@@ -119,6 +119,27 @@ class SevenZipCap(unittest.TestCase):
         self.assertNotIn("z_big.txt", members, "상한을 넘긴 큰 파일은 검사하지 않아야 함")
         self.assertTrue(any("z_big" in n and "디스크 사용 상한" in why for n, why in report), report)
 
+    def test_watch_blind_still_enforces_cap(self):
+        """Windows 처럼 푸는 중 크기가 안 보여 감시가 못 알아채도(0.5.32 빌드 시험) 상한을 넘는 몫은 검사하지 않음"""
+        from unittest import mock
+        src = os.path.join(self.tmp, "src")
+        os.makedirs(src)
+        with open(os.path.join(src, "a_small.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-2345-6789 짧은 메모\n")
+        with open(os.path.join(src, "z_big.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-3456-7890 긴 메모\n" * 300000)
+        arc = os.path.join(self.tmp, "c.7z")
+        subprocess.run([sevenzip.find_7z(), "a", "-mx0", "-bd", arc, os.path.join(src, "a_small.txt"),
+                        os.path.join(src, "z_big.txt")], stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        report = []
+        settings = dict(defaults(), _zip_report=report, _test_disk_cap=1024 * 1024, _test_watch_sec=0.01, _exceptions={})
+        with mock.patch.object(sevenzip, "_tree_size", lambda d: 0), mock.patch.object(sevenzip, "_free", lambda d: None):
+            segs = list(sevenzip.extract_7z(arc, settings))
+        members = {s.member for s in segs}
+        self.assertIn("a_small.txt", members)
+        self.assertNotIn("z_big.txt", members)
+        self.assertTrue(any("z_big" in n and "디스크 사용 상한" in why for n, why in report), report)
+
 
 if __name__ == "__main__":
     unittest.main()
