@@ -49,7 +49,7 @@
 
 ## 5. 시험 (고친 뒤 반드시)
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 498개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 499개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```

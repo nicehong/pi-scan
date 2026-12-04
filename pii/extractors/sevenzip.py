@@ -56,6 +56,13 @@ def _tree_size(folder: str) -> int:
     return total
 
 
+def _free(folder: str):
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return None
+
+
 def _kill_tree(proc):
     """7-Zip 프로세스와 그 자식을 함께 끊는다 (리눅스는 별도 프로세스 묶음, Windows는 taskkill /T)."""
     try:
@@ -86,12 +93,21 @@ def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
         raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
     step = watch_sec or WATCH_SEC
     start = time.time()
+    free0 = _free(watch_dir)
     while True:
         try:
             proc.communicate(timeout=step)
             return proc.returncode, False
         except subprocess.TimeoutExpired:
-            if _tree_size(watch_dir) > cap:
+            # Windows 에서는 7-Zip 이 쓰는 중인 파일의 크기가 닫히기 전까지 0 으로 보일 수 있어(공유 없이 연 파일 —
+            # 0.5.32 빌드 시험에서 발견) 남은 공간이 줄어든 만큼도 함께 본다. 다른 프로그램이 쓴 몫이 섞일 수 있으나
+            # 그때는 일찍 멈출 뿐이고, 다 풀린 파일은 아래(extract_7z)에서 그대로 검사한다
+            used = _tree_size(watch_dir)
+            if free0 is not None:
+                now = _free(watch_dir)
+                if now is not None:
+                    used = max(used, free0 - now)
+            if used > cap:
                 _kill_tree(proc)
                 return proc.returncode, True
             if time.time() - start > timeout:
@@ -228,7 +244,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if not aborted and rc >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
         cap_txt = f"{cap / 1024 ** 3:.1f}GB" if cap >= 1024 ** 3 else f"{cap / 1024 ** 2:.0f}MB"
-        out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
+        out_real = os.path.realpath(out)
+        used_sum = 0                                 # 지금까지 검사하려고 남긴 파일 크기 합 (상한과 비교, D-139 보완)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k, probe) in enumerate(chosen):
             if zres and pos > 0:
@@ -252,6 +269,12 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 _shred(tmp)
                 note(inner, f"디스크 사용 상한({cap_txt}) 초과로 푸는 중 중단 — 덜 풀린 파일은 검사하지 않음")
                 continue
+            if used_sum + real_size > cap:
+                # 다 풀렸더라도 상한을 넘는 몫은 검사하지 않고 지움 — 감시가 늦게 알아챈 경우(Windows)에도 결과를 같게 (D-139 보완)
+                _shred(tmp)
+                note(inner, f"디스크 사용 상한({cap_txt}) 초과 — 상한을 넘는 몫의 파일은 검사하지 않음")
+                continue
+            used_sum += real_size
             if real_size > size:
                 # 목록의 크기를 속인 압축(폭탄 등): 실제로 풀린 크기가 더 크면 검사하지 않고 바로 덮어써 지움 (3차 검토 S-1)
                 _shred(tmp)
