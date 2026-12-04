@@ -248,6 +248,12 @@ def frn_checksum(d: str) -> bool:
     return (13 - s % 11) % 10 == int(d[12])
 
 
+def _corp_header(ctx, m) -> bool:
+    """표의 열 제목이 법인 번호 열인가 (D-141). '주민(법인)등록번호'처럼 개인 번호도 함께 받는 열은 아님."""
+    hdr = ctx.header(m.start())
+    return bool(hdr) and any(k in hdr for k in _CORP_KW) and not any(k in hdr for k in ("주민", "외국인", "생년", "개인"))
+
+
 def _id13(foreign: bool):
     genders = "5678" if foreign else "123490"
     tid = "frn" if foreign else "rrn"
@@ -273,6 +279,8 @@ def _id13(foreign: bool):
             for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
             if corp_end >= 0 and corp_end > for_end:
                 return None
+            if _corp_header(ctx, m):            # 표의 열 제목이 '법인등록번호' (D-141)
+                return None
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         if not foreign and not ok and not rrn_ctx:
@@ -280,8 +288,8 @@ def _id13(foreign: bool):
             if d[6] in "90":                    # 1800년대 출생 — 살아 있는 사람의 번호가 아님(개인정보 보호법 제2조제1호)
                 return None
             near = ctx.text[max(0, m.start() - 20):m.start()]
-            if any(k in near for k in _CORP_KW):
-                return None                     # '법인등록번호 …'처럼 법인 번호라고 적혀 있음
+            if any(k in near for k in _CORP_KW) or _corp_header(ctx, m):
+                return None                     # '법인등록번호 …'처럼 법인 번호라고 적혀 있음(앞 글이나 표의 열 제목, D-141)
         # 주민 검증번호는 틀리고 법인등록번호 검증식은 맞아도 지우지 않는다: 2020.10 이후 번호를 바꾼 사람의 새 체계 번호가
         # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)
         corp_like = (not foreign and not ok and not rrn_ctx and birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d))

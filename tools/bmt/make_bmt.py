@@ -1045,7 +1045,7 @@ def write_answer(out, key: Key, ref, ref_sec):
 
     # 기록표
     rec = wb.create_sheet("기록표")
-    fixed = ["번호", "폴더", "파일", "형식", "시험 의도", "음성(개인정보 없음)", "Privacy-i 상태", "PI-Scan 상태(참고)"]
+    fixed = ["번호", "폴더", "파일", "형식", "시험 의도", "음성(개인정보 없음)", "비교 포함\n(Y/N)", "Privacy-i 상태", "PI-Scan 상태(참고)"]
     cols = fixed[:]
     REC = MAIN + AUX
     for t, nm in REC:
@@ -1068,7 +1068,7 @@ def write_answer(out, key: Key, ref, ref_sec):
         if ref and not rf:
             st = "검사 안 함 — 지원하지 않는 확장자라 목록에 없음"
         st = st.replace("detected", "검출").replace("need_check", "확인 필요").replace("clean", "없음").replace("cannot", "검사 못 함")
-        vals = [i, folder, fn, info["fmt"], info["intent"], "예" if info["neg"] else "", None, st]
+        vals = [i, folder, fn, info["fmt"], info["intent"], "예" if info["neg"] else "", "Y", None, st]
         for t, _ in REC:
             vals += [info["counts"].get(t, 0), None, rf.get("counts", {}).get(t, 0) if ref else None]
         rec.append(vals)
@@ -1083,43 +1083,69 @@ def write_answer(out, key: Key, ref, ref_sec):
         rec.cell(row, c0 + 4, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, p)))
         rec.cell(row, c0 + 5, "=" + "+".join(f"MAX(0,{x}{row}-N({y}{row}))" for x, y in zip(a, s)))
         rec.cell(row, c0 + 6, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, s)))
-        rec.cell(row, 7).fill = pfill
+        rec.cell(row, 8).fill = pfill
         for k in range(len(REC)):
             rec.cell(row, nf + 2 + 3 * k).fill = pfill
     last = len(key.files) + 1
     rec.freeze_panes = "D2"
-    for c, wdt in zip(range(1, nf + 1), (5, 16, 40, 14, 34, 8, 14, 24)):
+    for c, wdt in zip(range(1, nf + 1), (5, 16, 40, 14, 34, 8, 8, 14, 24)):
         rec.column_dimensions[L(c)].width = wdt
     for c in range(nf + 1, len(cols) + 1):
         rec.column_dimensions[L(c)].width = 10
     rec.auto_filter.ref = f"A1:{L(len(cols))}{last}"
 
-    # 요약
+    # 요약 — 표 두 개: 전체 / '비교 포함'이 Y인 파일만 (두 제품이 모두 읽은 형식만 고르는 데 씀)
     sm = wb.create_sheet("요약", 1)
-    sm.append(["종류", "정답 합계", "Privacy-i 미탐", "Privacy-i 과탐", "Privacy-i 검출률",
-               "PI-Scan 미탐(참고)", "PI-Scan 과탐(참고)", "PI-Scan 검출률(참고)"])
-    for c in range(1, 9):
-        sm.cell(1, c).font, sm.cell(1, c).fill = hdr, hfill
-    for k, (t, nm) in enumerate(REC):
-        a, p, s = L(nf + 1 + 3 * k), L(nf + 2 + 3 * k), L(nf + 3 + 3 * k)
-        r = k + 2
-        rng = lambda col: f"기록표!{col}2:{col}{last}"      # noqa: E731
-        sm.append([nm + (" ※" if (t, nm) in AUX else ""), f"=SUM({rng(a)})",
-                   f"=SUMPRODUCT(({rng(a)}-N(+{rng(p)})>0)*({rng(a)}-N(+{rng(p)})))",
-                   f"=SUMPRODUCT((N(+{rng(p)})-{rng(a)}>0)*(N(+{rng(p)})-{rng(a)}))",
-                   f"=IF(B{r}=0,\"-\",1-C{r}/B{r})",
-                   f"=SUMPRODUCT(({rng(a)}-N(+{rng(s)})>0)*({rng(a)}-N(+{rng(s)})))",
-                   f"=SUMPRODUCT((N(+{rng(s)})-{rng(a)}>0)*(N(+{rng(s)})-{rng(a)}))",
-                   f"=IF(B{r}=0,\"-\",1-F{r}/B{r})"])
-        sm.cell(r, 5).number_format = sm.cell(r, 8).number_format = "0.0%"
-    sm.append([])
-    sm.append(["※ 표시: 법인등록번호·사업자등록번호는 개인정보가 아니지만 Privacy-i 기본 패턴이라 따로 셉니다(합계·미탐·과탐 계산에서 뺌). "
-               "건강보험증번호는 PI-Scan에 따로 종류가 없어 '기타 식별번호'로 잡힐 수 있습니다."])
-    sm.append(["※ 과탐(더 많음)은 '정답보다 많이 센 개수'입니다. 같은 값을 두 번 세거나 오탐 함정을 잡으면 늘어납니다."])
-    sm.append(["※ 음성 파일(개인정보 없음)에서 나온 검출은 '기록표'에서 '음성' 열로 걸러 보면 오탐만 볼 수 있습니다."])
-    sm.column_dimensions["A"].width = 16
-    for c in "BCDEFGH":
-        sm.column_dimensions[c].width = 16
+    rng = lambda col: f"기록표!${col}$2:${col}${last}"      # noqa: E731
+    neg_col, inc_col = L(6), L(7)
+    head = ["종류", "정답", "Privacy-i\n검출 합계", "Privacy-i\n정답 탐지", "Privacy-i\n미탐", "Privacy-i\n과탐",
+            "Privacy-i\n탐지율", "PI-Scan\n검출 합계", "PI-Scan\n정답 탐지", "PI-Scan\n미탐", "PI-Scan\n과탐", "PI-Scan\n탐지율"]
+
+    def table(title, cond):
+        sm.append([title])
+        sm.cell(sm.max_row, 1).font = Font(bold=True, size=12)
+        sm.append(head)
+        hr = sm.max_row
+        for c in range(1, len(head) + 1):
+            cell = sm.cell(hr, c)
+            cell.font, cell.fill = hdr, hfill
+            cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+        sm.row_dimensions[hr].height = 32
+        first = hr + 1
+        for k, (t, nm) in enumerate(REC):
+            a, p, s = L(nf + 1 + 3 * k), L(nf + 2 + 3 * k), L(nf + 3 + 3 * k)
+            r = sm.max_row + 1
+            A, P, S = rng(a), f"N(+{rng(p)})", f"N(+{rng(s)})"
+            miss = lambda X: f"=SUMPRODUCT({cond}(({A}-{X})>0)*({A}-{X}))"      # noqa: E731
+            over = lambda X: f"=SUMPRODUCT({cond}(({X}-{A})>0)*({X}-{A}))"      # noqa: E731
+            sm.append([nm + (" ※" if (t, nm) in AUX else ""), f"=SUMPRODUCT({cond}{A})",
+                       f"=SUMPRODUCT({cond}{P})", f"=B{r}-E{r}", miss(P), over(P), f"=IF(B{r}=0,\"-\",D{r}/B{r})",
+                       f"=SUMPRODUCT({cond}{S})", f"=B{r}-J{r}", miss(S), over(S), f"=IF(B{r}=0,\"-\",I{r}/B{r})"])
+        lastm = first + len(MAIN) - 1
+        r = sm.max_row + 1
+        sm.append(["주요 10종 합계"] + [f"=SUM({L(c)}{first}:{L(c)}{lastm})" for c in range(2, 7)] + [f"=IF(B{r}=0,\"-\",D{r}/B{r})"] +
+                  [f"=SUM({L(c)}{first}:{L(c)}{lastm})" for c in range(8, 12)] + [f"=IF(B{r}=0,\"-\",I{r}/B{r})"])
+        for c in range(1, len(head) + 1):
+            sm.cell(r, c).font = Font(bold=True)
+        r2 = sm.max_row + 1
+        negp = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 2 + 3 * k))}))" for k in range(len(MAIN)))
+        negs = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 3 + 3 * k))}))" for k in range(len(MAIN)))
+        sm.append(["개인정보 없는 파일의 검출(오탐)", "", f"={negp}", "", "", "", "", f"={negs}"])
+        for rr in range(first, r2 + 1):
+            for c in (7, 12):
+                sm.cell(rr, c).number_format = "0.0%"
+        sm.append([])
+
+    table("① 전체 파일", "")
+    table("② 비교 포함(Y) 파일만 — 기록표의 '비교 포함' 열에서 N으로 바꾼 파일은 빠짐", f"({rng(inc_col)}=\"Y\")*")
+    for t in ("정답 탐지 = 정답 − 미탐 (파일·종류마다 정답 개수까지만 인정). 탐지율 = 정답 탐지 ÷ 정답.",
+              "검출 합계 = 제품이 센 개수 그대로(오탐 포함). 과탐 = 정답보다 많이 센 개수.",
+              "※ 법인등록번호·사업자등록번호는 개인정보가 아니지만 Privacy-i 기본 패턴이라 따로 셈(주요 10종 합계에서 뺌). "
+              "건강보험증번호는 PI-Scan에 따로 종류가 없어 '기타 식별번호'로 잡힐 수 있음."):
+        sm.append([t])
+    sm.column_dimensions["A"].width = 30
+    for c in range(2, len(head) + 1):
+        sm.column_dimensions[L(c)].width = 12
 
     # PI-Scan 전용 종류
     ex = wb.create_sheet("PI-Scan 전용 종류")
