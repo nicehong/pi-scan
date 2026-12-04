@@ -54,6 +54,14 @@ TYPE_NAME = dict(MAIN + EXTRA + AUX)
 W = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
 
 
+def _bizno(d10):
+    """사업자등록번호: 마지막 자리를 검증번호로 바꿈 (난수 쓰는 횟수는 그대로 — 다른 시료 값이 바뀌지 않게)."""
+    w = (1, 3, 7, 1, 3, 7, 1, 3, 5)
+    s = sum(int(a) * b for a, b in zip(d10[:9], w)) + (int(d10[8]) * 5) // 10
+    d = d10[:9] + str((10 - s % 10) % 10)
+    return f"{d[:3]}-{d[3:5]}-{d[5:]}"
+
+
 def _cs_rrn(body):
     return (11 - sum(int(a) * b for a, b in zip(body, W)) % 11) % 10
 
@@ -172,7 +180,7 @@ FILL_X = {
     "corp": _corp,
     "ean13": _ean13,
     "order16": _not_luhn16,
-    "bizno": lambda r: f"{r.randint(101, 899)}-{r.randint(10, 99)}-{_digits(r, 5)}",
+    "bizno": lambda r: _bizno(f"{r.randint(101, 899)}{r.randint(10, 99)}{_digits(r, 5)}"),
     "invoice": lambda r: f"{_digits(r, 4)}-{_digits(r, 4)}-{_digits(r, 4)}",
     "approval": lambda r: _digits(r, 8),
     "mask_rrn": lambda r: (lambda v: f"{v[:6]}-{v[6]}******")(_rrn_body(r)),
