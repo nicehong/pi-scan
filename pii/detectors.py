@@ -264,6 +264,12 @@ def _id13(foreign: bool):
         if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        if foreign:
+            # '법인등록번호'는 외국인 문맥 낱말 '등록번호'를 품고 있어 외국인 번호로 잘못 잡혔음 (D-136):
+            # 바로 앞에 법인 표지가 있고 '외국인' 표지가 없으면 법인 번호로 본다
+            near_f = ctx.text[max(0, m.start() - 20):m.start()]
+            if any(k in near_f for k in _CORP_KW) and "외국인" not in near_f:
+                return None
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         if not foreign and not ok and not rrn_ctx:
