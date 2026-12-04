@@ -582,3 +582,10 @@
   - P1 OCR 4.1(Rocky): 미구현. 4.1이 잘못 읽은 결과는 오류 없이 정상 완료로 남음. 정책(지원 범위·4.1 미지원 분류·저품질 표시) 결정 필요 — 윈도우 배포본은 Tesseract 5라 영향은 리눅스 포팅
   - P1 7z 디스크 제한: 미구현. 현재는 목록 선언 크기와 추출 뒤 크기만 확인. 권장 설계: 추출 중 임시 폴더 크기를 주기적으로 재고 상한 초과 시 7-Zip 프로세스 트리 종료 + 임시 파일 정리 결과 기록. OS quota는 이식성 문제로 보류 — 결정 필요
   - 참고(CI 경고): test_update BrokenPipe(응답 끝나기 전 끊김, finish에서 무시), test_video 이미지 핸들, 테스트 서버 소켓 종료 — 고침
+
+## 글자 인식 엔진 감지와 설치 안내 (2026-12-04 사용자 승인, D-138)
+- 승인 범위: 1단계(감지·경고), 2단계(설치 안내). 3단계(tessdata 데이터 배포)는 새 구성요소라 승인 대기
+- 한 것: pii/extractors/binary.py `engine_info`(버전·언어 확인, 실행 파일마다 한 번), 5.0 아래 `ocr_old` 표시, kor·eng 없으면 실패. pii/scanner.py·pii/partscan.py에 `ocr_old` 연결(재검사·묶음 합치기 포함). tests/test_ocr_engine.py 6개
+- 저장소 직접 확인: Rocky 9 AppStream·CRB·EPEL 9 → 4.1.1 또는 없음, Rocky 10 AppStream → 5.3.4 + kor 언어팩 (el10). 문서 docs/PORTING_LINUX.md 3-3-1·3-3-2 갱신
+- 열린 결정: Rocky 9에서 5.x를 쓸 방법(Rocky 10 이전 / 소스 빌드 / 배포본 포함) — 관리자·승인 필요
+- 전체 시험 결과: 아래에 기록
