@@ -1612,6 +1612,7 @@ function fillSettings(s) {
   $("setReveal").checked = s.allow_reveal !== false;
   $("setKeep").checked = s.keep_last_result !== false;
   $("setReuse").checked = s.reuse_unchanged !== false;
+  if ($("setSniff")) $("setSniff").checked = s.sniff_content !== false;     // 내용으로 형식 판별 (D-149·D-154)
   renderFileTypes(s.file_groups);
   $("csvDelim").value = s.csv.delimiter; $("csvHeader").value = s.csv.header; $("csvEnc").value = s.csv.encoding;
   $("setWorkers").value = String(s.workers); $("setOcr").checked = !!s.ocr_enabled;
@@ -1638,6 +1639,7 @@ $("setSave").onclick = async () => {
     allow_reveal: $("setReveal").checked,
     keep_last_result: $("setKeep").checked,
     reuse_unchanged: $("setReuse").checked,
+    sniff_content: $("setSniff") ? $("setSniff").checked : true,
     file_groups: readFileTypes(),
     image_meta: $("imgMeta") ? $("imgMeta").checked : true,
     video_meta: $("vidMeta") ? $("vidMeta").checked : true,
