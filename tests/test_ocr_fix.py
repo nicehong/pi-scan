@@ -189,5 +189,115 @@ class Reread(unittest.TestCase):
         self.assertNotEqual(fs[0]["grade"], "sure")
 
 
+class RereadKeepsRest(unittest.TestCase):
+    """외부 검토(2026-12-04) 반영: 뭉개진 구간만 바꾸고 줄의 나머지·다른 값은 그대로, 한 줄의 여러 값은 각각 (D-155)"""
+
+    def setUp(self):
+        from PIL import Image
+        self.img = Image.new("L", (900, 400), 255)
+
+    def test_trailing_value_kept(self):
+        line = "담당 이메일 $940201(49@6×2000126.0017 휴대 010-2345-6789 (내선 12)"
+        t = FakeTess([(0, line.split())], "sypark49@example.com")
+        out = binary._reread(self.img, [ocr_fix(line)], t, 5)[0]
+        self.assertEqual(str(out), "담당 이메일 sypark49@example.com 휴대 010-2345-6789 (내선 12)")
+
+    def test_two_values_same_line(self):
+        line = "이메일 $940201(49@6×20.0017 전화 O3l-72l-89l4 끝"
+        t = FakeTess([(0, line.split())], "sypark49@example.com 031-721-8914")
+        out = binary._reread(self.img, [ocr_fix(line)], t, 5)[0]
+        self.assertEqual(str(out), "이메일 sypark49@example.com 전화 031-721-8914 끝")
+        self.assertEqual(len([c for c in t.calls if c != "data"]), 2, "구간마다 따로 다시 읽음")
+        spans = sorted(f for f in out.fixes if f[2] == binary.REREAD_NOTE)
+        self.assertEqual([str(out)[a:b] for a, b, _ in spans], ["sypark49@example.com", "031-721-8914"])
+
+    def test_fix_positions_follow_text(self):
+        """앞의 보정 자리(첫 자리 6→0)와 뒤의 보정 자리가 바꾼 뒤에도 같은 글자를 가리킴"""
+        line = "휴대 610-2345-6789 이메일 $940201(49@6×2000126.0017 자택 631-721-8914"
+        fixed = ocr_fix(line)
+        before = [str(fixed)[a + 2:b] for a, b, _ in fixed.fixes]
+        t = FakeTess([(0, str(fixed).split())], "sypark49@example.com")
+        out = binary._reread(self.img, [fixed], t, 5)[0]
+        lead = [f for f in out.fixes if f[2] != binary.REREAD_NOTE]
+        self.assertEqual([str(out)[a + 2:b] for a, b, _ in lead], before)
+        self.assertIn("자택 031-721-8914", str(out))
+
+    def test_label_attached_value(self):
+        line = "이메일:$9402(49@6×20.0017 확인"
+        t = FakeTess([(0, ["이메일:$9402(49@6×20.0017", "확인"])], "이메일:sypark49@example.com")
+        out = binary._reread(self.img, [ocr_fix(line)], t, 5)[0]
+        self.assertEqual(str(out), "이메일:sypark49@example.com 확인", "표지는 남기고 값만 바꿈")
+
+    def test_detected_values_unchanged(self):
+        """다시 읽기 전에도 잡히던 값은 그대로 잡히고 새 값만 늘어남 (검출 위치까지)"""
+        from pii.scanner import scan_file
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.png")
+        from PIL import Image
+        Image.new("RGB", (40, 20), "white").save(p)
+        line = "담당 이메일 $940201(49@6×2000126.0017 휴대 010-2345-6789"
+        st = dict(defaults(), reuse_unchanged=False)
+        with mock.patch.object(binary, "ocr_lines", lambda img, settings: [ocr_fix(line)]):
+            before = scan_file(p, st)
+        t = FakeTess([(0, line.split())], "sypark49@example.com")
+        fake = binary._reread(self.img, [ocr_fix(line)], t, 5)
+        with mock.patch.object(binary, "ocr_lines", lambda img, settings: fake):
+            after = scan_file(p, st)
+            from pii.scanner import Scanner
+            sc = Scanner()
+            sc.files, sc.options = [dict(after, path=p)], st
+            k = next(i for i, f in enumerate(after["findings"]) if f["type_id"] == "email")
+            shown = sc.reveal(0, k)
+            k2 = next(i for i, f in enumerate(after["findings"]) if f["type_id"] == "mobile")
+            shown2 = sc.reveal(0, k2)
+        mob = lambda r: [(f["masked"], f["location"]) for f in r["findings"] if f["type_id"] == "mobile"]  # noqa: E731
+        self.assertEqual(mob(before), mob(after), "휴대전화 검출(가린 값·위치)이 그대로")
+        self.assertEqual((before.get("counts") or {}).get("email", 0), 0)
+        self.assertEqual((after.get("counts") or {}).get("email"), 1)
+        self.assertIn("sypark49@example.com", str(shown.get("value")), shown)
+        self.assertIn("010-2345-6789", str(shown2.get("value")), shown2)
+
+    def test_detector_value_not_reread(self):
+        """탐지기가 이미 잡는 값(도메인 점 두 개처럼 다시 읽기 쪽 모양과 다른 값)은 다시 읽지 않고 등급도 그대로
+        (Rocky·Tesseract 4.1 정확도 시험 '기대 sure, 실제 likely' 원인)"""
+        from PIL import Image
+
+        from pii.scanner import scan_file
+        line = "이메일: scan.user@example..com"
+        t = FakeTess([(0, line.split())], "scan.user@example.com")
+        out = binary._reread(self.img, [ocr_fix(line)], t, 5)
+        self.assertEqual(t.calls, [], "다시 읽지 않음")
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.png")
+        Image.new("RGB", (40, 20), "white").save(p)
+        with mock.patch.object(binary, "ocr_lines", lambda img, settings: out):
+            res = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        fs = [f for f in res["findings"] if f["type_id"] == "email"]
+        self.assertTrue(fs and all(not any("글자 인식 보정" in str(e) for e in f["evidence"]) for f in fs), fs)
+
+    def test_timeout_keeps_first_result(self):
+        """다시 읽기 중 시간 초과면 처음 인식 결과(글자·보정 자리)를 그대로 씀"""
+        import types
+
+        from PIL import Image
+        line = "휴대 610-2345-6789 이메일 $940201(49@6×2000126.0017"
+        words = FakeTess([(0, line.split())], "")
+
+        def to_string(img, lang=None, config="", timeout=None):
+            if "--psm 7" in config:
+                raise RuntimeError("Tesseract process timeout")
+            return line + "\n"
+        fake = types.SimpleNamespace(
+            image_to_string=to_string, image_to_data=words.image_to_data, Output=FakeTess.Output,
+            TesseractError=FakeTess.TesseractError, TesseractNotFoundError=type("NF", (Exception,), {}),
+            pytesseract=types.SimpleNamespace(tesseract_cmd=""))
+        with mock.patch.dict(sys.modules, {"pytesseract": fake}), \
+                mock.patch.object(binary, "tesseract_cmd", lambda s: "/없음/tesseract"), \
+                mock.patch.object(binary, "engine_info", lambda c: (None, None)):
+            out = binary.ocr_lines(Image.new("L", (2400, 300), 255), dict(defaults()))
+        self.assertEqual([str(x) for x in out], [str(ocr_fix(line))])
+        self.assertEqual(out[0].fixes, ocr_fix(line).fixes)
+
+
 if __name__ == "__main__":
     unittest.main()

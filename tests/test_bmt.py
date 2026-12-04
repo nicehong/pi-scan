@@ -67,6 +67,26 @@ class IpSplit(unittest.TestCase):
         self.assertNotIn("ip_other", {t for t, _ in mb.MAIN})
 
 
+class PdfFontFallback(unittest.TestCase):
+    """reportlab 이 못 쓰는 글꼴(RHEL·Rocky 의 Noto CJK .ttc)일 때 내장 한글 CID 글꼴로 — PDF 시료 생성이 멈추지 않음 (2026-12-04 Rocky CI)"""
+
+    def test_cid_font_pdf_is_scannable(self):
+        import tempfile
+
+        from unittest import mock
+        os.environ.setdefault("APPDATA", tempfile.mkdtemp())
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        doc = mb.Doc("시험 명단", "txt", False, [("성명|휴대전화", []), ("홍길동|010-2345-6789", [])], 1)
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.pdf")
+        with mock.patch.object(mb, "FONT", None), mock.patch.object(mb, "_PDF_FONT", []):
+            mb.w_pdf(p, doc)
+            self.assertEqual(mb._PDF_FONT, ["HYGothic-Medium"])
+        res = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        self.assertEqual((res.get("counts") or {}).get("mobile"), 1, res.get("message"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

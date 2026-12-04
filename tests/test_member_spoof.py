@@ -27,6 +27,14 @@ os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 import make_bmt as mb  # noqa: E402
 from pii import settings as cfg  # noqa: E402
 from pii.extractors.sevenzip import find_7z  # noqa: E402
+
+
+def _has_7z() -> bool:
+    """7-Zip 이 없으면 find_7z 가 예외를 던짐 — 모듈 가져오기는 되고 7z 시험만 건너뛰게 (Rocky CI, 2026-12-04 외부 검토)"""
+    try:
+        return bool(find_7z())
+    except Exception:
+        return False
 from pii.scanner import Scanner, scan_file  # noqa: E402
 
 DOC = mb.Doc("시험 명단", "txt", False,
@@ -94,7 +102,7 @@ class InArchives(Base):
                 tf.addfile(ti, io.BytesIO(data))
         self.check(p, 6)
 
-    @unittest.skipUnless(find_7z(), "7-Zip 없음")
+    @unittest.skipUnless(_has_7z(), "7-Zip 없음")
     def test_7z(self):
         src = os.path.join(self.d, "src")
         os.makedirs(src)

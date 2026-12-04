@@ -88,115 +88,172 @@ def ocr_fix(line: str) -> "OcrLine":
     return r
 
 
-# 표지('이메일'·'전화' 등)는 있는데 그 뒤에 값 모양이 없는 줄 — 글자가 뭉개진 경우가 많다 (D-155, 시료 3판 미탐 1건).
-# 그 줄의 표지 뒤 부분만 잘라 2배로 키워 한 줄 방식으로 다시 읽고, 값 모양이 나올 때만 바꾼다.
-# 뒤 부분이 값을 닮았을 때만(이메일: 영문·숫자·기호 6자 이상, 전화: 숫자 4개 이상) 다시 읽어 일반 문장에는 시간을 쓰지 않는다.
+# 글자 인식에서 값이 뭉개진 부분만 다시 읽기 (D-155, 2026-12-04 외부 검토 반영: 뭉개진 구간만 바꾸고 줄의 나머지는 그대로).
+# 다시 읽을 곳(구간): ① '이메일·전화' 등 표지 바로 뒤의 낱말(전화는 3개까지)이 값을 닮았지만 값 모양이 아닌 경우
+# ② 표처럼 표지가 다른 줄에 있어 '@'가 든 6자 이상 낱말이 이메일 모양이 아닌 경우.
+# 위치 인식(image_to_data)에서 같은 낱말을 찾아 그 부분만 잘라 2배로 키워 한 줄 방식으로 다시 읽고,
+# 값 모양이 나올 때만 그 구간만 바꾼다. 한 줄의 여러 구간을 따로 처리하고, 일반 문장에는 시간을 쓰지 않는다.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_PHONE = re.compile(r"(?<!\d)0\d{1,2}[-. )]{1,2}\d{3,4}[-. ]\d{4}(?!\d)")
 _REREAD = (
-    ("email", re.compile(r"이메일|전자우편|e-?mail", re.I), re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
-     re.compile(r"[A-Za-z0-9@._$()%+×-]{6,}")),
-    ("phone", re.compile(r"전화|연락처|휴대폰|핸드폰|\b[Tt][Ee][Ll]\b|☎"),
-     re.compile(r"(?<!\d)0\d{1,2}[-. )]{1,2}\d{3,4}[-. ]\d{4}(?!\d)"), re.compile(r"(?:\d\D?){4,}")),
+    # 종류, 표지, 값 모양, 뭉개진 낱말 모양, 표지 뒤 낱말 수 상한
+    ("email", re.compile(r"이메일|전자우편|e-?mail", re.I), _EMAIL,
+     re.compile(r"^[^\s가-힣]*[A-Za-z0-9@._$()%+×-]{6,}[^\s가-힣]*$"), 1),
+    ("phone", re.compile(r"전화|연락처|휴대폰|핸드폰|\b[Tt][Ee][Ll]\b|☎"), _PHONE,
+     re.compile(r"^[0-9OoIlSBAZGg|()\[\].~-]+[,;]?$"), 3),
 )
-REREAD_MAX = 6                 # 그림 한 장에서 다시 읽는 줄 수 상한
+REREAD_MAX = 6                 # 그림 한 장에서 다시 읽는 곳 수 상한
+_DET = {}
+
+
+def _value(kind: str, text: str):
+    """값 모양 판단은 탐지기와 같은 정규식으로 — 탐지기가 이미 잡는 값은 다시 읽지 않고 등급도 낮추지 않는다
+    (2026-12-04 Rocky·Tesseract 4.1: 탐지기는 '확실'로 잡는 이메일을 다시 읽기 쪽 정규식이 값이 아니라고 봐 '가능성 높음'으로 낮춘 결함)"""
+    if not _DET:
+        from ..detectors import TYPES
+        rx = {t.id: t.pattern for t in TYPES}
+        _DET["email"] = (rx["email"],)
+        _DET["phone"] = (rx["mobile"], rx["tel"])
+    for r in _DET["phone" if kind == "phone" else "email"]:
+        m = r.search(text)
+        if m:
+            return m
+    return None
 REREAD_NOTE = f"{OCR_FIX_NOTE}(이 부분만 확대해 다시 읽음)"
 
 
-def reread_kinds(line: str) -> list:
-    """다시 읽을 만한 줄이면 [(종류, 표지 끝 위치)]"""
-    out = []
-    for kind, lab, val, shape in _REREAD:
-        m = lab.search(line)
-        if m and not val.search(line[m.end():]) and shape.search(line[m.end():]):
-            out.append((kind, m.end()))
+def reread_spots(line: str) -> list:
+    """다시 읽을 구간 [(종류, 시작, 끝)] — 겹치지 않음, 앞에서부터"""
+    toks = [(m.start(), m.end()) for m in re.finditer(r"\S+", line)]
+    spots = []
+    for kind, lab, val, shape, most in _REREAD:
+        for m in lab.finditer(line):
+            # 표지 뒤 낱말 — 표지에 붙어 쓴 값('이메일:abc')도 표지 끝부터 자름
+            after = [(m.end() + x.start(), m.end() + x.end()) for x in re.finditer(r"\S+", line[m.end():])]
+            run = []
+            for t in after[:most]:
+                w = line[t[0]:t[1]].lstrip(":：")
+                if not w or not shape.match(w):
+                    break
+                run.append(t)
+            if not run:
+                continue
+            st, en = run[0][0], run[-1][1]
+            if line[st] in ":：":
+                st += 1
+            piece = line[st:en]
+            digits = sum(ch.isdigit() for ch in piece)
+            if _value(kind, piece) or (kind == "phone" and digits < 4):
+                continue
+            spots.append((kind, st, en))
+    for t in toks:
+        w = line[t[0]:t[1]]
+        if "@" in w and not _value("email", w):
+            k = max((i + 1 for i, ch in enumerate(w[:w.index("@")]) if "가" <= ch <= "힣" or ch in ":："), default=0)
+            if len(w) - k >= 6:                          # 앞에 붙은 한글·표지('이메일:')는 남김
+                spots.append(("at", t[0] + k, t[1]))
+    spots.sort(key=lambda x: (x[1], -x[2]))
+    out, last = [], -1
+    for sp in spots:                                    # 겹치면 앞의 것만
+        if sp[1] >= last:
+            out.append(sp)
+            last = sp[2]
     return out
 
 
+def reread_kinds(line: str) -> list:
+    """(호환) 다시 읽을 만한 줄이면 [(종류, 구간 시작)]"""
+    return [(k, st) for k, st, _ in reread_spots(line) if k != "at"]
+
+
 def bad_at_words(line: str) -> list:
-    """'@'가 들어 있는데 이메일 모양이 아닌 6자 이상 낱말 — 표 안처럼 표지가 다른 줄에 있는 이메일이 뭉개진 경우 (D-155)"""
-    return [w for w in re.findall(r"\S*@\S*", line) if len(w) >= 6 and not _REREAD[0][2].search(w)]
+    """'@'가 들어 있는데 이메일 모양이 아닌 6자 이상 낱말"""
+    return [line[st:en] for k, st, en in reread_spots(line) if k == "at"]
+
+
+def replace_span(line, st: int, en: int, rep: str, note: str) -> "OcrLine":
+    """line[st:en] 만 rep 로 바꾸고, 앞뒤 보정 자리(fixes)는 위치를 맞춰 그대로 둔다"""
+    if en < len(line) and line[en] != " " and rep and rep[-1] != " ":
+        rep += " "                                      # 뒤에 붙은 조각과 떼어 값 끝을 분명하게
+    new = OcrLine(line[:st] + rep + line[en:])
+    shift = len(rep) - (en - st)
+    old = getattr(line, "fixes", [])
+    new.fixes = ([f for f in old if f[1] <= st] + [(st, st + len(rep.rstrip()), note)]
+                 + [(f[0] + shift, f[1] + shift, f[2]) for f in old if f[0] >= en])
+    return new
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", "", t)
 
 
 def _reread(img, lines: list, pytesseract, limit: float) -> list:
     from difflib import SequenceMatcher
     from PIL import Image
-    if not any(reread_kinds(ln) or bad_at_words(ln) for ln in lines):
+    want = {n: reread_spots(ln) for n, ln in enumerate(lines)}
+    want = {n: sp for n, sp in want.items() if sp}
+    if not want:
         return lines
     d = pytesseract.image_to_data(img, lang="kor+eng", config="--psm 4", output_type=pytesseract.Output.DICT, timeout=limit)
     groups = {}
     for i, w in enumerate(d["text"]):
         if w.strip():
             groups.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(i)
-    # 다시 읽을 곳: (종류, 표지 규칙, 잘라 낼 낱말 번호들, 같은 줄 낱말 번호들)
-    jobs = []
-    for ix in groups.values():
+    groups = list(groups.values())
+    out, used, tries = list(lines), set(), 0
+    for n, spots in want.items():
+        # 글자만 인식한 줄과 같은 줄(글자가 가장 비슷한 위치 인식 줄)
+        best, score = None, 0.6
+        for g, ix in enumerate(groups):
+            if g in used:
+                continue
+            r = SequenceMatcher(None, _norm(lines[n]), _norm("".join(d["text"][i] for i in ix))).ratio()
+            if r > score:
+                best, score = g, r
+        if best is None:
+            continue
+        used.add(best)
+        ix = groups[best]
         words = [d["text"][i] for i in ix]
-        covered = set()
-        for rule in _REREAD:
-            kind, lab = rule[0], rule[1]
-            if not any(k == kind for k, _ in reread_kinds(" ".join(words))):
+        for kind, st, en in sorted(spots, key=lambda x: -x[1]):     # 뒤에서부터 바꿔 앞 구간 위치가 그대로
+            if tries >= REREAD_MAX:
+                return out
+            toks = lines[n][st:en].split()
+            # 같은 낱말 (위치 인식에서는 표지와 붙어 한 낱말일 수 있어 '포함'으로 비교)
+            pos = next((k for k in range(len(words) - len(toks) + 1)
+                        if all(_norm(t).lstrip(":：") in _norm(w) for t, w in zip(toks, words[k:k + len(toks)]))), None)
+            if pos is None and len(toks) == 1:
+                # 글자만 인식한 쪽은 한 낱말인데 위치 인식이 뒤 조각을 떼어 낸 경우('…00ㅁ7' ↔ '…00'·'ㅁ7'): 그 낱말 부분만
+                tok = lines[n][st:en]
+                pos = next((k for k, w in enumerate(words) if len(w) >= 6 and w in tok
+                            and (kind != "at" or "@" in w)), None)
+                if pos is not None:
+                    st += tok.index(words[pos])
+                    en = st + len(words[pos])
+                    toks = [words[pos]]
+            if pos is None:
                 continue
-            j = next((n for n, w in enumerate(words) if lab.search(w)), None)
-            rest = ix[j + 1:] if j is not None else []
-            if rest:
-                jobs.append((rule, rest, ix))
-                covered.update(rest)
-        for i in ix:
-            if i not in covered and bad_at_words(d["text"][i]):
-                jobs.append((None, [i], ix))
-    out, done, tries = list(lines), set(), 0
-    email = _REREAD[0][2]
-    for rule, part, ix in jobs:
-        if tries >= REREAD_MAX:
-            break
-        tries += 1
-        pad = 8
-        box = (max(0, min(d["left"][i] for i in part) - pad), max(0, min(d["top"][i] for i in ix) - pad),
-               min(img.width, max(d["left"][i] + d["width"][i] for i in part) + pad),
-               min(img.height, max(d["top"][i] + d["height"][i] for i in ix) + pad))
-        if box[2] <= box[0] or box[3] <= box[1]:
-            continue
-        crop = img.crop(box)
-        crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
-        text = (pytesseract.image_to_string(crop, lang="eng", config="--psm 7", timeout=limit) or "").strip()
-        got = (rule[2] if rule else email).search(text)
-        if not got:
-            continue
-        seen = " ".join(d["text"][i] for i in part)
-        if rule is None:                                  # '@' 낱말: 그 낱말이 든 줄에서 낱말만 바꾼다
-            word = d["text"][part[0]]
-            n = next((n for n, ln in enumerate(out) if n not in done and word in ln), None)
-            if n is None:
+            part = ix[pos:pos + len(toks)]
+            whole = all(_norm(t).lstrip(":：") == _norm(w).lstrip(":：") for t, w in zip(toks, words[pos:pos + len(toks)]))
+            tries += 1
+            pad = 8
+            box = (max(0, min(d["left"][i] for i in part) - pad), max(0, min(d["top"][i] for i in ix) - pad),
+                   min(img.width, max(d["left"][i] + d["width"][i] for i in part) + pad),
+                   min(img.height, max(d["top"][i] + d["height"][i] for i in ix) + pad))
+            if box[2] <= box[0] or box[3] <= box[1]:
                 continue
-            old = out[n]
-            st = old.index(word)
-            rep = text if len(text) <= len(word) + 12 else got.group(0)
-            if old[st + len(word):st + len(word) + 1] not in ("", " "):
-                rep += " "                                  # 뒤에 붙은 조각과 떼어 값 끝이 분명하게
-            new = OcrLine(old[:st] + rep + old[st + len(word):])
-            shift = len(rep) - len(word)
-            new.fixes = ([f for f in getattr(old, "fixes", []) if f[1] <= st]
-                         + [(st, st + len(rep), REREAD_NOTE)]
-                         + [(f[0] + shift, f[1] + shift, f[2]) for f in getattr(old, "fixes", []) if f[0] >= st + len(word)])
-        else:                                             # 표지 뒤: 위치 인식 줄과 같은 줄(글자가 가장 비슷한 줄)을 고친다
-            best, score = None, 0.6
-            for n, ln in enumerate(out):
-                if n in done:
-                    continue
-                for k, end in reread_kinds(ln):
-                    if k == rule[0]:
-                        r = SequenceMatcher(None, ln[end:].strip(), seen).ratio()
-                        if r > score:
-                            best, score = (n, end), r
-            if best is None:
+            crop = img.crop(box)
+            crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+            text = (pytesseract.image_to_string(crop, lang="eng", config="--psm 7", timeout=limit) or "").strip()
+            got = _value(kind, text)
+            if not got:
                 continue
-            n, end = best
-            old = out[n]
-            new = OcrLine(old[:end] + " " + got.group(0))
-            new.fixes = [f for f in getattr(old, "fixes", []) if f[0] < end] + [(end, len(new), REREAD_NOTE)]
-        out[n] = new
-        done.add(n)
+            if kind == "at" and whole and len(text) <= (en - st) + 12 and "\n" not in text:
+                rep = text                                  # 같은 칸에 붙어 있던 앞 조각(번지 등)도 함께 살림
+            else:
+                rep = got.group(0)
+            out[n] = replace_span(out[n], st, en, rep, REREAD_NOTE)
     return out
-
 
 # ------------------------------------------------------------------ OCR 공통
 def tesseract_cmd(settings: dict) -> str:
