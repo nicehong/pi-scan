@@ -267,8 +267,11 @@ def _id13(foreign: bool):
         if foreign:
             # '법인등록번호'는 외국인 문맥 낱말 '등록번호'를 품고 있어 외국인 번호로 잘못 잡혔음 (D-136):
             # 바로 앞에 법인 표지가 있고 '외국인' 표지가 없으면 법인 번호로 본다
+            # 같은 20자 안에 두 표지가 함께 있으면 번호에 더 가까운 쪽이 이긴다 (D-137 — 외국인 표지가 있으면 무조건 외국인으로 보던 것을 고침)
             near_f = ctx.text[max(0, m.start() - 20):m.start()]
-            if any(k in near_f for k in _CORP_KW) and "외국인" not in near_f:
+            corp_end = max((near_f.rfind(k) + len(k) for k in _CORP_KW if k in near_f), default=-1)
+            for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
+            if corp_end >= 0 and corp_end > for_end:
                 return None
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음

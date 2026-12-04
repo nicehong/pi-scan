@@ -852,6 +852,23 @@ class Scanner:
         res["elapsed"] = 0.0
         return res
 
+    def _gap_group(self, p: str):
+        """글자 인식 응답 없음·끔이 났던 zip·PDF가 그 뒤 바뀌지 않았으면 묶음별 보관본으로 계획을 만든다 (D-137).
+        돌려주는 값: (묶음 설정 목록, {번호: 보관한 멀쩡한 묶음 결과}) 또는 None (전체를 다시 검사)."""
+        from .partscan import gap_plan
+        old = self._prev.get(p)
+        if not old or not old.get("zparts") or old.get("status") in ("cannot", "removed"):
+            return None
+        try:
+            st = os.stat(long_path(p))
+        except OSError:
+            return None
+        if old.get("size") != st.st_size or old.get("mtime_ns") != st.st_mtime_ns:
+            return None
+        if old.get("exc_sig") != exc_sig(self.options.get("_exceptions"), st.st_size):
+            return None
+        return gap_plan(old)
+
     # ---- 실행
     def _load_previous(self):
         """지난 결과(dict 또는 그것을 돌려주는 함수 — 보관본은 크면 읽는 데 수 초라 검사 스레드에서 읽음)."""
@@ -1062,9 +1079,8 @@ class Scanner:
                 g["results"][job[1]] = res
                 if len(g["results"]) == len(g["members"]):
                     del groups[job[0]]
-                    from .partscan import kind_of, merge
-                    self._add(merge([g["results"][i] for i in range(len(g["members"]))], opts,
-                                    time.time() - g["t0"], kind_of(g["members"][0])))
+                    from .partscan import finish_group
+                    self._add(finish_group(g, opts, time.time() - g["t0"]))
             started: dict = {}             # 작업자가 실제로 검사를 시작한 시각
             # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
             queue_limit = workers * 2
@@ -1101,7 +1117,22 @@ class Scanner:
                             if again:
                                 self._add(again)
                                 continue
-                            if splittable(job) and not self._partial_for(job):   # 지난번 멈춘 자리가 있으면 나누지 않고 이어서
+                            gap = None if self._partial_for(job) else self._gap_group(job)
+                            if gap is not None:             # 글자 인식 응답 없음이 난 묶음만 다시 검사 (D-137)
+                                from .partscan import finish_group
+                                members, pre = gap
+                                gid = next(gid_seq)
+                                groups[gid] = {"path": job, "members": members, "results": dict(pre), "t0": time.time()}
+                                todo = [i for i in range(len(members)) if i not in pre]
+                                log.info("gap rescan path=%s parts=%d redo=%d", job, len(members), len(todo))
+                                if not todo:
+                                    del groups[gid]
+                                    self._add(finish_group({"members": members, "results": pre}, opts, 0.0))
+                                    continue
+                                jobs = [(gid, i) for i in todo]
+                                remaining.extendleft(reversed(jobs[1:]))
+                                job = jobs[0]
+                            elif splittable(job) and not self._partial_for(job):   # 지난번 멈춘 자리가 있으면 나누지 않고 이어서
                                 from .partscan import plan
                                 members = plan(job, opts, workers)
                                 if members:

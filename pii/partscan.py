@@ -325,6 +325,38 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     return done(_finish(res, 0))
 
 
+def finish_group(g: dict, settings: dict, elapsed: float) -> dict:
+    """나눠 검사한 묶음들을 합친다. 글자 인식 응답 없음·끔이 난 zip·PDF는 묶음별 결과를 같이 보관한다 (D-137):
+    다음 검사 때 응답 없음이 난 묶음만 다시 검사하려고 (멀쩡한 묶음은 보관본을 그대로 씀)."""
+    kind = kind_of(g["members"][0])
+    parts = [g["results"][i] for i in range(len(g["members"]))]
+    res = merge(parts, settings, elapsed, kind)
+    if kind in ("zip", "pdf") and res.get("partial"):
+        res["zparts"] = [{"extra": _enc_extra(m), "res": p} for m, p in zip(g["members"], parts)]
+    return res
+
+
+def _enc_extra(extra: dict) -> dict:
+    """묶음 설정(집합)을 저장할 수 있게 목록으로 (JSON)."""
+    return {k: sorted(v) if isinstance(v, (set, frozenset)) else v for k, v in extra.items()}
+
+
+def gap_plan(old: dict):
+    """보관해 둔 묶음 결과 → (묶음 설정 목록, {번호: 멀쩡한 묶음 결과}). 응답 없음·끔이 난 묶음은 빠져서 다시 검사한다.
+    보관본이 없으면 None."""
+    zp = (old or {}).get("zparts")
+    if not zp:
+        return None
+    members, pre = [], {}
+    for i, z in enumerate(zp):
+        members.append({k: (set(v) if isinstance(v, list) else v) for k, v in z["extra"].items()})
+        info = z["res"].get("_part") or {}
+        if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0):
+            continue                                  # 이 묶음의 글자 인식이 빠짐 → 다시 검사
+        pre[i] = z["res"]
+    return members, pre
+
+
 def kind_of(extra: dict) -> str:
     return ("zip" if "_zip_members" in extra else "pdf" if "_pdf_pages" in extra
             else "video" if "_video_part" in extra else "blocks")

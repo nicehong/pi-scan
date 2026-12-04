@@ -93,7 +93,8 @@ class ImageMeta(unittest.TestCase):
         ex[0x8825] = {1: "S", 2: (33.0, 30.0, 0.0), 3: "W", 4: (70.0, 15.0, 0.0)}   # 남위·서경은 음수
         p = os.path.join(self.d, "a.jpg")
         Image.new("RGB", (40, 20), "white").save(p, exif=ex)
-        got = dict((t, n) for n, t in image_meta_lines(Image.open(p)))
+        with Image.open(p) as im:                       # 파일 핸들을 닫아 ResourceWarning 방지
+            got = dict((t, n) for n, t in image_meta_lines(im))
         self.assertIn("만든 사람 성명: 김민지", got)
         self.assertIn("만든 사람 성명: 박서준", got)
         self.assertIn("설명: 메모 연락처 010-5111-2222", got)
