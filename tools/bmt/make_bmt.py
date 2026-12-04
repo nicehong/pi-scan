@@ -770,7 +770,7 @@ def build(out: str, seed: int, big_mb: int, variants: int = 6):
         p = D("04_PDF", name(d, "pdf"))
         w_pdf(p, d)
         key.add(p, [("", d)], "글자 PDF", fmt="PDF(글자)")
-    for k in range(4):
+    for k in range(6):                                   # 시료 4판: 4 → 6개 (글자 인식 보정·다시 읽기 사례)
         grp = pos[k * 5:(k + 1) * 5]
         p = D("04_PDF", f"스캔본_{k + 1}_{len(grp)}쪽.pdf")
         w_img_pdf(p, grp)
@@ -924,6 +924,62 @@ def build(out: str, seed: int, big_mb: int, variants: int = 6):
         fn(tmp, d)
         shutil.copy(tmp, p)
         key.add(p, [("", d)], f"실제 {real} → " + (f".{fake}" if fake else "확장자 없음"), fmt=f"{real}→.{fake or '없음'}")
+
+    # 08-2 압축·메일 첨부 '안의' 파일 확장자 변조 (시료 4판, D-154) — 안쪽 파일도 실제 형식대로 열어야 정답
+    writers = {"docx": lambda q, d: w_docx(q, d), "xlsx": lambda q, d: w_xlsx(q, [d]), "pdf": w_pdf,
+               "hwpx": w_hwpx, "txt": w_txt}
+
+    def real_file(tag, real, d):
+        q = os.path.join(stage, f"inner_{tag}.{real}")
+        writers[real](q, d)
+        return q
+
+    inner_sets = [
+        ("zip", "안쪽변조_1_문서묶음.zip", [("보고서.dat", "docx"), ("명단.doc", "xlsx"), ("스캔.png", "pdf"), ("메모", "txt")]),
+        ("7z", "안쪽변조_2_신청서류.7z", [("신청서.bak", "hwpx"), ("사진.jpg", "docx")]),
+        ("tar.gz", "안쪽변조_3_백업.tar.gz", [("목록.tmp", "xlsx"), ("문서.dat", "pdf")]),
+        ("eml", "첨부변조_1_견적_송부.eml", [("견적.dat", "docx"), ("명단.jpg", "xlsx")]),
+        ("eml", "첨부변조_2_신청서_제출.eml", [("신청서.tmp", "hwpx"), ("메모", "txt")]),
+    ]
+    rich = [d for d in pos if sum(n for t, n in d.counts().items() if t in ("mobile", "tel", "email", "rrn", "card", "account")) >= 2]
+    for i, (kind, fname, items) in enumerate(inner_sets):
+        docs = [rich[(i * 7 + j * 3 + 4) % len(rich)] for j in range(len(items))]
+        srcs = [real_file(f"{i}_{j}", real, d) for j, ((_, real), d) in enumerate(zip(items, docs))]
+        p = D("08_확장자변조", fname)
+        if kind == "eml":
+            att = []
+            for (fake, _), q in zip(items, srcs):
+                a = os.path.join(stage, f"att{i}", fake)
+                os.makedirs(os.path.dirname(a), exist_ok=True)
+                shutil.copy(q, a)
+                att.append(a)
+            body = Doc("자료 송부", "txt", False, [("첨부 자료를 확인 부탁드립니다.", [])], 0)
+            w_eml(p, body, att)
+            hdr = Doc("메일 머리글(보낸·받는 사람)", "txt", False,
+                      [(f"From: {SENDER}", [("email", 6, 6 + len(SENDER), SENDER)]),
+                       (f"To: {RECEIVER}", [("email", 4, 4 + len(RECEIVER), RECEIVER)])], 0)
+            key.add(p, [("머리글", hdr)] + [(fake, d) for (fake, _), d in zip(items, docs)],
+                    "메일 첨부의 확장자 변조 — " + ", ".join(f"{r}→{f}" for f, r in items), fmt="eml(첨부 변조)")
+            continue
+        fold = os.path.join(stage, f"inner{i}")
+        os.makedirs(fold, exist_ok=True)
+        for (fake, _), q in zip(items, srcs):
+            shutil.copy(q, os.path.join(fold, fake))
+        if kind == "zip":
+            zip_dir(p, fold)
+        elif kind == "7z":
+            sevenz(p, fold)
+        else:
+            with tarfile.open(p, "w:gz") as t:
+                for fake, _ in items:
+                    with open(os.path.join(fold, fake), "rb") as fh:
+                        data = fh.read()
+                    ti = tarfile.TarInfo(fake)
+                    ti.size = len(data)
+                    t.addfile(ti, io.BytesIO(data))
+        key.add(p, [(fake, d) for (fake, _), d in zip(items, docs)],
+                f"{kind} 안 파일의 확장자 변조 — " + ", ".join(f"{r}→{f or '확장자 없음'}" for f, r in items),
+                fmt=f"{kind}(안 변조)")
 
     # 09 오탐 함정 — 개인정보가 없는 문서만 모음 (모든 검출이 오탐)
     for d in [x for x in neg if x.title.endswith("(함정)")]:
@@ -1282,6 +1338,7 @@ BMT_시료 폴더
  06_전자우편     eml (본문 + docx·xlsx 첨부)
  07_압축         zip·7z·jar·tar.gz, 다단계(1~7단계, zip→7z→zip 섞임), 암호 zip·7z·PDF
  08_확장자변조   docx→.jpg, xlsx→.dat, pdf→.png, zip→.jpg, hwpx→.bak, txt→.tmp, 확장자 없음 등
+                 + 압축(zip·7z·tar.gz)·메일 첨부 안의 파일 확장자 변조
  09_오탐함정     가린 값·바코드·주문번호·운송장·접수번호 (검출되면 오탐)
                  + 법인등록번호·사업자등록번호 (개인정보는 아니지만 A 제품 패턴 — '※' 열에 따로 셈)
  10_대용량       CSV 10만 행, 엑셀 3만 행, 큰 로그(개인정보는 앞·25·50·75·99.5% 위치), 작은 파일 500개 zip
