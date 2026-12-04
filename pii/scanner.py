@@ -13,7 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import Detector, TYPE_NAMES
+from .detectors import Detector, TYPE_NAMES, lot_header_line
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
@@ -199,6 +199,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sens_tags: set = set()
         segs = 0
         recent: list[str] = []
+        lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
+        lot_hdr_z = [None]
         zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
@@ -273,6 +275,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if not seg.cells:
                     recent.append(seg.text[-80:])
                     del recent[:-2]
+                    _track_lot(lot_hdr, seg.text)
                 continue
             segs += 1
             if segs % 50 == 0:
@@ -280,10 +283,15 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
                 member = getattr(seg, "member", None)
                 recent = []
+                lot_hdr[:] = ["", 0]
+            if getattr(seg, "zidx", -1) != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
+                lot_hdr_z[0] = getattr(seg, "zidx", -1)
+                lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
                     recent.append(seg.text[-80:])
                     del recent[:-2]
+                    _track_lot(lot_hdr, seg.text)
                 continue
             if control is None and chk is not None:
                 chk()                                # 작업자: 일시 중지면 여기서 기다림 (문서·엑셀 등 단위마다, 0.5초에 한 번만 확인)
@@ -292,10 +300,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if control.cancel_event.is_set():
                     res["cancelled"] = True
                     break
-            found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low)
+            found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
+                             lot_hdr=lot_hdr[0] if not seg.cells else "")
             if not seg.cells:
                 recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36)
                 del recent[:-2]
+                _track_lot(lot_hdr, seg.text)
             if not found:
                 continue
             info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True))
@@ -588,6 +598,19 @@ def _fdict(f, seg, order: int = 0) -> dict:
     if order:
         d["_o"] = order               # 나눠 검사할 때 합치는 순서 (합친 뒤 지움)
     return d
+
+
+LOT_HDR_LINES = 30          # 로트 표 머리 줄이 영향을 주는 아래 줄 수 (D-159)
+
+
+def _track_lot(state: list, text: str) -> None:
+    """state = [머리 줄, 그 뒤 줄 수]. 머리 줄을 만나면 새로, 아니면 줄 수를 세다 넘으면 잊는다."""
+    if lot_header_line(text):
+        state[0], state[1] = text[:160], 0
+    elif state[0]:
+        state[1] += 1
+        if state[1] > LOT_HDR_LINES:
+            state[0], state[1] = "", 0
 
 
 def _finish(res: dict, t0: float) -> dict:
