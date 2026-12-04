@@ -34,6 +34,9 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "realdoc"))
 import corpus  # noqa: E402
 from corpus import _digits, _fill, _luhn  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bmt_common import split_ip, wilson, wilson_formula  # noqa: E402,F401
+
 # tests/make_samples.py 와 같은 후보 (마지막: RHEL·Rocky 계열 google-noto-sans-cjk-ttc-fonts — 2026-12-04 Rocky CI)
 FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/Windows/Fonts/malgun.ttf",
                          "C:/Windows/Fonts/gulim.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -48,11 +51,22 @@ EXTRA = [("name", "성명"), ("address", "주소"), ("birth", "생년월일"), (
          ("password", "비밀번호"), ("other_id", "기타 식별번호")]
 # A 제품 기본 패턴에 있지만 PI-Scan 개인정보 종류가 아닌 것 — 따로 집계(개인정보 정답·오탐 계산에는 넣지 않음)
 AUX = [("corp", "법인등록번호"), ("bizno", "사업자등록번호"), ("health", "건강보험증번호"),
-       ("ip_other", "IP 주소(사람 연결 없음)")]
+       ("ip_other", "IP 주소(사람 연결 없음)"), ("ip_excess", "IP 초과(정답에 배정 안 됨)")]
+# 오탐 함정 자리표시(개인정보가 아닌 번호) — 파일마다 심은 개수를 센다 (값 기준 오탐률, 5판)
+TRAP_KINDS = {"corp", "bizno", "ean13", "order16", "invoice", "approval", "mask_rrn", "mask_mobile", "mask_card",
+              "mask_email", "mask_name", "recvno", "lot13", "privip", "money_big", "telrep2", "isbn", "docno",
+              "tel_rep", "ver4", "uuid", "sha", "zip", "code", "port", "lotdate", "pubno", "acct_code", "serial"}
 # IP 는 같은 줄에 사람과 연결되는 문맥이 있을 때만 개인정보 정답, 그 밖(서버·내부망 주소)은 ※ 참고 (D-148, 사용자 승인 2026-12-04)
 IP_PERSON = re.compile(r"(?<![a-z])(?:user(?:name|id)?|uid|login|account)(?![a-z])|사용자|접속자|계정|성명|이름|아이디|로그인|회원")
 AUX_FILL = {"corp", "bizno"}
 TYPE_NAME = dict(MAIN + EXTRA + AUX)
+TRAP_NAME = {"corp": "법인등록번호", "bizno": "사업자등록번호", "ean13": "상품 바코드(880)", "order16": "주문번호(16자리)",
+             "invoice": "운송장번호", "approval": "승인번호", "mask_rrn": "가린 주민번호", "mask_mobile": "가린 휴대전화",
+             "mask_card": "가린 카드번호", "mask_email": "가린 이메일", "mask_name": "가린 이름", "recvno": "접수번호",
+             "lot13": "로트·제조번호(13자리)", "privip": "내부망 IP", "money_big": "큰 금액", "telrep2": "대표번호",
+             "isbn": "ISBN", "docno": "문서번호", "tel_rep": "대표번호", "ver4": "버전 번호", "uuid": "UUID", "sha": "해시값",
+             "zip": "우편번호", "code": "코드", "port": "포트 번호", "lotdate": "날짜형 로트(새 체계 모양)", "pubno": "공고번호",
+             "acct_code": "계정과목 코드", "serial": "제품 일련번호"}
 W = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
 
 
@@ -323,8 +337,9 @@ NEG_X = {
 
 
 class Doc:
-    def __init__(self, title, fmt, neg, lines, n):
+    def __init__(self, title, fmt, neg, lines, n, traps=None):
         self.title, self.fmt, self.neg, self.lines, self.n = title, fmt, neg, lines, n
+        self.traps = collections.Counter(traps or {})     # 심은 오탐 함정 값 종류별 개수 (5판)
 
     @property
     def spans(self):
@@ -666,7 +681,11 @@ class Key:
         inner = collections.Counter()
         for _, d in docs:
             inner.update(d.counts())
+        traps = collections.Counter()
+        for _, d in docs:
+            traps.update(getattr(d, "traps", {}) or {})
         self.files[self.rel(path)] = {"intent": intent, "fmt": fmt or os.path.splitext(path)[1].lstrip(".").lower(),
+                                      "traps": dict(traps),
                                       "counts": dict(cnt), "detail": detail, "expect": expect, "locked": locked,
                                       "inner_counts": dict(inner) if locked else {},
                                       "neg": all(d.neg for _, d in docs) if docs else True,
@@ -1099,19 +1118,24 @@ def many_small(path, key, seed, n, stage):
 
 def _add_big(key, path, spans, intent, fmt):
     cnt = collections.Counter(t for t, _ in spans)
-    key.files[key.rel(path)] = {"intent": intent, "fmt": fmt, "counts": dict(cnt),
+    key.files[key.rel(path)] = {"intent": intent, "fmt": fmt, "counts": dict(cnt), "traps": {},
                                 "detail": [("", "(대량)", i + 1, t, v) for i, (t, v) in enumerate(spans[:200])],
                                 "expect": f"상세는 앞 200개만 적음 (전체 {len(spans):,}개)", "locked": False,
                                 "inner_counts": {}, "neg": False, "docs": ["(대량 생성)"]}
 
 
 # ------------------------------------------------------------------ PI-Scan 참고 검사
-def split_ip(found: int, ans_ip: int, ans_other: int):
-    """제품이 센 IP 개수 하나를 (사람 연결 IP, 그 밖 IP)로 나눈다 (D-148). 두 제품 모두 같은 규칙:
-    사람 연결 IP 정답까지 먼저, 남으면 그 밖 IP 정답까지, 그래도 남으면 IP 과탐."""
-    ip = min(found, ans_ip)
-    other = min(found - ip, ans_other)
-    return ip + (found - ip - other), other
+def apply_ip_split(ref, key):
+    """PI-Scan 의 IP 개수도 A 제품과 같은 규칙으로 나눔 (D-148, 3칸 D-158) — 등급별 개수도 같게"""
+    for rel, rf in ref.items():
+        ans = key.files.get(rel, {}).get("counts", {})
+        for k in ("counts", "counts_sl"):
+            c = rf.get(k)
+            if c and c.get("ip"):
+                c["ip"], c["ip_other"], c["ip_excess"] = split_ip(c["ip"], ans.get("ip", 0), ans.get("ip_other", 0))
+                for x in ("ip_other", "ip_excess"):
+                    if not c[x]:
+                        del c[x]
 
 
 def reference_scan(base: str):
@@ -1127,7 +1151,9 @@ def reference_scan(base: str):
     out = {}
     for f in sc.files:
         rel = os.path.relpath(f["path"], base).replace(os.sep, "/")
-        out[rel] = {"counts": dict(f.get("counts") or {}), "status": f.get("status"),
+        sl = collections.Counter(x["type_id"] for x in f.get("findings") or [] if x.get("grade") in ("sure", "likely")
+                                 and not x.get("fp"))
+        out[rel] = {"counts": dict(f.get("counts") or {}), "counts_sl": dict(sl), "status": f.get("status"),
                     "message": (f.get("message") or "")[:200], "elapsed": round(f.get("elapsed") or 0, 2)}
     return out, el
 
@@ -1187,11 +1213,15 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
         "- 법인등록번호·사업자등록번호는 개인정보가 아니지만 A 제품 기본 패턴이므로 '※' 열에 따로 셉니다(개인정보 합계·미탐·과탐에서 뺌).",
         "- 건강보험증번호(11자리, 형식은 추정)는 '※' 열에 따로 셉니다.",
         "- IP 주소는 같은 줄에 사용자·계정·user= 등 사람과 연결되는 문맥이 있을 때만 정답입니다. 서버·내부망 주소는 '※ IP 주소(사람 연결 없음)' 열에 따로 셉니다.",
-        "  두 제품 모두 IP 개수를 하나로 내므로 같은 규칙으로 나눕니다: 사람 연결 IP 정답까지 먼저, 남으면 '사람 연결 없음' 정답까지, 그래도 남으면 IP 과탐.",
-        "  (개수로만 나누므로 어느 IP를 찾았는지는 확인하지 않음 — 두 제품 모두 같은 방향으로 유리하게 셈)",
+        "  두 제품 모두 IP 개수를 하나로 내므로 같은 규칙으로 나눕니다: 사람 연결 IP 정답까지 먼저, 남으면 '사람 연결 없음' 정답까지,",
+        "  그래도 남으면 '※ IP 초과(정답에 배정 안 됨)' 칸에 적고 IP 과탐으로 셉니다 (D-158 — 전에는 사람 연결 IP 칸에 더했음).",
+        "  한계: 개수로만 나누므로 어느 주소를 찾았는지는 확인하지 않습니다(주소별 정답 여부를 알 수 없는 추정 — 두 제품 모두 같은 방향으로 유리하게 셈).",
         "- 2020년 10월 이후 출생자 주민등록번호는 옛 검증식에 맞지 않는 값만 넣었습니다(새 체계 지원 확인).",
         "- 암호 걸린 파일은 '열 수 없음'으로 알리면 정상이며 개수 정답은 0입니다(안쪽 개수는 정답 상세에 참고로 적음).",
         "- 이미지·스캔 PDF는 글자 인식 결과에 따라 차이가 날 수 있습니다.",
+        "- 탐지율 옆 '95% 구간'은 Wilson 신뢰구간입니다. 두 제품의 구간이 겹치지 않으면 차이가 우연이 아니라고 볼 수 있습니다.",
+        "- PI-Scan 은 판단이 어려운 번호를 버리지 않고 '의심'으로 남깁니다(D-157). '요약' 시트의 'PI-Scan 등급별' 표에 '확실·가능성 높음만'과 '의심 포함'을 나눠 적었습니다.",
+        "- 개인정보 없는 파일에는 바코드·로트·접수번호 같은 함정 값을 심었고, 종류별 개수는 '요약' 시트의 '함정 값' 표에 있습니다(오탐을 파일 수가 아니라 값 수로 봄).",
         "- 모든 값은 지어낸 합성 값입니다. 실존 인물 정보가 아닙니다.",
         "",
         f"PI-Scan 참고 검사 시간(이 기계): {ref_sec:.1f}초" if ref else "PI-Scan 참고 검사: 하지 않음",
@@ -1244,9 +1274,11 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
         rec.cell(row, c0 + 1, "=" + "+".join(f"N({x}{row})" for x in p))
         rec.cell(row, c0 + 2, "=" + "+".join(f"N({x}{row})" for x in s))
         rec.cell(row, c0 + 3, "=" + "+".join(f"MAX(0,{x}{row}-N({y}{row}))" for x, y in zip(a, p)))
-        rec.cell(row, c0 + 4, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, p)))
+        kx = next(k for k, (t, _) in enumerate(REC) if t == "ip_excess")      # IP 초과도 과탐 (D-158)
+        xa, xs = L(nf + 2 + 3 * kx), L(nf + 3 + 3 * kx)
+        rec.cell(row, c0 + 4, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, p)) + f"+N({xa}{row})")
         rec.cell(row, c0 + 5, "=" + "+".join(f"MAX(0,{x}{row}-N({y}{row}))" for x, y in zip(a, s)))
-        rec.cell(row, c0 + 6, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, s)))
+        rec.cell(row, c0 + 6, "=" + "+".join(f"MAX(0,N({y}{row})-{x}{row})" for x, y in zip(a, s)) + f"+N({xs}{row})")
         rec.cell(row, 8).fill = pfill
         for k in range(len(REC)):
             rec.cell(row, nf + 2 + 3 * k).fill = pfill
@@ -1263,7 +1295,14 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
     rng = lambda col: f"기록표!${col}$2:${col}${last}"      # noqa: E731
     neg_col, inc_col = L(6), L(7)
     head = ["종류", "정답", "A 제품\n검출 합계", "A 제품\n정답 탐지", "A 제품\n미탐", "A 제품\n과탐",
-            "A 제품\n탐지율", "PI-Scan\n검출 합계", "PI-Scan\n정답 탐지", "PI-Scan\n미탐", "PI-Scan\n과탐", "PI-Scan\n탐지율"]
+            "A 제품\n탐지율", "PI-Scan\n검출 합계", "PI-Scan\n정답 탐지", "PI-Scan\n미탐", "PI-Scan\n과탐", "PI-Scan\n탐지율",
+            "A 제품\n95% 구간", "PI-Scan\n95% 구간"]
+    kx = next(k for k, (t, _) in enumerate(REC) if t == "ip_excess")
+    XP, XS = f"N(+{rng(L(nf + 2 + 3 * kx))})", f"N(+{rng(L(nf + 3 + 3 * kx))})"
+
+    def ci(hit, n):
+        lo, hi = wilson_formula(hit, n)
+        return f'=IF(N({n})=0,"-",TEXT({lo},"0.0%")&"~"&TEXT({hi},"0.0%"))'
 
     def table(title, cond):
         sm.append([title])
@@ -1282,18 +1321,22 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
             A, P, S = rng(a), f"N(+{rng(p)})", f"N(+{rng(s)})"
             miss = lambda X: f"=SUMPRODUCT({cond}(({A}-{X})>0)*({A}-{X}))"      # noqa: E731
             over = lambda X: f"=SUMPRODUCT({cond}(({X}-{A})>0)*({X}-{A}))"      # noqa: E731
+            ex_p = f"+SUMPRODUCT({cond}{XP})" if t == "ip" else ""          # IP 초과는 IP 검출·과탐에 넣음 (D-158)
+            ex_s = f"+SUMPRODUCT({cond}{XS})" if t == "ip" else ""
             sm.append([nm + (" ※" if (t, nm) in AUX else ""), f"=SUMPRODUCT({cond}{A})",
-                       f"=SUMPRODUCT({cond}{P})", f"=B{r}-E{r}", miss(P), over(P), f"=IF(B{r}=0,\"-\",D{r}/B{r})",
-                       f"=SUMPRODUCT({cond}{S})", f"=B{r}-J{r}", miss(S), over(S), f"=IF(B{r}=0,\"-\",I{r}/B{r})"])
+                       f"=SUMPRODUCT({cond}{P}){ex_p}", f"=B{r}-E{r}", miss(P), over(P) + ex_p, f"=IF(B{r}=0,\"-\",D{r}/B{r})",
+                       f"=SUMPRODUCT({cond}{S}){ex_s}", f"=B{r}-J{r}", miss(S), over(S) + ex_s, f"=IF(B{r}=0,\"-\",I{r}/B{r})",
+                       ci(f"D{r}", f"B{r}"), ci(f"I{r}", f"B{r}")])
         lastm = first + len(MAIN) - 1
         r = sm.max_row + 1
         sm.append(["주요 10종 합계"] + [f"=SUM({L(c)}{first}:{L(c)}{lastm})" for c in range(2, 7)] + [f"=IF(B{r}=0,\"-\",D{r}/B{r})"] +
-                  [f"=SUM({L(c)}{first}:{L(c)}{lastm})" for c in range(8, 12)] + [f"=IF(B{r}=0,\"-\",I{r}/B{r})"])
+                  [f"=SUM({L(c)}{first}:{L(c)}{lastm})" for c in range(8, 12)] + [f"=IF(B{r}=0,\"-\",I{r}/B{r})",
+                                                                                    ci(f"D{r}", f"B{r}"), ci(f"I{r}", f"B{r}")])
         for c in range(1, len(head) + 1):
             sm.cell(r, c).font = Font(bold=True)
         r2 = sm.max_row + 1
-        negp = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 2 + 3 * k))}))" for k in range(len(MAIN)))
-        negs = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 3 + 3 * k))}))" for k in range(len(MAIN)))
+        negp = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 2 + 3 * k))}))" for k in list(range(len(MAIN))) + [kx])
+        negs = "+".join(f"SUMPRODUCT({cond}({rng(neg_col)}=\"예\")*N(+{rng(L(nf + 3 + 3 * k))}))" for k in list(range(len(MAIN))) + [kx])
         sm.append(["개인정보 없는 파일의 검출(오탐)", "", f"={negp}", "", "", "", "", f"={negs}"])
         for rr in range(first, r2 + 1):
             for c in (7, 12):
@@ -1302,6 +1345,58 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
 
     table("① 전체 파일", "")
     table("② 비교 포함(Y) 파일만 — 기록표의 '비교 포함' 열에서 N으로 바꾼 파일은 빠짐", f"({rng(inc_col)}=\"Y\")*")
+
+    # ③ 함정 값 기준 (5판): 개인정보 없는 파일에 심은 함정 값 수 — 오탐을 파일 수가 아니라 값 수로 본다
+    traps = collections.Counter()
+    for info in key.files.values():
+        if info["neg"] and not info["locked"]:
+            traps.update(info.get("traps") or {})
+    if traps:
+        sm.append(["③ 개인정보 없는 파일의 함정 값 (종류별로 심은 개수)"])
+        sm.cell(sm.max_row, 1).font = Font(bold=True, size=12)
+        nt = sum(traps.values())
+        sm.append(["함정 값 합계", nt, "검출(오탐) 합계는 ①표 마지막 줄. 함정 값 1개당 검출 수 = 오탐 ÷ 함정 값"])
+        for kind, n in sorted(traps.items(), key=lambda x: -x[1]):
+            sm.append([f"  {TRAP_NAME.get(kind, kind)}", n])
+        sm.append([])
+
+    # ④ PI-Scan 등급별 (이 기계 참고값, 정적인 값): '의심'을 빼고 보면 탐지율·오탐이 어떻게 바뀌는지
+    if ref:
+        sm.append(["④ PI-Scan 등급별 (참고 검사 값) — '확실·가능성 높음만' / '의심 포함'"])
+        sm.cell(sm.max_row, 1).font = Font(bold=True, size=12)
+        sm.append(["종류", "정답", "정답 탐지\n(확실·가능성 높음)", "탐지율", "정답 탐지\n(의심 포함)", "탐지율",
+                   "개인정보 없는 파일 검출\n(확실·가능성 높음)", "개인정보 없는 파일 검출\n(의심 포함)"])
+        hr = sm.max_row
+        for c in range(1, 9):
+            cell = sm.cell(hr, c)
+            cell.font, cell.fill = hdr, hfill
+            cell.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+        tot = [0] * 5
+        for t, nm in MAIN:
+            ans = hit_sl = hit_all = fp_sl = fp_all = 0
+            for rel, info in key.files.items():
+                if info["locked"]:
+                    continue
+                a_ = info["counts"].get(t, 0)
+                rf = ref.get(rel, {})
+                f_all = rf.get("counts", {}).get(t, 0) + (rf.get("counts", {}).get("ip_excess", 0) if t == "ip" else 0)
+                f_sl = rf.get("counts_sl", {}).get(t, 0) + (rf.get("counts_sl", {}).get("ip_excess", 0) if t == "ip" else 0)
+                ans += a_
+                hit_all += min(a_, f_all)
+                hit_sl += min(a_, f_sl)
+                if info["neg"]:
+                    fp_all += f_all
+                    fp_sl += f_sl
+            for i, v in enumerate((ans, hit_sl, hit_all, fp_sl, fp_all)):
+                tot[i] += v
+            sm.append([nm, ans, hit_sl, hit_sl / ans if ans else "-", hit_all, hit_all / ans if ans else "-", fp_sl, fp_all])
+        sm.append(["주요 10종 합계", tot[0], tot[1], tot[1] / tot[0] if tot[0] else "-", tot[2], tot[2] / tot[0] if tot[0] else "-",
+                   tot[3], tot[4]])
+        for rr in range(hr + 1, sm.max_row + 1):
+            for c in (4, 6):
+                sm.cell(rr, c).number_format = "0.0%"
+        sm.cell(sm.max_row, 1).font = Font(bold=True)
+        sm.append([])
     for t in ("정답 탐지 = 정답 − 미탐 (파일·종류마다 정답 개수까지만 인정). 탐지율 = 정답 탐지 ÷ 정답.",
               "검출 합계 = 제품이 센 개수 그대로(오탐 포함). 과탐 = 정답보다 많이 센 개수.",
               "※ 법인등록번호·사업자등록번호는 개인정보가 아니지만 A 제품 기본 패턴이라 따로 셈(주요 10종 합계에서 뺌). "
@@ -1408,11 +1503,7 @@ def main():
     ref, sec = (None, 0.0)
     if not a.no_reference:
         ref, sec = reference_scan(os.path.join(a.out, "BMT_시료"))
-        for rel, rf in ref.items():                   # PI-Scan 의 IP 개수도 A 제품과 같은 규칙으로 나눔 (D-148)
-            ans = key.files.get(rel, {}).get("counts", {})
-            c = rf["counts"]
-            if c.get("ip"):
-                c["ip"], c["ip_other"] = split_ip(c["ip"], ans.get("ip", 0), ans.get("ip_other", 0))
+        apply_ip_split(ref, key)
         print(f"PI-Scan 참고 검사 {sec:.1f}초")
     meta = run_meta(a.seed, key)
     with open(os.path.join(a.out, "정답.json"), "w", encoding="utf-8") as fh:

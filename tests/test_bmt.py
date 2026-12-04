@@ -59,10 +59,11 @@ class IpSplit(unittest.TestCase):
     def test_split_rule_same_for_both_products(self):
         sys.path.insert(0, os.path.join(ROOT, "tools", "bmt"))
         import fill_vendor_report as fp
-        for found, a, o, exp in ((0, 1, 1, (0, 0)), (1, 1, 1, (1, 0)), (2, 1, 1, (1, 1)), (5, 1, 1, (4, 1)),
-                                 (2, 0, 3, (0, 2)), (4, 0, 3, (1, 3))):
+        # (사람 연결 IP, 사람 연결 없는 IP, 정답에 배정 안 된 초과) — 초과를 사람 연결 칸에 더하지 않음 (D-158)
+        self.assertIs(mb.split_ip, fp.split_ip, "두 도구가 같은 함수를 씀")
+        for found, a, o, exp in ((0, 1, 1, (0, 0, 0)), (1, 1, 1, (1, 0, 0)), (2, 1, 1, (1, 1, 0)), (5, 1, 1, (1, 1, 3)),
+                                 (2, 0, 3, (0, 2, 0)), (4, 0, 3, (0, 3, 1))):
             self.assertEqual(mb.split_ip(found, a, o), exp, (found, a, o))
-            self.assertEqual(fp.split_ip(found, a, o), exp)
         docs = mb.make_docs(20261204, 1)
         self.assertNotIn("ip_other", {t for t, _ in mb.MAIN})
 

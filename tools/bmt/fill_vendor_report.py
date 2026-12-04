@@ -18,10 +18,14 @@
 from __future__ import annotations
 
 import collections
+import os
 import re
 import sys
 import unicodedata
 from html.parser import HTMLParser
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from bmt_common import split_ip  # noqa: E402  (make_bmt 와 같은 함수, D-158)
 
 PAT = {"주민 등록 번호": "rrn", "외국인 등록 번호": "frn", "운전 면허 번호": "driver", "여권 번호": "passport",
        "신규 여권 번호": "passport", "신용 카드 번호": "card", "계좌 번호": "account", "핸드폰 번호": "mobile",
@@ -30,7 +34,8 @@ PAT = {"주민 등록 번호": "rrn", "외국인 등록 번호": "frn", "운전 
 STATUS = {"텍스트 추출 실패": "확인 불가(텍스트 추출 실패)", "미승인된 암호화": "암호(미승인된 암호화)"}
 COL = {"주민등록번호": "rrn", "외국인등록번호": "frn", "운전면허번호": "driver", "여권번호": "passport", "신용카드번호": "card",
        "계좌번호": "account", "휴대전화번호": "mobile", "일반전화번호": "tel", "이메일": "email", "IP 주소": "ip",
-       "법인등록번호": "corp", "사업자등록번호": "bizno", "건강보험증번호": "health", "IP 주소(사람 연결 없음)": "ip_other"}
+       "법인등록번호": "corp", "사업자등록번호": "bizno", "건강보험증번호": "health", "IP 주소(사람 연결 없음)": "ip_other",
+       "IP 초과(정답에 배정 안 됨)": "ip_excess"}
 MARK = "/BMT_시료/"
 META_KEEP = ("검사 종류", "검사 시간", "총 파일 합계", "총 패턴 합계")     # 컴퓨터명·사용자명·IP 는 옮기지 않음
 HEAD = {"no": ("no", "no.", "번호"), "file": ("파일명",), "pat": ("패턴이름",), "n": ("패턴개수",),
@@ -146,13 +151,6 @@ def read_report(path: str) -> Report:
     return rep
 
 
-def split_ip(found: int, ans_ip: int, ans_other: int):
-    """make_bmt.split_ip 와 같은 규칙 (D-148): 사람 연결 IP 정답까지 먼저, 남으면 그 밖 IP 정답까지, 나머지는 IP 과탐"""
-    ip = min(found, ans_ip)
-    other = min(found - ip, ans_other)
-    return ip + (found - ip - other), other
-
-
 def _real_ext(rel: str, fmt: str) -> str:
     if "→" in fmt:                                      # 확장자 변조: 실제 형식
         return fmt.split("→", 1)[0].strip().lower()
@@ -228,9 +226,13 @@ def fill(xlsx: str, report: str, out: str, settings_note: str = ""):
     for no, rel, fmt, neg, locked in rows:
         row = by_rel[rel][1]
         c = dict(rep.counts.get(rel, {}))
-        if c.get("ip") and "ip_other" in pcol:      # A 제품 'IP 주소' 하나를 사람 연결·그 밖으로 나눔 (D-148)
-            c["ip"], c["ip_other"] = split_ip(c["ip"], int(ws.cell(row, acol["ip"]).value or 0),
-                                              int(ws.cell(row, acol["ip_other"]).value or 0))
+        if c.get("ip") and "ip_other" in pcol:      # A 제품 'IP 주소' 하나를 사람 연결·그 밖·초과로 나눔 (D-148, D-158)
+            ip, other, extra = split_ip(c["ip"], int(ws.cell(row, acol["ip"]).value or 0),
+                                        int(ws.cell(row, acol["ip_other"]).value or 0))
+            if "ip_excess" in pcol:
+                c["ip"], c["ip_other"], c["ip_excess"] = ip, other, extra
+            else:                                   # 초과 칸이 없는 예전 정답표: 전처럼 사람 연결 IP 칸에 더함
+                c["ip"], c["ip_other"] = ip + extra, other
         for t, col in pcol.items():
             ws.cell(row, col, c.get(t, 0))
         ws.cell(row, st_col, rep.status.get(rel) or ("검출" if c else "검출 없음"))
