@@ -115,5 +115,69 @@ class OrgMarkedLine(unittest.TestCase):
         self.assertEqual(self._types(f"등록번호 {v}") != [], True)
 
 
+
+def _both_valid() -> str:
+    """법인·주민 검증식이 모두 맞고 1900년대 생 모양(일곱째 자리 1)인 합성 값"""
+    for i in range(10000):
+        v = _corp(f"850101{1:d}{i:05d}")
+        if rrn_checksum(v.replace("-", "")):
+            return v
+    raise AssertionError("값을 찾지 못함")
+
+
+class CorpHeaderEdges(unittest.TestCase):
+    """열 제목 경계 사례 (D-146, 개발자 피드백 2026-12-04). CSV·XLSX 결과가 같아야 한다."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _both(self, rows):
+        import openpyxl
+        pc = os.path.join(self.tmp, "a.csv")
+        with open(pc, "w", encoding="utf-8-sig") as fh:
+            fh.write("".join(",".join(f'"{c}"' for c in r) + "\n" for r in rows))
+        px = os.path.join(self.tmp, "a.xlsx")
+        wb = openpyxl.Workbook()
+        for r in rows:
+            wb.active.append(r)
+        wb.save(px)
+        res = [scan_file(p, dict(defaults(), _exceptions={})) for p in (pc, px)]
+        self.assertEqual(res[0]["counts"], res[1]["counts"], "CSV·XLSX 결과가 달라짐")
+        return res[1]
+
+    def test_newline_and_spaces_in_header(self):
+        for h in ("법인\n등록번호", " 법인  등록번호 ", "법인\r\n번호"):
+            r = self._both([["구분", h]] + [[i, v] for i, v in enumerate(CORPS)])
+            self.assertFalse(r["counts"].get("rrn") or r["counts"].get("frn"), (h, r["counts"]))
+
+    def test_two_row_header(self):
+        r = self._both([["기관 정보", ""], ["법인명", "법인등록번호"]] + [[f"합성법인{i}", v] for i, v in enumerate(CORPS)])
+        self.assertFalse(r["counts"].get("rrn") or r["counts"].get("frn"), r["counts"])
+
+    def test_first_data_row_not_taken_as_header(self):
+        # 두 줄 다 꽉 찬 경우는 합치지 않음 — 둘째 줄은 데이터
+        r = self._both([["성명", "부서"], ["홍길동", "총무과"], ["주민번호", RRN]])
+        self.assertEqual(r["counts"].get("rrn"), 1)
+
+    def test_mixed_headers_keep_personal_numbers(self):
+        # 개인 번호가 섞일 수 있는 열은 법인 열로 보지 않는다 (놓치는 쪽보다 '확인'이 안전)
+        for h in ("법인등록번호(외국인 포함)", "법인/주민등록번호", "주민(법인)등록번호"):
+            r = self._both([["구분", h], [1, RRN], [2, FRN]])
+            self.assertEqual((r["counts"].get("rrn"), r["counts"].get("frn")), (1, 1), h)
+
+    def test_corp_value_passing_rrn_checksum(self):
+        v = _both_valid()
+        r = self._both([["구분", "법인등록번호"], [1, v]])
+        f = [x for x in r["findings"] if x["type_id"] == "rrn"]
+        self.assertEqual([x["grade"] for x in f], ["suspect"], "검증식이 맞으면 지우지 않고 '의심'")
+        self.assertIn("법인등록번호 열과 충돌 — 주민 검증식도 맞음", f[0]["evidence"])
+        old = _corp("110111000003")                       # 일곱째 자리 0 — 1800년대 생 모양
+        if rrn_checksum(old.replace("-", "")):
+            self.assertEqual(self._both([["구분", "법인등록번호"], [1, old]])["counts"], {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, build_row, is_ole
+from .base import CannotScan, Segment, build_row, is_ole, merge_header_rows, norm_header
 
 PHONE_NUM = re.compile(r"1[016789]\d{8}")
 RESTORE_NOTE = "엑셀 숫자형에서 앞 0 복원"
@@ -53,6 +53,7 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
     """rows: [(행 번호, [(값, 숫자형 여부)])]"""
     headers: dict[int, str] = {}
     header_row = None
+    second, top_strs = None, []
     rid = rid_start
     suf_cache: dict[int, list] = {}
     hdr_cache: dict[int, list] = {}
@@ -69,10 +70,20 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
         if header_row is None:
             header_row = rnum
             if _looks_header(strs):
-                headers = {i: s.strip() for i, s in enumerate(strs) if s.strip()}
+                headers = {i: norm_header(s) for i, s in enumerate(strs) if s.strip()}
+                top_strs = strs
             suf_cache.clear()
             hdr_cache.clear()
             hlow_cache.clear()
+        elif headers and second is None:
+            second = rnum
+            merged = merge_header_rows(top_strs, strs) if _looks_header(strs) else None
+            if merged is not None:                 # 두 줄 머리 행 (D-146)
+                headers = {i: h for i, h in enumerate(merged) if h}
+                header_row = rnum
+                suf_cache.clear()
+                hdr_cache.clear()
+                hlow_cache.clear()
         is_header = rnum == header_row and headers
         n = len(strs)
         if is_header:
