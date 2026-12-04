@@ -38,13 +38,13 @@ FONT = next((p for p in ("/usr/share/fonts/truetype/nanum/NanumGothic.ttf", "C:/
                          "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc") if os.path.exists(p)), None)
 
 # ------------------------------------------------------------------ 정답 종류
-# 비교표 주요 열 (Privacy-i 기본 패턴과 겹치는 것) / PI-Scan 전용 열
+# 비교표 주요 열 (A 제품 기본 패턴과 겹치는 것) / PI-Scan 전용 열
 MAIN = [("rrn", "주민등록번호"), ("frn", "외국인등록번호"), ("driver", "운전면허번호"), ("passport", "여권번호"),
         ("card", "신용카드번호"), ("account", "계좌번호"), ("mobile", "휴대전화번호"), ("tel", "일반전화번호"),
         ("email", "이메일"), ("ip", "IP 주소")]
 EXTRA = [("name", "성명"), ("address", "주소"), ("birth", "생년월일"), ("vehicle", "차량번호"),
          ("password", "비밀번호"), ("other_id", "기타 식별번호")]
-# Privacy-i 기본 패턴에 있지만 PI-Scan 개인정보 종류가 아닌 것 — 따로 집계(개인정보 정답·오탐 계산에는 넣지 않음)
+# A 제품 기본 패턴에 있지만 PI-Scan 개인정보 종류가 아닌 것 — 따로 집계(개인정보 정답·오탐 계산에는 넣지 않음)
 AUX = [("corp", "법인등록번호"), ("bizno", "사업자등록번호"), ("health", "건강보험증번호"),
        ("ip_other", "IP 주소(사람 연결 없음)")]
 # IP 는 같은 줄에 사람과 연결되는 문맥이 있을 때만 개인정보 정답, 그 밖(서버·내부망 주소)은 ※ 참고 (D-148, 사용자 승인 2026-12-04)
@@ -220,7 +220,7 @@ def fill(line: str, r: random.Random):
         else:
             v = FILL_X[what](r) if what in FILL_X else corpus.FILL[what](r)
             out.append(v)
-            if what in AUX_FILL:                 # 개인정보는 아니지만 Privacy-i 패턴이라 따로 센다
+            if what in AUX_FILL:                 # 개인정보는 아니지만 A 제품 패턴이라 따로 센다
                 spans.append((what, start, start + len(v), v))
             elif what == "privip":               # 내부망 주소 — ※ 사람 연결 없는 IP (D-148)
                 spans.append(("ip_other", start, start + len(v), v))
@@ -1066,15 +1066,15 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
     wb = openpyxl.Workbook()
     hdr = Font(bold=True, color="FFFFFF")
     hfill = PatternFill("solid", fgColor="1F4E79")
-    pfill = PatternFill("solid", fgColor="FFF2CC")       # Privacy-i 입력 칸
+    pfill = PatternFill("solid", fgColor="FFF2CC")       # A 제품 입력 칸
 
     ws = wb.active
     ws.title = "안내"
     guide = [
-        "PI-Scan · Privacy-i 비교 시험(BMT) 기록표",
+        "PI-Scan · A 제품 비교 시험(BMT) 기록표",
         "",
         "1. 'BMT_시료' 폴더를 통째로 시험 PC의 빈 폴더에 복사합니다.",
-        "2. Privacy-i 로 그 폴더를 검사하고, 결과의 파일별·종류별 검출 개수를 '기록표' 시트의 노란 칸에 적습니다.",
+        "2. A 제품으로 그 폴더를 검사하고, 결과의 파일별·종류별 검출 개수를 '기록표' 시트의 노란 칸에 적습니다.",
         "   (검출되지 않은 파일은 비워 두거나 0. 열 수 없음·암호·건너뜀이면 '상태' 칸에 적습니다)",
         "3. '미탐(놓침)'·'과탐(더 많음)' 열과 '요약' 시트는 자동으로 계산됩니다.",
         "4. 'PI-Scan(참고)' 열은 이 시료를 만든 기계(리눅스)에서 PI-Scan 엔진으로 검사한 값입니다. Windows에서 다시 돌리면 덮어 적으세요.",
@@ -1082,7 +1082,7 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
         "정답 기준",
         "- 개수는 '맨 위 파일' 하나당 종류별 개수입니다. 압축·전자우편은 안에 든 파일을 모두 더한 값입니다.",
         "- 가린 값(900101-1******, 010-****-1234)·바코드·주문번호·운송장번호·접수번호는 개인정보가 아닙니다(오탐 함정).",
-        "- 법인등록번호·사업자등록번호는 개인정보가 아니지만 Privacy-i 기본 패턴이므로 '※' 열에 따로 셉니다(개인정보 합계·미탐·과탐에서 뺌).",
+        "- 법인등록번호·사업자등록번호는 개인정보가 아니지만 A 제품 기본 패턴이므로 '※' 열에 따로 셉니다(개인정보 합계·미탐·과탐에서 뺌).",
         "- 건강보험증번호(11자리, 형식은 추정)는 '※' 열에 따로 셉니다.",
         "- IP 주소는 같은 줄에 사용자·계정·user= 등 사람과 연결되는 문맥이 있을 때만 정답입니다. 서버·내부망 주소는 '※ IP 주소(사람 연결 없음)' 열에 따로 셉니다.",
         "  두 제품 모두 IP 개수를 하나로 내므로 같은 규칙으로 나눕니다: 사람 연결 IP 정답까지 먼저, 남으면 '사람 연결 없음' 정답까지, 그래도 남으면 IP 과탐.",
@@ -1107,13 +1107,13 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
 
     # 기록표
     rec = wb.create_sheet("기록표")
-    fixed = ["번호", "폴더", "파일", "형식", "시험 의도", "음성(개인정보 없음)", "비교 포함\n(Y/N)", "Privacy-i 상태", "PI-Scan 상태(참고)"]
+    fixed = ["번호", "폴더", "파일", "형식", "시험 의도", "음성(개인정보 없음)", "비교 포함\n(Y/N)", "A 제품 상태", "PI-Scan 상태(참고)"]
     cols = fixed[:]
     REC = MAIN + AUX
     for t, nm in REC:
         tag = " ※" if (t, nm) in AUX else ""
-        cols += [f"{nm}{tag}\n정답", f"{nm}{tag}\nPrivacy-i", f"{nm}{tag}\nPI-Scan(참고)"]
-    cols += ["합계\n정답", "합계\nPrivacy-i", "합계\nPI-Scan(참고)", "Privacy-i\n미탐(놓침)", "Privacy-i\n과탐(더 많음)",
+        cols += [f"{nm}{tag}\n정답", f"{nm}{tag}\nA 제품", f"{nm}{tag}\nPI-Scan(참고)"]
+    cols += ["합계\n정답", "합계\nA 제품", "합계\nPI-Scan(참고)", "A 제품\n미탐(놓침)", "A 제품\n과탐(더 많음)",
              "PI-Scan\n미탐(놓침)", "PI-Scan\n과탐(더 많음)"]
     rec.append(cols)
     for c in range(1, len(cols) + 1):
@@ -1160,8 +1160,8 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
     sm = wb.create_sheet("요약", 1)
     rng = lambda col: f"기록표!${col}$2:${col}${last}"      # noqa: E731
     neg_col, inc_col = L(6), L(7)
-    head = ["종류", "정답", "Privacy-i\n검출 합계", "Privacy-i\n정답 탐지", "Privacy-i\n미탐", "Privacy-i\n과탐",
-            "Privacy-i\n탐지율", "PI-Scan\n검출 합계", "PI-Scan\n정답 탐지", "PI-Scan\n미탐", "PI-Scan\n과탐", "PI-Scan\n탐지율"]
+    head = ["종류", "정답", "A 제품\n검출 합계", "A 제품\n정답 탐지", "A 제품\n미탐", "A 제품\n과탐",
+            "A 제품\n탐지율", "PI-Scan\n검출 합계", "PI-Scan\n정답 탐지", "PI-Scan\n미탐", "PI-Scan\n과탐", "PI-Scan\n탐지율"]
 
     def table(title, cond):
         sm.append([title])
@@ -1202,7 +1202,7 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
     table("② 비교 포함(Y) 파일만 — 기록표의 '비교 포함' 열에서 N으로 바꾼 파일은 빠짐", f"({rng(inc_col)}=\"Y\")*")
     for t in ("정답 탐지 = 정답 − 미탐 (파일·종류마다 정답 개수까지만 인정). 탐지율 = 정답 탐지 ÷ 정답.",
               "검출 합계 = 제품이 센 개수 그대로(오탐 포함). 과탐 = 정답보다 많이 센 개수.",
-              "※ 법인등록번호·사업자등록번호는 개인정보가 아니지만 Privacy-i 기본 패턴이라 따로 셈(주요 10종 합계에서 뺌). "
+              "※ 법인등록번호·사업자등록번호는 개인정보가 아니지만 A 제품 기본 패턴이라 따로 셈(주요 10종 합계에서 뺌). "
               "법인·사업자·건강보험증번호는 PI-Scan 기본 설정에서 꺼져 있어(설정에서 켜면 검사, D-150) 기본 설정으로 잰 PI-Scan 값은 0. 건강보험증번호를 끄면 '기타 식별번호'로 잡힐 수 있음."):
         sm.append([t])
     sm.column_dimensions["A"].width = 30
@@ -1240,14 +1240,14 @@ def write_answer(out, key: Key, ref, ref_sec, meta=None):
     return p
 
 
-README = """PI-Scan · Privacy-i 비교 시험(BMT) 시료 묶음
+README = """PI-Scan · A 제품 비교 시험(BMT) 시료 묶음
 ============================================
 
 모든 개인정보 값은 지어낸 합성 값입니다 (실존 인물 정보 아님).
 
 구성
 - BMT_시료\\          검사할 폴더 (이 폴더를 통째로 시험 PC의 새 폴더에 복사)
-- 정답표.xlsx         정답(파일×종류 개수), Privacy-i 결과를 적는 기록표, 자동 요약
+- 정답표.xlsx         정답(파일×종류 개수), A 제품 결과를 적는 기록표, 자동 요약
 - 정답.json           같은 정답을 기계가 읽는 형식으로
 
 BMT_시료 폴더
@@ -1260,12 +1260,12 @@ BMT_시료 폴더
  07_압축         zip·7z·jar·tar.gz, 다단계(1~7단계, zip→7z→zip 섞임), 암호 zip·7z·PDF
  08_확장자변조   docx→.jpg, xlsx→.dat, pdf→.png, zip→.jpg, hwpx→.bak, txt→.tmp, 확장자 없음 등
  09_오탐함정     가린 값·바코드·주문번호·운송장·접수번호 (검출되면 오탐)
-                 + 법인등록번호·사업자등록번호 (개인정보는 아니지만 Privacy-i 패턴 — '※' 열에 따로 셈)
+                 + 법인등록번호·사업자등록번호 (개인정보는 아니지만 A 제품 패턴 — '※' 열에 따로 셈)
  10_대용량       CSV 10만 행, 엑셀 3만 행, 큰 로그(개인정보는 앞·25·50·75·99.5% 위치), 작은 파일 500개 zip
 
 시험 순서
 1. 시험 PC에 빈 폴더(예: C:\\BMT)를 만들고 BMT_시료 폴더를 복사합니다.
-2. Privacy-i 설정을 확인합니다 (공정한 비교를 위해 가능한 한 넓게).
+2. A 제품 설정을 확인합니다 (공정한 비교를 위해 가능한 한 넓게).
    - 검사 설정 > 패턴 설정: 14종 모두 체크, '반복 횟수' 모두 1 (기본값 그대로면 됨)
    - 속성 설정 탭의 값(압축 단계·파일 크기 상한·이미지 검사 등)을 사진이나 메모로 남겨 두기
    - 압축 파일 검사 켬, 다단계 압축 단계는 최댓값으로
@@ -1303,7 +1303,7 @@ def main():
     ref, sec = (None, 0.0)
     if not a.no_reference:
         ref, sec = reference_scan(os.path.join(a.out, "BMT_시료"))
-        for rel, rf in ref.items():                   # PI-Scan 의 IP 개수도 Privacy-i 와 같은 규칙으로 나눔 (D-148)
+        for rel, rf in ref.items():                   # PI-Scan 의 IP 개수도 A 제품과 같은 규칙으로 나눔 (D-148)
             ans = key.files.get(rel, {}).get("counts", {})
             c = rf["counts"]
             if c.get("ip"):

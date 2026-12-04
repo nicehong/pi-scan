@@ -67,7 +67,7 @@ class SummaryFormulas(unittest.TestCase):
         wb = openpyxl.load_workbook(p)
         ws = wb["기록표"]
         hdr = [c.value or "" for c in ws[1]]
-        col = {h.split("\n")[0].replace(" ※", ""): i + 1 for i, h in enumerate(hdr) if h.endswith("\nPrivacy-i")}
+        col = {h.split("\n")[0].replace(" ※", ""): i + 1 for i, h in enumerate(hdr) if h.endswith("\nA 제품")}
         inc = next(i + 1 for i, h in enumerate(hdr) if h.startswith("비교 포함"))
         for row in range(2, ws.max_row + 1):
             rel = f"{ws.cell(row, 2).value}/{ws.cell(row, 3).value}"

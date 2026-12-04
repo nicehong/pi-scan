@@ -1,4 +1,4 @@
-"""Privacy-i 보고서 해석·'비교 포함' 판정 (D-145). 보고서는 시험 안에서 만든 합성본 — 실제 PC 이름·IP 없음."""
+"""A 제품 보고서 해석·'비교 포함' 판정 (D-145). 보고서는 시험 안에서 만든 합성본 — 실제 PC 이름·IP 없음."""
 from __future__ import annotations
 
 import os
@@ -9,7 +9,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools", "bmt"))
 
-import fill_privacy_i as fp  # noqa: E402
+import fill_vendor_report as fp  # noqa: E402
 
 BASE = r"D:\시험\BMT_시료"
 

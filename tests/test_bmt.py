@@ -58,7 +58,7 @@ class IpSplit(unittest.TestCase):
 
     def test_split_rule_same_for_both_products(self):
         sys.path.insert(0, os.path.join(ROOT, "tools", "bmt"))
-        import fill_privacy_i as fp
+        import fill_vendor_report as fp
         for found, a, o, exp in ((0, 1, 1, (0, 0)), (1, 1, 1, (1, 0)), (2, 1, 1, (1, 1)), (5, 1, 1, (4, 1)),
                                  (2, 0, 3, (0, 2)), (4, 0, 3, (1, 3))):
             self.assertEqual(mb.split_ip(found, a, o), exp, (found, a, o))
