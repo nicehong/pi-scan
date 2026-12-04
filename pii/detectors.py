@@ -164,12 +164,30 @@ NEG_CTX = (
 _NEG_RE = re.compile("|".join(re.escape(k.lower()) for k in sorted(NEG_CTX, key=len, reverse=True)))
 
 
+# 값에 더 가까이 있는 개인정보 표지 — 번호 문맥 낱말보다 뒤(값 쪽)에 있으면 그 표지를 따른다
+# ('바코드 확인 결제카드 5409-…', '문서번호 제2026-123호 담당 02-…'를 버리던 것, 2026-12-04 탐지 정확성 점검)
+PII_LABELS = ("카드", "결제", "계좌", "입금", "예금주", "연락처", "전화", "휴대", "핸드폰", "담당", "문의", "성명", "이름",
+              "주민", "외국인", "여권", "면허", "이메일", "고객", "신청인", "보호자", "수령인", "작성자", "자택")
+_PII_LABEL_RE = re.compile("|".join(re.escape(k) for k in PII_LABELS))
+
+
 def _neg(ctx: Ctx, m, before: int = 25) -> bool:
+    """값 바로 앞(25자)이나 열 제목이 주문·문서·바코드 등 번호 문맥이면 True — 버린 사유를 남긴다(설명 가능성).
+    번호 문맥 낱말 뒤(값 쪽)에 개인정보 표지가 있으면 그 표지가 값의 표지이므로 버리지 않는다."""
     win = ctx.text[max(0, m.start() - before): m.start()].lower()
-    if _NEG_RE.search(win) is not None:
+    hits = list(_NEG_RE.finditer(win))
+    if hits:
+        if _PII_LABEL_RE.search(win[hits[-1].end():]):
+            return False
+        _drop(ctx, f"번호 문맥 낱말 '{hits[-1].group(0)}' 뒤의 값")
         return True
     hdr = ctx.header(m.start())
-    return bool(hdr and _NEG_RE.search(hdr.lower()) is not None)
+    if hdr:
+        h = _NEG_RE.search(hdr.lower())
+        if h is not None:
+            _drop(ctx, f"번호 문맥 열 제목 '{h.group(0)}'")
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ 마스킹
@@ -334,20 +352,25 @@ def _id13(foreign: bool):
         if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        corp_near = False
         if foreign:
             # '법인등록번호'는 외국인 문맥 낱말 '등록번호'를 품고 있어 외국인 번호로 잘못 잡혔음 (D-136):
             # 바로 앞에 법인 표지가 있고 '외국인' 표지가 없으면 법인 번호로 본다
             # 같은 20자 안에 두 표지가 함께 있으면 번호에 더 가까운 쪽이 이긴다 (D-137 — 외국인 표지가 있으면 무조건 외국인으로 보던 것을 고침)
             if _frn_yields_to_corp(ctx, m):
-                return None
+                # 외국인 검증식이 맞으면 버리지 않고 '의심'으로 남겨 사람이 보게 한다 (2026-12-04 사용자 결정 — 개인정보 우선, D-157)
+                if not ok:
+                    return _drop(ctx, "법인 표지가 '외국인' 표지보다 가까움 + 외국인 검증번호 불일치 — 법인등록번호로 봄")
+                corp_near = True
             near_f = ctx.text[max(0, m.start() - 20):m.start()]
             for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
             if not ok and for_end < 0 and "외국인" not in ctx.header(m.start()) and _org_record(ctx, d):
-                return None                     # 법인 표기가 있는 줄의 법인 번호 (D-141 — 외국인 검증식이 맞으면 남김)
-        # 로트·제조번호 문맥 (D-142): 검증번호가 틀리거나 검증번호 없는 새 체계 생년이면 제품 번호로 보고 뺀다(사유 기록).
-        # 검증번호가 맞거나 주민·외국인 표지도 함께 있으면 지우지 않고 '의심'으로 낮춰 사람이 보게 한다.
+                return _drop(ctx, "법인 표기 줄의 법인 번호 + 외국인 검증번호 불일치")   # (D-141 — 외국인 검증식이 맞으면 남김)
+        # 로트·제조번호 문맥 (D-142): 검증번호가 틀린 옛 체계 번호면 제품 번호로 보고 뺀다(사유 기록).
+        # 검증번호가 맞거나, 검증번호 없는 새 체계(2020.10 이후) 생년이거나, 주민·외국인 표지도 함께 있으면
+        # 지우지 않고 '의심'으로 낮춰 사람이 보게 한다 (새 체계는 2026-12-04 사용자 결정으로 버리지 않음 — 개인정보 우선, D-157)
         lot, person = _lot_context(ctx, m)
-        if lot and not person and (not ok or birth >= RRN_NEW_SCHEME):
+        if lot and not person and not ok and birth < RRN_NEW_SCHEME:
             return _drop(ctx, "LOT·제조번호 문맥 + 검증번호 불일치")
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         # 한국 상품 바코드 (D-152): 열 제목이 값과 이어지지 않는 HTML·한글·PDF 표에서는 '바코드' 문맥이 안 보여 남았음.
@@ -402,6 +425,9 @@ def _id13(foreign: bool):
         if corp_col:
             grade = "suspect"
             ev.append("법인등록번호 열과 충돌 — 주민 검증식도 맞음")
+        if corp_near:
+            grade = "suspect"
+            ev.append("법인 표지와 충돌 — 외국인 검증식 맞음")
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)
@@ -1166,8 +1192,8 @@ def check_corp(m, ctx):
     if d[6] in "12345678" and _birth_from_rrn(d) is not None:
         if d[6] in "1234" and rrn_checksum(d):
             return None                         # 주민 검증식에 맞음 — 주민 탐지가 판정(법인 열이면 주민 '의심', D-146)
-        if d[6] in "5678" and frn_checksum(d) and not _frn_yields_to_corp(ctx, m):
-            return None                         # 외국인 검증식에 맞고 법인 문맥이 아님 — 외국인 탐지가 판정
+        if d[6] in "5678" and frn_checksum(d):
+            return None                         # 외국인 검증식에 맞음 — 외국인 탐지가 판정(법인 표지 가까우면 외국인 '의심', D-157)
     kw = ctx.keyword("corp", _CORP_CTX, m.start(), m.end(), before=25, after=0)
     org = bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
     hyphen = "-" in raw

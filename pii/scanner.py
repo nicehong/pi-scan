@@ -8,7 +8,7 @@ import os
 import stat
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
@@ -95,6 +95,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     sha = _Sha(long_path(path))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
     spoof_dir = None
+    drop0 = None
     try:
         st = os.stat(long_path(path))
         res["size"] = st.st_size
@@ -141,6 +142,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["protected"] = True
             raise CannotScan(reason)
         det, sens = _detector(settings)
+        drop0 = Counter(det.dropped)          # 작업자 프로세스에서 탐지기를 다시 쓰므로 이 파일에서 늘어난 만큼만 (D-157)
         fp_values = exc.get("values", {})
         fp_locs = [x for x in exc.get("locations", []) if x["size"] == st.st_size]
         ok_values = exc.get("ok_values") or {}
@@ -246,11 +248,17 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
                 payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"),
                            "res": {k: (list(res[k]) if isinstance(res[k], list) else (dict(res[k]) if isinstance(res[k], dict) else res[k]))
-                                   for k in RESUME_RES_KEYS},
+                                   for k in RESUME_RES_KEYS if k in res},
                            "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
                            "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
                            "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")},
                            "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]}}
+                if drop0 is not None:                   # 뺀 후보 사유별 개수도 여기까지의 몫으로 (D-157)
+                    dd = dict(res.get("dropped") or {})
+                    for k2, v2 in _cache["det"].dropped.items():
+                        if v2 - drop0.get(k2, 0) > 0:
+                            dd[k2] = dd.get(k2, 0) + v2 - drop0.get(k2, 0)
+                    payload["res"]["dropped"] = dd
                 local = settings.get("_resume_local")
                 if local is not None:
                     local[path] = payload                # 같은 프로세스: 주 프로그램 메모리에 바로
@@ -430,6 +438,14 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["error_type"] = type(e).__name__
     finally:
         drop_copy(spoof_dir)                              # 확장자 변조 파일의 임시 복사본 (D-149)
+        if drop0 is not None:
+            # 검출하지 않고 뺀 후보 — 사유별 개수만 (값·위치는 남기지 않음, 설명 가능성 D-157)
+            dd = dict(res.get("dropped") or {})           # 이어서 검사면 지난번 몫에 더함
+            for k, v in _cache["det"].dropped.items():
+                if v - drop0.get(k, 0) > 0:
+                    dd[k] = dd.get(k, 0) + v - drop0.get(k, 0)
+            if dd:
+                res["dropped"] = dd
     if ocr_stats.get("timeouts"):
         res["ocr_timeouts"] = ocr_stats["timeouts"]      # 검사 전체에서 응답 없음이 이어지는지 셈 (D-121)
     if res.get("spoof"):
@@ -560,7 +576,7 @@ VIDEO_DUP_GAP = 3            # 동영상: 같은 값이 최근 이만큼 읽은 
 
 # 이어서 검사(D-109)에 남기는 결과 칸 — 모두 가린 값·건수·위치뿐 (원래 값 없음)
 RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_combos", "masked_count", "a_count",
-                   "max_risk", "fp_count", "ok_count", "fp_types")
+                   "max_risk", "fp_count", "ok_count", "fp_types", "dropped")
 
 
 def _fdict(f, seg, order: int = 0) -> dict:
@@ -1330,6 +1346,7 @@ class Scanner:
             "rrn_total": by_type.get("rrn", 0),
             "ab_total": by_cat.get("A", 0) + by_cat.get("B", 0),
             "masked_total": sum(f["masked_count"] for f in files),
+            "dropped_by_reason": dict(sum((Counter(f.get("dropped") or {}) for f in files), Counter()).most_common()),   # 뺀 후보 사유별 (D-157)
             "sensitive_files": sum(1 for f in files if f["sensitive"]),
             "sensitive_tags": sorted({t for f in files for t in f["sensitive"]}),
             "pii_files": sum(1 for f in files if f["is_pii_file"]),

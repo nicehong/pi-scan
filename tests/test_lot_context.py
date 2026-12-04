@@ -54,8 +54,11 @@ class LotContext(unittest.TestCase):
             self.assertEqual(self._ids(f"{word} {BAD}"), [], word)
         self.assertEqual(self.det.dropped["LOT·제조번호 문맥 + 검증번호 불일치"], 10)
 
-    def test_t02_lot_new_scheme_dropped(self):
-        self.assertEqual(self._ids(f"LOT {NEW}"), [])
+    def test_t02_lot_new_scheme_suspect(self):
+        # 2026-12-04 사용자 결정(D-157): 새 체계(2020.10 이후)는 검증번호가 없어 로트 번호와 가를 수 없으므로 버리지 않고 '의심'
+        r = self._ids(f"LOT {NEW}")
+        self.assertEqual([(t, g) for t, g, _ in r], [("rrn", "suspect")])
+        self.assertIn("LOT·제조번호 문맥과 충돌", " ".join(r[0][2]))
 
     def test_t03_lot_good_checksum_suspect(self):
         r = self._ids(f"LOT No {GOOD}")
