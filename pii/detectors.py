@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import collections
 import ipaddress
 import os
 import re
@@ -111,6 +112,7 @@ class Ctx:
         self.header_at = header_at
         self.custom = custom or {}
         self._kw_pairs = kw_pairs if kw_pairs is not None else {}
+        self.dropped = None                    # 문맥으로 뺀 후보의 사유 Counter (D-142, Detector 가 넣어 줌)
 
     def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
                 before: int = 30, after: int = 10) -> Optional[str]:
@@ -254,6 +256,36 @@ def _corp_header(ctx, m) -> bool:
     return bool(hdr) and any(k in hdr for k in _CORP_KW) and not any(k in hdr for k in ("주민", "외국인", "생년", "개인"))
 
 
+# 생산·제조 식별번호 문맥 (D-142, 사용자 승인 2026-12-04). 영문은 낱말 경계로만 ('pilot'·'slot' 제외)
+_LOT_RE = re.compile(r"로트|(?<![a-z])(?:lot|batch)(?![a-z])|배치\s*번호|제조\s*번호|자재\s*번호|생산\s*번호|유통\s*기한|제조\s*일자")
+_PERSON_ID_RE = re.compile(r"주민|외국인")
+_NUM_RUN = re.compile(r"\d{6}")
+
+
+def _scope_before(ctx, m, before: int = 25) -> str:
+    """값 바로 앞 문맥 — 앞에 다른 번호가 있으면 그 번호 뒤부터 (한 줄에 'LOT 번호 …, 주민번호 …'가 이어질 때 번호마다 따로 판정)"""
+    win = ctx.text[max(0, m.start() - before):m.start()]
+    last = None
+    for last in _NUM_RUN.finditer(win):
+        pass
+    return (win[last.end():] if last else win).lower()
+
+
+def _lot_context(ctx, m):
+    """(LOT 문맥 있음, 주민·외국인 문맥 있음) — 앞 문맥과 표 열 제목에서"""
+    scope = _scope_before(ctx, m)
+    hdr = ctx.header(m.start()).lower()
+    lot = bool(_LOT_RE.search(scope) or (hdr and _LOT_RE.search(hdr)))
+    person = bool(_PERSON_ID_RE.search(scope) or (hdr and _PERSON_ID_RE.search(hdr)))
+    return lot, person
+
+
+def _drop(ctx, reason: str):
+    if ctx.dropped is not None:
+        ctx.dropped[reason] += 1
+    return None
+
+
 _ORG_MARK = re.compile(r"\(주\)|㈜|주식회사|\(재\)|재단법인|\(사\)|사단법인|\(유\)|유한회사|유한책임회사|합자회사|합명회사|\(합\)")
 
 
@@ -292,6 +324,11 @@ def _id13(foreign: bool):
                 return None
             if not ok and for_end < 0 and "외국인" not in ctx.header(m.start()) and _org_record(ctx, d):
                 return None                     # 법인 표기가 있는 줄의 법인 번호 (D-141 — 외국인 검증식이 맞으면 남김)
+        # 로트·제조번호 문맥 (D-142): 검증번호가 틀리거나 검증번호 없는 새 체계 생년이면 제품 번호로 보고 뺀다(사유 기록).
+        # 검증번호가 맞거나 주민·외국인 표지도 함께 있으면 지우지 않고 '의심'으로 낮춰 사람이 보게 한다.
+        lot, person = _lot_context(ctx, m)
+        if lot and not person and (not ok or birth >= RRN_NEW_SCHEME):
+            return _drop(ctx, "LOT·제조번호 문맥 + 검증번호 불일치")
         kw = ctx.keyword(tid, kws, m.start(), m.end())
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         if not foreign and not ok and not rrn_ctx:
@@ -326,6 +363,12 @@ def _id13(foreign: bool):
             grade = "likely" if rrn_ctx else "suspect"
             if corp_like:
                 ev.append("법인등록번호 형식과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리")
+        if grade == "sure" and birth.year < 1920:
+            grade = "likely"                    # 1920년 이전 출생 — 생존 가능성이 낮아 한 단계 낮춤 (D-142)
+            ev.append("1920년 이전 출생 번호")
+        if lot:
+            grade = "suspect"
+            ev.append("LOT·제조번호 문맥과 충돌" + (" — 주민·외국인 표지도 있음" if person else ""))
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)
@@ -1281,6 +1324,7 @@ class Detector:
         words = [w.strip().lower() for w in (neg_keywords or []) if w and w.strip()]
         self.neg_re = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))) if words else None
         self.value_key = value_key
+        self.dropped = collections.Counter()   # 문맥으로 뺀 후보 사유별 개수 (D-142 — 값은 남기지 않음)
 
     def _user_neg(self, text: str, s: int, header_at) -> bool:
         if self.neg_re is None:
@@ -1332,6 +1376,7 @@ class Detector:
         has_star = "*" in text
         near = [normalize(x) for x in (near or []) if x] if not cells else []
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
+        ctx.dropped = self.dropped
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
         if has_star:
