@@ -326,7 +326,8 @@ def make(forms_dir, out, variants=20, seed=20261205, mapping=None, pdf_ratio=0.3
                 srcs.append(q)
             else:
                 srcs.append(p)
-        _pdf(srcs, conv)
+        if not _pdf(srcs, conv):
+            print(f"※ LibreOffice 가 없어 PDF 변환 {len(srcs)}개를 건너뜀 — PDF 시료가 필요하면 LibreOffice 를 설치하고 다시 만들어 주세요")
         for p, d in pick:
             got = os.path.join(conv, os.path.splitext(os.path.basename(p))[0] + ".pdf")
             if os.path.exists(got):
