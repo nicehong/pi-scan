@@ -299,6 +299,17 @@ def _org_record(ctx, d: str) -> bool:
     return corp_checksum(d) and bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
 
 
+def _frn_yields_to_corp(ctx, m) -> bool:
+    """외국인 번호 모양 값을 법인등록번호로 넘기는 경우 (D-136·D-137·D-141): 값 바로 앞 20자 안에 법인 표지가 '외국인' 표지보다
+    번호에 가깝게 있거나, 표의 열 제목이 '법인등록번호'. 외국인 탐지와 법인 탐지가 같은 규칙을 써야 둘 다 버리는 값이 없다 (D-150 보완)."""
+    near_f = ctx.text[max(0, m.start() - 20):m.start()]
+    corp_end = max((near_f.rfind(k) + len(k) for k in _CORP_KW if k in near_f), default=-1)
+    for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
+    if corp_end >= 0 and corp_end > for_end:
+        return True
+    return bool(_corp_header(ctx, m))
+
+
 def _id13(foreign: bool):
     genders = "5678" if foreign else "123490"
     tid = "frn" if foreign else "rrn"
@@ -319,13 +330,10 @@ def _id13(foreign: bool):
             # '법인등록번호'는 외국인 문맥 낱말 '등록번호'를 품고 있어 외국인 번호로 잘못 잡혔음 (D-136):
             # 바로 앞에 법인 표지가 있고 '외국인' 표지가 없으면 법인 번호로 본다
             # 같은 20자 안에 두 표지가 함께 있으면 번호에 더 가까운 쪽이 이긴다 (D-137 — 외국인 표지가 있으면 무조건 외국인으로 보던 것을 고침)
+            if _frn_yields_to_corp(ctx, m):
+                return None
             near_f = ctx.text[max(0, m.start() - 20):m.start()]
-            corp_end = max((near_f.rfind(k) + len(k) for k in _CORP_KW if k in near_f), default=-1)
             for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
-            if corp_end >= 0 and corp_end > for_end:
-                return None
-            if _corp_header(ctx, m):            # 표의 열 제목이 '법인등록번호' (D-141)
-                return None
             if not ok and for_end < 0 and "외국인" not in ctx.header(m.start()) and _org_record(ctx, d):
                 return None                     # 법인 표기가 있는 줄의 법인 번호 (D-141 — 외국인 검증식이 맞으면 남김)
         # 로트·제조번호 문맥 (D-142): 검증번호가 틀리거나 검증번호 없는 새 체계 생년이면 제품 번호로 보고 뺀다(사유 기록).
@@ -1142,15 +1150,18 @@ def check_corp(m, ctx):
     d = digits(raw)
     if len(d) != 13 or len(set(d)) < 3:
         return None
-    if d[6] in "12345678" and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
-        return None
+    if d[6] in "12345678" and _birth_from_rrn(d) is not None:
+        if d[6] in "1234" and rrn_checksum(d):
+            return None                         # 주민 검증식에 맞음 — 주민 탐지가 판정(법인 열이면 주민 '의심', D-146)
+        if d[6] in "5678" and frn_checksum(d) and not _frn_yields_to_corp(ctx, m):
+            return None                         # 외국인 검증식에 맞고 법인 문맥이 아님 — 외국인 탐지가 판정
     kw = ctx.keyword("corp", _CORP_CTX, m.start(), m.end(), before=25, after=0)
     org = bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
     hyphen = "-" in raw
     if not hyphen and not kw:
         return None
-    if "-" not in raw and _neg(ctx, m):
-        return None
+    if not kw and (_neg(ctx, m) or _lot_context(ctx, m)[0]):
+        return None                             # 주문·바코드·로트 문맥의 같은 모양 번호 (BMT 로트 함정, D-150 보완)
     ok = corp_checksum(d)
     ev = []
     if ok:

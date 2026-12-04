@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault("APPDATA", tempfile.mkdtemp())
 
-from pii.detectors import Detector, bizno_ok, corp_checksum, rrn_checksum  # noqa: E402
+from pii.detectors import Detector, bizno_ok, corp_checksum, frn_checksum, rrn_checksum  # noqa: E402
 from pii.settings import ALL_TYPES, DEFAULTS, DEFAULT_OFF  # noqa: E402
 
 W = (2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5)
@@ -74,6 +74,19 @@ class Corp(unittest.TestCase):
         self.assertEqual(self._t(v)[0][0], "rrn")
         # 1800년대 생 모양(일곱째 자리 0)은 살아 있는 사람 번호가 아니라 주민번호에서 빠지고 법인 '의심'
         self.assertEqual(self._t(C_OK), [("corp", "suspect")])
+
+    def test_frn_shape_in_corp_column(self):
+        # 법인 검증식·외국인 검증식에 모두 맞는 값: 법인 열·법인 표지면 법인(외국인 탐지는 법인에 넘김) — 둘 다 버리던 구멍 (BMT 재측정)
+        v = next(x for x in (corp(f"1201117{i:05d}") for i in range(2000)) if frn_checksum(x.replace("-", "")))
+        self.assertEqual(self._t(v, header="법인등록번호"), [("corp", "likely")])
+        self.assertEqual(self._t(f"법인등록번호 {v}"), [("corp", "likely")])
+        self.assertEqual(self._t(f"외국인등록번호 {v}")[0][0], "frn")
+
+    def test_lot_context_not_corp(self):
+        v = next(x for x in (corp(f"2509016{i:05d}") for i in range(100)) if not rrn_checksum(x.replace("-", "")))
+        self.assertNotIn("corp", [t for t, _ in self._t(f"생산 로트 {v}")])
+        self.assertNotIn("corp", [t for t, _ in self._t(f"주문번호 {v}")])
+        self.assertEqual(self._t(f"법인등록번호 {v}"), [("corp", "likely")])
 
 
 class Health(unittest.TestCase):
