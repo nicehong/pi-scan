@@ -113,6 +113,7 @@ class Ctx:
         self.custom = custom or {}
         self._kw_pairs = kw_pairs if kw_pairs is not None else {}
         self.dropped = None                    # 문맥으로 뺀 후보의 사유 Counter (D-142, Detector 가 넣어 줌)
+        self.lot_hdr = ""                      # 위쪽 표 머리 줄(로트·제조번호 낱말) — 열 제목이 값과 이어지지 않는 형식용 (D-159)
 
     def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
                 before: int = 30, after: int = 10) -> Optional[str]:
@@ -297,9 +298,31 @@ def _lot_context(ctx, m):
     """(LOT 문맥 있음, 주민·외국인 문맥 있음) — 앞 문맥과 표 열 제목에서"""
     scope = _scope_before(ctx, m)
     hdr = ctx.header(m.start()).lower()
-    lot = bool(_LOT_RE.search(scope) or (hdr and _LOT_RE.search(hdr)))
+    # 표 머리 줄 (D-159): PDF·한글·파워포인트·이미지 표는 열 제목이 값과 이어지지 않아, 위쪽에서 본 '로트번호·제조일자' 머리 줄을 씀
+    lot = bool(_LOT_RE.search(scope) or (hdr and _LOT_RE.search(hdr)) or _hdr_conflict(ctx))
     person = bool(_PERSON_ID_RE.search(scope) or (hdr and _PERSON_ID_RE.search(hdr)))
     return lot, person
+
+
+_LONG_NUM = re.compile(r"\d{6,}")
+# 표 머리 줄로 기억할 '사람 번호가 아닌 번호 열' 낱말 — 금액·합계·수량처럼 약한 낱말은 뺀다 (D-159)
+_HDR_NEG_RE = re.compile(r"바코드|주문\s*번호|송장|운송장|일련\s*번호|시리얼|serial|접수\s*번호|문서\s*번호|모델명|제품\s*번호|품번|"
+                         r"품목\s*코드|isbn|관리\s*번호|승인\s*번호|계약\s*번호|사건\s*번호|공고\s*번호")
+
+
+def lot_header_line(text: str) -> bool:
+    """표 머리 줄로 보이는 줄 (D-159): 로트·제조번호, 번호 문맥(바코드·주문번호 등), 법인 번호 낱말이 있고
+    긴 숫자(6자리 이상)가 없는 짧은 줄. 주민·외국인 낱말도 있으면 개인정보 표이므로 기억하지 않는다."""
+    if len(text) > 160 or _LONG_NUM.search(text.replace("-", "")) or _PERSON_ID_RE.search(text):
+        return False
+    low = text.lower()
+    return bool(_LOT_RE.search(low) or _HDR_NEG_RE.search(low) or any(k in text for k in _CORP_KW))
+
+
+def _hdr_conflict(ctx) -> bool:
+    """위쪽 표 머리 줄이 로트·번호 문맥인지 (값과 열 제목이 이어지지 않는 형식용, D-159)"""
+    h = ctx.lot_hdr.lower() if ctx.lot_hdr else ""
+    return bool(h) and bool(_LOT_RE.search(h) or _HDR_NEG_RE.search(h))
 
 
 def _drop(ctx, reason: str):
@@ -362,6 +385,8 @@ def _id13(foreign: bool):
                 if not ok:
                     return _drop(ctx, "법인 표지가 '외국인' 표지보다 가까움 + 외국인 검증번호 불일치 — 법인등록번호로 봄")
                 corp_near = True
+            elif ok and ctx.lot_hdr and any(k in ctx.lot_hdr for k in _CORP_KW) and "외국인" not in ctx.text[:m.start()]:
+                corp_near = True                    # 위쪽 표 머리 줄이 '법인등록번호' (값과 열 제목이 이어지지 않는 형식, D-159)
             near_f = ctx.text[max(0, m.start() - 20):m.start()]
             for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
             if not ok and for_end < 0 and "외국인" not in ctx.header(m.start()) and _org_record(ctx, d):
@@ -1507,7 +1532,7 @@ class Detector:
         }
 
     def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None,
-             hdr_low: Optional[str] = None) -> list[Finding]:
+             hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, ..., header)]"""
         if not text or not text.strip():
             return []
@@ -1518,6 +1543,7 @@ class Detector:
         near = [normalize(x) for x in (near or []) if x] if not cells else []
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
         ctx.dropped = self.dropped
+        ctx.lot_hdr = lot_hdr or ""
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
         if has_star:

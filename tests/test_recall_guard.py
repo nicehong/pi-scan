@@ -180,5 +180,52 @@ class DroppedThroughScanner(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class TableHeaderMemory(unittest.TestCase):
+    """열 제목이 값과 이어지지 않는 형식(PDF·한글·파워포인트·이미지·글 파일 속 표)의 위쪽 표 머리 줄 (D-159)"""
+
+    def _scan(self, lines, name="a.txt"):
+        from pii.scanner import scan_file
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        return scan_file(p, dict(defaults(), reuse_unchanged=False))
+
+    def grades(self, res, tid):
+        return [f["grade"] for f in res["findings"] if f["type_id"] == tid]
+
+    def test_lot_table_rows_far_from_header(self):
+        rows = ["품목 | 로트번호 | 제조일자 | 수량"] + [f"시약 {c} | {R_NEW} | 2026-01-0{i} | 3" for i, c in enumerate("ABCDE", 1)]
+        g = self.grades(self._scan(rows), "rrn")
+        self.assertEqual(g, ["suspect"] * 5, "머리 줄에서 먼 행도 로트 문맥 — 버리지 않고 '의심'")
+
+    def test_corp_table_frn_checksum(self):
+        rows = ["법인명 | 법인등록번호 | 대표번호"] + [f"(주)가나{i} | {F_OK} | 1588-0000" for i in range(4)]
+        self.assertEqual(self.grades(self._scan(rows), "frn"), ["suspect"] * 4)
+
+    def test_person_table_not_downgraded(self):
+        rows = ["성명 | 주민등록번호 | 주문번호"] + [f"홍길동 | {R_OLD} | 2026120400{i}" for i in range(4)]
+        self.assertEqual(self.grades(self._scan(rows), "rrn"), ["sure"] * 4, "주민 낱말이 있는 머리 줄은 기억하지 않음")
+
+    def test_header_forgotten_after_lines_and_weak_words(self):
+        rows = ["품목 | 로트번호"] + ["메모"] * 31 + [f"수령 아동 {R_NEW}"]
+        self.assertEqual(self.grades(self._scan(rows), "rrn"), ["likely"], "30줄이 지나면 잊음")
+        rows = ["성명 | 금액 | 합계"] + [f"수령 아동 {R_NEW}"]
+        self.assertEqual(self.grades(self._scan(rows), "rrn"), ["likely"], "금액·합계 같은 약한 낱말은 머리 줄로 기억하지 않음")
+
+    def test_page_change_resets(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools", "bmt"))
+        import edition5 as e5
+        from make_bmt import Doc
+        from pii.scanner import scan_file
+        trap = Doc("송장", "csv", True, [("주문번호|운송장번호|바코드", [])] + [("2026120400123|1234-5678-9012|8801234567893", [])] * 3, 0)
+        person = Doc("명단", "txt", False, [(f"수령 아동 {R_NEW}", [])], 0)
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.pdf")
+        e5.w_pdf_multi(p, [trap, person])
+        res = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        self.assertEqual(self.grades(res, "rrn"), ["likely"], "다른 쪽(다른 문서)의 표 머리 줄은 쓰지 않음")
+
+
 if __name__ == "__main__":
     unittest.main()
