@@ -734,5 +734,5 @@
 
 ## 0.5.32 빌드 (2026-12-04 사용자 지시 '빌드도 해봐. 나도 받아서 직접 써보자')
 - 판 번호 0.5.32(pii/__init__.py·build.bat·installer/pi-scan.iss), 출시 안내 docs/RELEASE_NOTES_0.5.32.md 확정(초안 표시 뺌, D-159·5판 결과)
-- C단계 계획 문서 docs/BLIND_PLAN.md (채우기 도구 tools/blind/fill_forms.py 는 만드는 중)
+- C단계 계획 문서 docs/BLIND_PLAN.md, 채우기 도구 tools/blind/fill_forms.py 완료(D-160, 시험 8개, 전체 498개 통과)
 - 빌드 결과: (진행 중)

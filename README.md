@@ -211,6 +211,7 @@ python tests/perf.py                  # 성능 측정 → docs/PERF.md  (--docs 
 python tools/ui_test.py 출력폴더       # 화면 자동 시험(검사→조치→지난 결과 열기), Python playwright 필요
 python tools/bmt/make_bmt.py 출력폴더 --variants 12   # 비교 시험(BMT) 합성 시료·정답표(정답표.xlsx·정답.json) 만들기
 python tools/bmt/make_bmt.py 출력폴더 --edition 5     # 5판(형식별 목표 개수 약 2,300개) + 무결성 검사·재현 정보(무결성검사.txt·재현정보.json)
+python tools/blind/fill_forms.py make 양식폴더 출력폴더   # 블라인드 세트: 빈 양식의 {{칸 이름}}에 합성 값 채우기 (docs/BLIND_PLAN.md)
 python tools/bmt/fill_vendor_report.py 정답표.xlsx 다른제품보고서.html 결과.xlsx "설정"   # 다른 제품 결과를 정답표에 채워 비교
 ```
 
