@@ -88,6 +88,116 @@ def ocr_fix(line: str) -> "OcrLine":
     return r
 
 
+# 표지('이메일'·'전화' 등)는 있는데 그 뒤에 값 모양이 없는 줄 — 글자가 뭉개진 경우가 많다 (D-155, 시료 3판 미탐 1건).
+# 그 줄의 표지 뒤 부분만 잘라 2배로 키워 한 줄 방식으로 다시 읽고, 값 모양이 나올 때만 바꾼다.
+# 뒤 부분이 값을 닮았을 때만(이메일: 영문·숫자·기호 6자 이상, 전화: 숫자 4개 이상) 다시 읽어 일반 문장에는 시간을 쓰지 않는다.
+_REREAD = (
+    ("email", re.compile(r"이메일|전자우편|e-?mail", re.I), re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
+     re.compile(r"[A-Za-z0-9@._$()%+×-]{6,}")),
+    ("phone", re.compile(r"전화|연락처|휴대폰|핸드폰|\b[Tt][Ee][Ll]\b|☎"),
+     re.compile(r"(?<!\d)0\d{1,2}[-. )]{1,2}\d{3,4}[-. ]\d{4}(?!\d)"), re.compile(r"(?:\d\D?){4,}")),
+)
+REREAD_MAX = 6                 # 그림 한 장에서 다시 읽는 줄 수 상한
+REREAD_NOTE = f"{OCR_FIX_NOTE}(이 부분만 확대해 다시 읽음)"
+
+
+def reread_kinds(line: str) -> list:
+    """다시 읽을 만한 줄이면 [(종류, 표지 끝 위치)]"""
+    out = []
+    for kind, lab, val, shape in _REREAD:
+        m = lab.search(line)
+        if m and not val.search(line[m.end():]) and shape.search(line[m.end():]):
+            out.append((kind, m.end()))
+    return out
+
+
+def bad_at_words(line: str) -> list:
+    """'@'가 들어 있는데 이메일 모양이 아닌 6자 이상 낱말 — 표 안처럼 표지가 다른 줄에 있는 이메일이 뭉개진 경우 (D-155)"""
+    return [w for w in re.findall(r"\S*@\S*", line) if len(w) >= 6 and not _REREAD[0][2].search(w)]
+
+
+def _reread(img, lines: list, pytesseract, limit: float) -> list:
+    from difflib import SequenceMatcher
+    from PIL import Image
+    if not any(reread_kinds(ln) or bad_at_words(ln) for ln in lines):
+        return lines
+    d = pytesseract.image_to_data(img, lang="kor+eng", config="--psm 4", output_type=pytesseract.Output.DICT, timeout=limit)
+    groups = {}
+    for i, w in enumerate(d["text"]):
+        if w.strip():
+            groups.setdefault((d["block_num"][i], d["par_num"][i], d["line_num"][i]), []).append(i)
+    # 다시 읽을 곳: (종류, 표지 규칙, 잘라 낼 낱말 번호들, 같은 줄 낱말 번호들)
+    jobs = []
+    for ix in groups.values():
+        words = [d["text"][i] for i in ix]
+        covered = set()
+        for rule in _REREAD:
+            kind, lab = rule[0], rule[1]
+            if not any(k == kind for k, _ in reread_kinds(" ".join(words))):
+                continue
+            j = next((n for n, w in enumerate(words) if lab.search(w)), None)
+            rest = ix[j + 1:] if j is not None else []
+            if rest:
+                jobs.append((rule, rest, ix))
+                covered.update(rest)
+        for i in ix:
+            if i not in covered and bad_at_words(d["text"][i]):
+                jobs.append((None, [i], ix))
+    out, done, tries = list(lines), set(), 0
+    email = _REREAD[0][2]
+    for rule, part, ix in jobs:
+        if tries >= REREAD_MAX:
+            break
+        tries += 1
+        pad = 8
+        box = (max(0, min(d["left"][i] for i in part) - pad), max(0, min(d["top"][i] for i in ix) - pad),
+               min(img.width, max(d["left"][i] + d["width"][i] for i in part) + pad),
+               min(img.height, max(d["top"][i] + d["height"][i] for i in ix) + pad))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            continue
+        crop = img.crop(box)
+        crop = crop.resize((crop.width * 2, crop.height * 2), Image.LANCZOS)
+        text = (pytesseract.image_to_string(crop, lang="eng", config="--psm 7", timeout=limit) or "").strip()
+        got = (rule[2] if rule else email).search(text)
+        if not got:
+            continue
+        seen = " ".join(d["text"][i] for i in part)
+        if rule is None:                                  # '@' 낱말: 그 낱말이 든 줄에서 낱말만 바꾼다
+            word = d["text"][part[0]]
+            n = next((n for n, ln in enumerate(out) if n not in done and word in ln), None)
+            if n is None:
+                continue
+            old = out[n]
+            st = old.index(word)
+            rep = text if len(text) <= len(word) + 12 else got.group(0)
+            if old[st + len(word):st + len(word) + 1] not in ("", " "):
+                rep += " "                                  # 뒤에 붙은 조각과 떼어 값 끝이 분명하게
+            new = OcrLine(old[:st] + rep + old[st + len(word):])
+            shift = len(rep) - len(word)
+            new.fixes = ([f for f in getattr(old, "fixes", []) if f[1] <= st]
+                         + [(st, st + len(rep), REREAD_NOTE)]
+                         + [(f[0] + shift, f[1] + shift, f[2]) for f in getattr(old, "fixes", []) if f[0] >= st + len(word)])
+        else:                                             # 표지 뒤: 위치 인식 줄과 같은 줄(글자가 가장 비슷한 줄)을 고친다
+            best, score = None, 0.6
+            for n, ln in enumerate(out):
+                if n in done:
+                    continue
+                for k, end in reread_kinds(ln):
+                    if k == rule[0]:
+                        r = SequenceMatcher(None, ln[end:].strip(), seen).ratio()
+                        if r > score:
+                            best, score = (n, end), r
+            if best is None:
+                continue
+            n, end = best
+            old = out[n]
+            new = OcrLine(old[:end] + " " + got.group(0))
+            new.fixes = [f for f in getattr(old, "fixes", []) if f[0] < end] + [(end, len(new), REREAD_NOTE)]
+        out[n] = new
+        done.add(n)
+    return out
+
+
 # ------------------------------------------------------------------ OCR 공통
 def tesseract_cmd(settings: dict) -> str:
     """묶음 Tesseract를 우선 쓴다 (설계서 4.2). 개발 실행에서만 PATH를 보조로 쓴다 (DECISIONS D-05)."""
@@ -170,6 +280,11 @@ def ocr_lines(img, settings: dict) -> list[str]:
         if settings.get("_test_ocr_timeout_w") and img.width == int(settings["_test_ocr_timeout_w"]):
             raise RuntimeError("Tesseract process timeout")     # 시험 전용: 글자 인식에 넘기는 폭(확대 뒤)이 이 값인 그림은 응답 없음 (D-137)
         text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
+        lines = [ocr_fix(ln) for ln in text.splitlines()]     # 흔한 전화번호 오인식 보정 (D-153)
+        try:
+            lines = _reread(img, lines, pytesseract, limit)   # 표지 뒤 값이 뭉개진 줄만 다시 읽기 (D-155)
+        except (RuntimeError, pytesseract.TesseractError):
+            pass                                            # 다시 읽기는 덤 — 실패해도 처음 결과를 그대로 씀
     except RuntimeError as e:
         if "timeout" not in str(e).lower():
             raise
@@ -184,7 +299,7 @@ def ocr_lines(img, settings: dict) -> list[str]:
     finally:
         if use:
             _env_exit()
-    return [ocr_fix(ln) for ln in text.splitlines()]     # 흔한 전화번호 오인식 보정 (D-153)
+    return lines
 
 
 _ENV_LOCK = threading.Lock()

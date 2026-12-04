@@ -83,5 +83,111 @@ class OcrFixInScan(unittest.TestCase):
         self.assertFalse([f for f in res["findings"] if f["type_id"] == "mobile"], "문서 글자는 보정하지 않음")
 
 
+class FakeTess:
+    """가짜 인식기: 위치 인식 결과와 잘라 낸 부분 인식 결과를 정해 둔다"""
+    class Output:
+        DICT = "dict"
+
+    class TesseractError(Exception):
+        pass
+
+    def __init__(self, words, crop_text):
+        self.words, self.crop_text, self.calls = words, crop_text, []
+
+    def image_to_data(self, img, **kw):
+        self.calls.append("data")
+        d = {k: [] for k in ("text", "block_num", "par_num", "line_num", "left", "top", "width", "height")}
+        for n, (line, ws) in enumerate(self.words):
+            for k, w in enumerate(ws):
+                for key, v in (("text", w), ("block_num", 1), ("par_num", 1), ("line_num", n),
+                               ("left", 10 + 60 * k), ("top", 10 + 30 * n), ("width", 50), ("height", 20)):
+                    d[key].append(v)
+        return d
+
+    def image_to_string(self, img, **kw):
+        self.calls.append(("crop", img.size, kw.get("config")))
+        return self.crop_text
+
+
+class Reread(unittest.TestCase):
+    """표지 뒤 값이 뭉개진 줄만 잘라 키워 다시 읽기 (D-155)"""
+
+    def setUp(self):
+        from PIL import Image
+        self.img = Image.new("L", (600, 400), 255)
+
+    def test_garbled_email_reread(self):
+        line = "문의: 홍길동 주무관(02-6381-7072), 이메일 $940201(49@6×2000126.0017"
+        t = FakeTess([(0, ["문의:", "홍길동", "주무관(02-6381-7072),", "이메일", "$940201(49@6×2000126.0017"])],
+                     "sypark49@example.com")
+        out = binary._reread(self.img, [ocr_fix("머리말"), ocr_fix(line)], t, 5)
+        self.assertEqual(str(out[0]), "머리말")
+        self.assertTrue(str(out[1]).endswith("이메일 sypark49@example.com"), out[1])
+        self.assertTrue(str(out[1]).startswith("문의: 홍길동 주무관(02-6381-7072)"))
+        self.assertTrue(any(f[2] == binary.REREAD_NOTE for f in out[1].fixes))
+        crop = [c for c in t.calls if c != "data"]
+        self.assertEqual(crop[0][2], "--psm 7")
+        self.assertEqual(crop[0][1], ((50 + 16) * 2, (20 + 16) * 2), "표지 뒤 단어만 잘라 2배로 키움")
+
+    def test_reread_result_not_value_keeps_line(self):
+        line = "이메일 $940201(49@6×2000126.0017"
+        t = FakeTess([(0, ["이메일", "$940201(49@6×2000126.0017"])], "s9402 0l 49 6x")
+        out = binary._reread(self.img, [ocr_fix(line)], t, 5)
+        self.assertEqual(str(out[0]), line)
+
+    def test_plain_sentence_not_reread(self):
+        t = FakeTess([], "x")
+        lines = [ocr_fix(x) for x in ("이메일 주소를 적어 주세요", "이메일 hong@example.com", "전화 031-721-8914",
+                                      "휴대폰 번호는 담당자에게 문의")]
+        self.assertEqual([str(x) for x in binary._reread(self.img, lines, t, 5)], [str(x) for x in lines])
+        self.assertEqual(t.calls, [], "다시 읽을 줄이 없으면 인식기를 더 부르지 않음")
+
+    def test_table_row_at_word(self):
+        """표: '이메일' 표지는 제목 줄에만 있고 값 줄에는 '@' 든 뭉개진 낱말만 있음"""
+        head = "성명 생년월일 휴대전화 주소 이메일"
+        row = "최지훈 1999.02.25 010-5349-8968 대구광역시 수성구 610-2345-6789 22_01120081@6×200016.00ㅁ7"
+        t = FakeTess([(0, head.split()), (1, row.split()[:-1] + ["22_01120081@6×200016.00", "ㅁ7"])],
+                     "22 dyhan81@example.com")
+        out = binary._reread(self.img, [ocr_fix(head), ocr_fix(row)], t, 5)
+        self.assertEqual(str(out[0]), head)
+        self.assertIn(" 22 dyhan81@example.com", str(out[1]))
+        self.assertTrue(str(out[1]).startswith("최지훈 1999.02.25 010-5349-8968"))
+        self.assertTrue(str(out[1]).endswith("example.com ㅁ7"), "뒤에 붙은 조각과 떼어 놓음")
+        notes = {f[2]: f for f in out[1].fixes}
+        self.assertIn(binary.REREAD_NOTE, notes)
+        st, en, _ = notes[binary.REREAD_NOTE]
+        self.assertEqual(str(out[1])[st:en].strip(), "22 dyhan81@example.com")
+        lead = [f for f in out[1].fixes if "첫 자리" in f[2]]
+        self.assertEqual(str(out[1])[lead[0][0] + 2:lead[0][0] + 15], "010-2345-6789", "앞쪽 보정 자리는 그대로")
+
+    def test_at_word_not_email_unchanged(self):
+        line = "공지 @hong_gildong 님 확인"
+        t = FakeTess([(0, line.split())], "@hong_gildong")
+        self.assertEqual(str(binary._reread(self.img, [ocr_fix(line)], t, 5)[0]), line)
+        self.assertEqual(binary.bad_at_words("메일 hong@example.com, a@b"), [])
+
+    def test_limit(self):
+        words = [(n, ["이메일", f"$94{n}(49@6×20.0017"]) for n in range(10)]
+        t = FakeTess(words, "nope")
+        binary._reread(self.img, [ocr_fix(f"이메일 $94{n}(49@6×20.0017") for n in range(10)], t, 5)
+        self.assertEqual(len([c for c in t.calls if c != "data"]), binary.REREAD_MAX)
+
+    def test_scan_marks_grade_and_note(self):
+        from PIL import Image
+
+        from pii.scanner import scan_file
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "a.png")
+        Image.new("RGB", (40, 20), "white").save(p)
+        t = FakeTess([(0, ["담당", "이메일", "$940201(49@6×2000126.0017"])], "sypark49@example.com")
+        fake = binary._reread(self.img, [ocr_fix("담당 이메일 $940201(49@6×2000126.0017")], t, 5)
+        with mock.patch.object(binary, "ocr_lines", lambda img, settings: fake):
+            res = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        fs = [f for f in res["findings"] if f["type_id"] == "email"]
+        self.assertEqual(len(fs), 1)
+        self.assertIn(binary.REREAD_NOTE, fs[0]["evidence"])
+        self.assertNotEqual(fs[0]["grade"], "sure")
+
+
 if __name__ == "__main__":
     unittest.main()
