@@ -172,23 +172,54 @@ PII_LABELS = ("카드", "결제", "계좌", "입금", "예금주", "연락처", 
 _PII_LABEL_RE = re.compile("|".join(re.escape(k) for k in PII_LABELS))
 
 
-def _neg(ctx: Ctx, m, before: int = 25) -> bool:
-    """값 바로 앞(25자)이나 열 제목이 주문·문서·바코드 등 번호 문맥이면 True — 버린 사유를 남긴다(설명 가능성).
-    번호 문맥 낱말 뒤(값 쪽)에 개인정보 표지가 있으면 그 표지가 값의 표지이므로 버리지 않는다."""
+def _neg_hit(ctx: Ctx, m, before: int = 25) -> Optional[str]:
+    """값 바로 앞(25자)이나 열 제목의 번호 문맥 낱말(주문·문서·바코드 등) — 없으면 None. 버리지는 않는다.
+    번호 문맥 낱말 뒤(값 쪽)에 개인정보 표지가 있으면 그 표지가 값의 표지이므로 None."""
     win = ctx.text[max(0, m.start() - before): m.start()].lower()
     hits = list(_NEG_RE.finditer(win))
     if hits:
         if _PII_LABEL_RE.search(win[hits[-1].end():]):
-            return False
-        _drop(ctx, f"번호 문맥 낱말 '{hits[-1].group(0)}' 뒤의 값")
-        return True
+            return None
+        return f"번호 문맥 낱말 '{hits[-1].group(0)}'"
     hdr = ctx.header(m.start())
     if hdr:
         h = _NEG_RE.search(hdr.lower())
         if h is not None:
-            _drop(ctx, f"번호 문맥 열 제목 '{h.group(0)}'")
-            return True
+            return f"번호 문맥 열 제목 '{h.group(0)}'"
+    return None
+
+
+def _neg(ctx: Ctx, m, before: int = 25) -> bool:
+    """번호 문맥이면 True 이고 버린 사유를 남긴다(설명 가능성, D-157)."""
+    w = _neg_hit(ctx, m, before)
+    if w:
+        _drop(ctx, f"{w} 뒤의 값")
+        return True
     return False
+
+
+# ④ 13자리 숫자가 웹 주소·파일 경로·영문 식별자·시각 값 안에 있으면 주민·외국인번호가 아니다 (2026-12-04 공개 엔진 사례 점검, D-161)
+_TIME_KEY = re.compile(r"(?:created|updated|modified|deleted|expires?|expired|issued|last|start|end|update|create)?[_\-]?"
+                       r"(?:at|time|timestamp|ts|date|millis|epoch|ms)[\"']?\s*[:=]\s*[\"']?$", re.I)
+_TOKEN_STOP = set(" \t\r\n\"'()<>[]{},;|")
+
+
+def _code_like(ctx, m) -> Optional[str]:
+    s = ctx.text
+    a, b = m.start(), m.end()
+    while a > 0 and s[a - 1] not in _TOKEN_STOP:
+        a -= 1
+    while b < len(s) and s[b] not in _TOKEN_STOP:
+        b += 1
+    tok = s[a:b]
+    if "://" in tok or "/" in tok or "\\" in tok:
+        return "웹 주소·파일 경로 안"
+    pre, post = s[a:m.start()], s[m.end():b]
+    if re.search(r"[A-Za-z][A-Za-z0-9]*[-_]$", pre) or re.match(r"^[-_.][A-Za-z0-9]*[A-Za-z]", post):
+        return "영문 식별자에 붙은 숫자"
+    if _TIME_KEY.search(s[max(0, m.start() - 30):m.start()]):
+        return "시각 값(created_at 등)"
+    return None
 
 
 # ------------------------------------------------------------------ 마스킹
@@ -374,7 +405,12 @@ def _id13(foreign: bool):
             return None
         if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
+        code = _code_like(ctx, m)
+        if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
+            return _drop(ctx, f"{code}의 13자리 숫자")          # D-161 ④
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        # 붙임표가 있어도 바로 앞이 주문·문서번호 등 번호 문맥이면 로트 문맥과 같게 다룬다 (D-161 ⑤ — 전에는 검증번호가 맞으면 '확실')
+        negc = _neg_hit(ctx, m) if "-" in raw else None
         corp_near = False
         if foreign:
             # '법인등록번호'는 외국인 문맥 낱말 '등록번호'를 품고 있어 외국인 번호로 잘못 잡혔음 (D-136):
@@ -395,6 +431,8 @@ def _id13(foreign: bool):
         # 검증번호가 맞거나, 검증번호 없는 새 체계(2020.10 이후) 생년이거나, 주민·외국인 표지도 함께 있으면
         # 지우지 않고 '의심'으로 낮춰 사람이 보게 한다 (새 체계는 2026-12-04 사용자 결정으로 버리지 않음 — 개인정보 우선, D-157)
         lot, person = _lot_context(ctx, m)
+        if negc and not person and not ok and birth < RRN_NEW_SCHEME:
+            return _drop(ctx, f"{negc} + 검증번호 불일치")
         if lot and not person and not ok and birth < RRN_NEW_SCHEME:
             return _drop(ctx, "LOT·제조번호 문맥 + 검증번호 불일치")
         kw = ctx.keyword(tid, kws, m.start(), m.end())
@@ -447,6 +485,9 @@ def _id13(foreign: bool):
         if lot:
             grade = "suspect"
             ev.append("LOT·제조번호 문맥과 충돌" + (" — 주민·외국인 표지도 있음" if person else ""))
+        elif negc and not person:
+            grade = "suspect"
+            ev.append(f"{negc} — 주민·외국인번호 판단과 충돌")
         if corp_col:
             grade = "suspect"
             ev.append("법인등록번호 열과 충돌 — 주민 검증식도 맞음")
@@ -607,6 +648,9 @@ AREA = {"02": "서울", "031": "경기", "032": "인천", "033": "강원", "041"
 
 def check_tel(m, ctx):
     d = digits(m.group(0))
+    if m.group(0).lstrip().startswith("+82"):          # 국제 표기 +82-2-…, +82 (0)31-… → 0으로 시작하는 국내 번호로 (D-161 ③)
+        d = d[2:]
+        d = d if d.startswith("0") else "0" + d
     code = "02" if d.startswith("02") else d[:3]
     if code not in AREA or len(d) not in (9, 10, 11):
         return None
@@ -667,9 +711,21 @@ _BIZNO_SHAPE = re.compile(r"\d{3}-\d{2}-\d{5}")
 _DATE_HEAD = re.compile(r"(19|20)\d{2}-\d{1,2}-\d{1,2}")
 
 
+_ACCT_LABEL = re.compile(r"(?:계좌\s*번호|계좌|입금\s*계좌|환불\s*계좌|지급\s*계좌|account\s*(?:no\.?|number)?)\s*[:：]?\s*$", re.I)
+
+
 def check_account(m, ctx):
     raw = m.group(0)
     d = digits(raw)
+    if "-" not in raw:
+        # 붙여 쓴 숫자는 바로 앞에 '계좌(번호)' 표지가 있거나 열 제목이 계좌일 때만 (D-161 ② — 주문·관리번호 같은 긴 숫자가 많아 좁게)
+        hdr = ctx.header(m.start())
+        if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr)):
+            return None
+        if len(d) == 13 and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
+            return None                    # 주민·외국인 검증식에 맞는 13자리는 그쪽이 판정
+        if d.startswith("01") and len(d) in (10, 11):
+            return None                    # 휴대전화를 붙여 쓴 것
     if not 10 <= len(d) <= 14 or len(set(d)) < 3 or _neg(ctx, m):
         return None
     if _TEL_SHAPE.fullmatch(raw.strip()):
@@ -1128,6 +1184,12 @@ def _ip_person_link(ctx, m) -> bool:
     return bool(_IP_PERSON.search(win) or (hdr and _IP_PERSON.search(hdr)))
 
 
+# 문서용 예시 대역(RFC 5737)과 널리 알려진 공용 DNS — 사람에게 배정되는 주소가 아님 (D-161 ⑥)
+_IP_DOC = tuple(ipaddress.IPv4Network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"))
+_PUBLIC_DNS = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220",
+               "168.126.63.1", "168.126.63.2", "164.124.101.2", "164.124.107.9", "210.220.163.82", "219.250.36.130"}
+
+
 def check_ip(m, ctx):
     v = m.group(0)
     if ":" in v:
@@ -1152,6 +1214,8 @@ def check_ip(m, ctx):
         before = ctx.text[max(0, m.start() - 16): m.start()].lower()
         if _IP_VER_PREFIX.search(before) is not None:
             return None
+        if v in _PUBLIC_DNS or any(ipaddress.IPv4Address(v) in n for n in _IP_DOC):
+            return _drop(ctx, "문서용 예시 IP 대역·공용 DNS 주소")      # 사람에게 배정되지 않는 주소 (D-161 ⑥)
         masked = f"{parts[0]}.{parts[1]}.*.*"
         ev = ["IPv4 주소 형식"]
     kw = ctx.keyword("ip", ("IP", "접속", "아이피"), m.start(), m.end())
@@ -1279,13 +1343,13 @@ TYPES: list[TypeDef] = [
     TypeDef("passport", "여권번호", "A", 5, ("여권",),
             re.compile(NB + r"(?:[A-Z]\d{8}|[MSRGDO]\d{3}[A-Z]\d{4}|[A-Z]{2}\d{7})" + NA), check_passport),
     TypeDef("mobile", "휴대전화번호", "C", 6, ("휴대",),
-            re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789])[-\s.]?\d{3,4}[-\s.]?\d{4}" + NA),
+            re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789]|\(01[016789]\)\s?)[-\s.]?\d{3,4}[-\s.]?\d{4}" + NA),
             check_mobile),
     TypeDef("tel", "일반전화번호", "C", 7, ("전화",),
-            re.compile(NB + r"\(?0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:[-.\s]|\)\s?)\d{3,4}[-.\s]\d{4}" + NA),
+            re.compile(r"(?:" + NB + r"\(?0|(?<![0-9A-Za-z+])\+82[-\s]?(?:\(0\))?)(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:[-.\s]|\)\s?)\d{3,4}[-.\s]\d{4}" + NA),
             check_tel),
     TypeDef("account", "계좌번호", "B", 8, ACCOUNT_KW,
-            re.compile(D1 + r"\d{1,5}(?:-\d{2,7}){1,3}" + NA), check_account),
+            re.compile(D1 + r"(?:\d{1,5}(?:-\d{2,7}){1,3}|\d{10,14})" + NA), check_account),
     TypeDef("email", "이메일", "C", 9, ("메일",),
             re.compile(r"(?<![\w.%+\-*])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![\w])"), check_email,
             needs_digit=False),
