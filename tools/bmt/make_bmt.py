@@ -1374,7 +1374,7 @@ def main():
     ap.add_argument("--seed", type=int, default=20261204)
     ap.add_argument("--big-mb", type=int, default=60)
     ap.add_argument("--no-reference", action="store_true")
-    ap.add_argument("--variants", type=int, default=6, help="문서마다 값을 바꾼 변형 수 (기본 6 = 621개, 늘리면 파일 수가 늘어남)")
+    ap.add_argument("--variants", type=int, default=6, help="문서마다 값을 바꾼 변형 수 (기본 6 = 628개, 12 = 1,158개 — 늘리면 파일 수가 늘어남)")
     a = ap.parse_args()
     if not FONT:
         sys.exit("한글 글꼴이 없습니다 (PDF·이미지 시료에 필요)")
