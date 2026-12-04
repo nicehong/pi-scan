@@ -210,6 +210,12 @@ FILL_X = {
     "money_big": lambda r: f"{_digits(r, 3)},{_digits(r, 3)},{_digits(r, 3)}원",
     "telrep2": lambda r: f"{r.choice(('1588', '1600', '1899'))}-{_digits(r, 4)}",
     "isbn": lambda r: f"979-11-{_digits(r, 4)}-{_digits(r, 3)}-{r.randint(0, 9)}",
+    # 5판 함정 (4판 값에는 영향 없음 — 4판 틀은 이 이름을 쓰지 않음)
+    # 날짜형 로트(제조일 + 일련번호): 2020.10 이후 출생 주민·외국인번호와 모양이 같아 가를 수 없는 어려운 함정(D-157 대가 측정용)
+    "lotdate": lambda r: f"{r.randint(21, 26)}{r.randint(1, 12):02d}{r.randint(1, 28):02d}-{r.choice('3478')}{_digits(r, 6)}",
+    "pubno": lambda r: f"제{r.randint(2024, 2026)}-{r.randint(1, 999)}호",
+    "acct_code": lambda r: f"{r.randint(100, 999)}-{_digits(r, 2)}-{_digits(r, 4)}",
+    "serial": lambda r: f"SN{_digits(r, 4)}-{_digits(r, 6)}-{r.choice('ABCDEFGH')}",
 }
 
 
@@ -1492,13 +1498,19 @@ def main():
     ap.add_argument("--seed", type=int, default=20261204)
     ap.add_argument("--big-mb", type=int, default=60)
     ap.add_argument("--no-reference", action="store_true")
-    ap.add_argument("--variants", type=int, default=6, help="문서마다 값을 바꾼 변형 수 (기본 6 = 628개, 12 = 1,158개 — 늘리면 파일 수가 늘어남)")
+    ap.add_argument("--variants", type=int, default=6, help="(4판) 문서마다 값을 바꾼 변형 수 (기본 6 = 628개, 12 = 1,158개 — 늘리면 파일 수가 늘어남)")
+    ap.add_argument("--edition", type=int, default=4, choices=(4, 5),
+                    help="시료 판: 4 = 4판(재현용, 기본), 5 = 5판 A단계(형식별 목표 개수 약 2,300개, D-158)")
     a = ap.parse_args()
     if not FONT:
         sys.exit("한글 글꼴이 없습니다 (PDF·이미지 시료에 필요)")
     os.makedirs(a.out, exist_ok=True)
     t0 = time.time()
-    key = build(a.out, a.seed, a.big_mb, a.variants)
+    if a.edition == 5:
+        import edition5
+        key = edition5.build5(a.out, a.seed, a.big_mb)
+    else:
+        key = build(a.out, a.seed, a.big_mb, a.variants)
     print(f"시료 {len(key.files)}개 생성 ({time.time() - t0:.1f}초)")
     ref, sec = (None, 0.0)
     if not a.no_reference:
@@ -1507,12 +1519,27 @@ def main():
         print(f"PI-Scan 참고 검사 {sec:.1f}초")
     meta = run_meta(a.seed, key)
     with open(os.path.join(a.out, "정답.json"), "w", encoding="utf-8") as fh:
-        json.dump({"seed": a.seed, "variants": a.variants, "meta": meta, "files": {k: {x: v[x] for x in ("fmt", "intent", "counts", "locked", "neg", "expect")}
+        json.dump({"seed": a.seed, "edition": a.edition, "variants": a.variants if a.edition == 4 else None, "meta": meta,
+                   "plan": getattr(key, "plan", None),
+                   "files": {k: {x: v.get(x) for x in ("fmt", "intent", "counts", "locked", "neg", "expect", "traps")}
                                              for k, v in key.files.items()},
                    "pi_scan_reference": ref, "pi_scan_seconds": sec}, fh, ensure_ascii=False, indent=1)
     with open(os.path.join(a.out, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as fh:
-        fh.write(README)
+        if a.edition == 5:
+            import edition5
+            fh.write(edition5.README5)
+        else:
+            fh.write(README)
     write_answer(a.out, key, ref, sec, meta)
+    if a.edition == 5:
+        # 무결성 검사용 심은 값 상세(합성 값 — 정답표 '정답 상세' 시트와 같은 내용)와 재현 정보 (D-158)
+        with open(os.path.join(a.out, "정답상세.json"), "w", encoding="utf-8") as fh:
+            json.dump({k: v["detail"] for k, v in key.files.items()}, fh, ensure_ascii=False)
+        import verify5
+        n, summary = verify5.verify(a.out, " ".join(["python3", "tools/bmt/make_bmt.py", "<출력 폴더>"] + sys.argv[2:]))
+        print(summary)
+        if n:
+            print(f"※ 무결성 검사에서 문제 {n}건 — 무결성검사.txt 확인")
     print("완료:", a.out)
 
 

@@ -210,10 +210,11 @@ python tests/accuracy.py              # 정확도(10.2 기준) 보고 — 합성
 python tests/perf.py                  # 성능 측정 → docs/PERF.md  (--docs 300 --out 파일 로 축소·저장 위치 지정)
 python tools/ui_test.py 출력폴더       # 화면 자동 시험(검사→조치→지난 결과 열기), Python playwright 필요
 python tools/bmt/make_bmt.py 출력폴더 --variants 12   # 비교 시험(BMT) 합성 시료·정답표(정답표.xlsx·정답.json) 만들기
+python tools/bmt/make_bmt.py 출력폴더 --edition 5     # 5판(형식별 목표 개수 약 2,300개) + 무결성 검사·재현 정보(무결성검사.txt·재현정보.json)
 python tools/bmt/fill_vendor_report.py 정답표.xlsx 다른제품보고서.html 결과.xlsx "설정"   # 다른 제품 결과를 정답표에 채워 비교
 ```
 
-비교 시험(BMT) 시료는 모두 지어낸 값이며, 기본(--variants 6) 628개, 12면 1,158개 파일을 만듭니다(시드 고정, 같은 시료가 다시 나옴). 만든 시료와 비교 결과는 저장소에 넣지 않습니다(D-140, D-151).
+비교 시험(BMT) 시료는 모두 지어낸 값이며, 4판은 기본(--variants 6) 628개, 12면 1,158개, 5판(--edition 5)은 2,291개 파일을 만듭니다(시드 고정 — 같은 정답이 다시 나오며, 오피스·PDF·압축은 만든 시각을 기록해 바이트는 달라질 수 있어 배포본은 재현정보.json 의 해시로 식별). 5판 A단계 문장 틀은 PI-Scan 개발 쪽이 만든 것이라 블라인드 시험이 아닙니다(D-158). 만든 시료와 비교 결과는 저장소에 넣지 않습니다(D-140, D-151).
 
 화면 자동 시험은 Windows 빌드 때 빌드한 `PI-SCAN.exe`의 실제 WebView2 창에 붙어 닫기 확인 창까지 확인하고, 결과를 실행 요약과 build-report의 `ui_test`에 남깁니다.
 
