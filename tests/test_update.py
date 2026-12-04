@@ -42,10 +42,14 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
+        self.wfile.write(body)
+
+    def finish(self):
+        # 응답은 버퍼에 있다가 finish 때 나간다 — 느린 응답을 기다리다 시험 쪽이 먼저 끊은 경우는 정상
         try:
-            self.wfile.write(body)
+            super().finish()
         except (BrokenPipeError, ConnectionResetError):
-            pass                                  # 느린 응답을 기다리다 시험 쪽이 먼저 끊은 경우 — 정상
+            pass
 
 
 def j(d):
@@ -72,6 +76,7 @@ class UpdateCheck(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()                    # listen 소켓을 닫아 ResourceWarning 방지
 
     def test_new_and_latest(self):
         r = upd.check("0.5.18", self.base + "/good")
