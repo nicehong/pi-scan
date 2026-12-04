@@ -98,8 +98,8 @@ def default_exclude_dirs() -> list[str]:
 
 
 ALL_TYPES = ["rrn", "frn", "card", "driver", "passport", "mobile", "tel", "account", "email", "birth",
-             "vehicle", "address", "name", "password", "other_id", "ip", "mac", "geo", "bizno"]
-DEFAULT_OFF = {"bizno"}
+             "vehicle", "address", "name", "password", "other_id", "ip", "mac", "geo", "bizno", "corp", "health"]
+DEFAULT_OFF = {"bizno", "corp", "health"}     # 선택해서 켜는 항목 (법인·건강보험증번호 D-150)
 
 DEFAULTS = {
     "min_grade": "suspect",

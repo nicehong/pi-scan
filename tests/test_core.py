@@ -28,6 +28,7 @@ for _s in (sys.stdout, sys.stderr):  # 콘솔 인코딩과 관계없이 한글 �
         _s.reconfigure(encoding="utf-8", errors="replace")
 
 ALL = Detector(ALL_TYPES)
+DEFAULT = Detector()                     # 기본 설정 (선택 항목 꺼짐)
 SENS = load_sensitive()
 
 
@@ -65,8 +66,10 @@ class DetectorRules(unittest.TestCase):
 
     def test_corporate_registration_number(self):
         """법인등록번호는 주민등록번호가 아님 (사용자 제보 2026-12-01, D-81)."""
-        self.assertEqual(kinds("140111-0049096"), [])                          # 일곱째 자리 0
-        self.assertEqual(kinds("법인등록번호 110111-1234565"), [])             # 법인 번호라고 적혀 있음
+        self.assertEqual(kinds("140111-0049096", DEFAULT), [])                 # 일곱째 자리 0 (기본 설정 — 법인 항목 꺼짐)
+        self.assertEqual(kinds("법인등록번호 110111-1234565", DEFAULT), [])    # 법인 번호라고 적혀 있음
+        self.assertEqual(kinds("140111-0049096"), [("corp", "suspect")])       # 법인 항목을 켜면 법인 번호로 (D-150)
+        self.assertEqual(kinds("법인등록번호 110111-1234565"), [("corp", "suspect")])  # 법인 검증식 틀림 + 법인 문맥
         self.assertEqual(kinds("110111-2345670"), [("rrn", "suspect")])        # 법인 검증식 맞음·주민 검증식 틀림 → 지우지 않고 '의심'
         f = ALL.scan("110111-2345670")[0]
         self.assertIn("법인등록번호 형식과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리", f.evidence)

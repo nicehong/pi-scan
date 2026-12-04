@@ -1129,6 +1129,62 @@ def check_bizno(m, ctx):
     return "suspect", ["사업자등록번호 검증번호 일치"], f"{d[:3]}-{d[3:5]}-*****"
 
 
+_CORP_CTX = _CORP_KW + ("법인",)
+
+
+def check_corp(m, ctx):
+    """법인등록번호 (D-150, 기본 꺼짐 — 사용자 결정 2026-12-04: Privacy-i 기본 패턴, 개인정보 아님 → 참고 항목).
+    - 주민·외국인 검증식에도 맞는 개인 번호 모양은 가져가지 않는다(개인정보 우선 — 주민·외국인 탐지가 판정)
+    - 하이픈 없는 13자리는 '법인' 문맥이 있을 때만(바코드 등 13자리 숫자 오탐 방지)
+    - 검증식(별표 5) 맞음 → 문맥·법인 표기 있으면 '가능성 높음', 없으면 '의심'
+    - 검증식 틀림 → '법인' 문맥이 있을 때만 '의심'(2024.11.29 이후 부여분은 검증번호 규칙이 다를 수 있음), 없으면 버림"""
+    raw = m.group(0)
+    d = digits(raw)
+    if len(d) != 13 or len(set(d)) < 3:
+        return None
+    if d[6] in "12345678" and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
+        return None
+    kw = ctx.keyword("corp", _CORP_CTX, m.start(), m.end(), before=25, after=0)
+    org = bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
+    hyphen = "-" in raw
+    if not hyphen and not kw:
+        return None
+    if "-" not in raw and _neg(ctx, m):
+        return None
+    ok = corp_checksum(d)
+    ev = []
+    if ok:
+        ev.append("법인등록번호 검증번호 일치")
+        grade = "likely" if (kw or org) else "suspect"
+    elif kw:
+        ev.append("검증번호 불일치 — '법인' 문맥이라 남김(2024.11.29 이후 부여분일 수 있음)")
+        grade = "suspect"
+    else:
+        return None
+    if org and not kw:
+        ev.append("같은 줄에 법인 표기")
+    if kw:
+        ev.append(kw)
+    return grade, ev, f"{d[:6]}-*******"
+
+
+HEALTH_KW = ("건강보험증", "건강보험", "보험증", "건보", "의료보험", "피보험자", "가입자번호")
+_MOBILE_PREFIX = re.compile(r"01[016789]")
+
+
+def check_health(m, ctx):
+    """건강보험증번호 (D-150, 기본 꺼짐). 공개된 검증식이 없어 검증식을 지어내지 않고 '건강보험' 문맥(값 앞 25자·열 제목)이
+    있을 때만 잡는다. 휴대전화 모양(01x)은 뺀다. 이 항목을 꺼 두어도 '건강보험증·보험증번호' 표지는 기타 식별번호가 잡는다."""
+    raw = m.group(0)
+    d = digits(raw)
+    if len(d) != 11 or len(set(d)) < 3 or _MOBILE_PREFIX.match(d):
+        return None
+    kw = ctx.keyword("health", HEALTH_KW, m.start(), m.end(), before=25, after=0)
+    if not kw:
+        return None
+    return "likely", ["11자리 번호 + 건강보험 문맥", "공개된 검증식 없음 — 문맥으로만 판정", kw], d[:2] + "*" * 9
+
+
 # ------------------------------------------------------------------ 항목 표 (3.2) — rank가 작을수록 우선
 def _kwpat(words):
     return "|".join(sorted(map(re.escape, words), key=len, reverse=True))
@@ -1193,6 +1249,11 @@ TYPES: list[TypeDef] = [
             check_geo),
     TypeDef("bizno", "사업자등록번호", "X", 19, ("사업자",),
             re.compile(D1 + r"\d{2}-\d{2}-\d{5}" + NA), check_bizno),
+    # 법인등록번호·건강보험증번호 (D-150, 기본 꺼짐)
+    TypeDef("corp", "법인등록번호", "X", 20, ("법인",),
+            re.compile(r"(?<![\d-])\d{6}-?\d{7}(?![\d-])"), check_corp),
+    TypeDef("health", "건강보험증번호", "C", 14.5, HEALTH_KW,
+            re.compile(r"(?<![\d-])\d(?:-?\d){10}(?![\d-])"), check_health),
 ]
 TYPE_MAP = {t.id: t for t in TYPES}
 IPV6 = re.compile(r"(?<![\w:.])(?=[0-9A-Fa-f:]*::?[0-9A-Fa-f])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![\w:])")
@@ -1380,7 +1441,8 @@ class Detector:
         d5 = d4 and _D5.search(text) is not None
         d6 = d5 and _D6.search(text) is not None     # 주민·외국인·운전면허번호는 숫자 6자리가 이어진 부분이 꼭 있음
         return {
-            "rrn": d6, "frn": d6, "driver": d6, "bizno": d5, "card": d4, "mobile": d4, "tel": d4, "vehicle": d4,
+            "rrn": d6, "frn": d6, "driver": d6, "bizno": d5, "corp": d6,
+            "health": d5 and self._kw("health", HEALTH_KW, low, hdr), "card": d4, "mobile": d4, "tel": d4, "vehicle": d4,
             "passport": d4 and _PASSPORT_ANY.search(text) is not None,
             "account": d4 and self._kw("account", ACCOUNT_KW + tuple(BANKS), low, hdr),
             "birth": d4 and self._kw("birth", BIRTH_KW, low, hdr),
