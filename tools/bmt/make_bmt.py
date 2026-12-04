@@ -496,27 +496,50 @@ def _x(s):
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+HWPX_BASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hwpx_base.hwpx")
+_HP = '<hp:p id="0" paraPrIDRef="3" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+
+
 def w_hwpx(path, doc):
-    P = lambda t: f'<hp:p id="0"><hp:run charPrIDRef="0"><hp:t>{_x(t)}</hp:t></hp:run></hp:p>'
-    cell = lambda t: f"<hp:tc><hp:subList>{P(t)}</hp:subList></hp:tc>"
-    body = P(doc.title)
+    """한글에서 열리는 HWPX. 한컴오피스 한글(버전 13)로 저장한 문서의 머리(글꼴·스타일)·쪽 설정을 그대로 두고 본문만 채운다.
+    (예전에는 mimetype·section0만 넣은 최소 구성이라 한글에서 '파일이 손상되었습니다'로 열리지 않았다.)"""
+    P = lambda t: f'{_HP}<hp:run charPrIDRef="1"><hp:t>{_x(t)}</hp:t></hp:run></hp:p>'
+    texts = []
     if doc.fmt == "csv":
         rows = doc.rows()
-        body += (f'<hp:p id="0"><hp:run><hp:tbl rowCnt="{len(rows)}" colCnt="{len(rows[0])}">' +
-                 "".join("<hp:tr>" + "".join(cell(v) for v in row) + "</hp:tr>" for row in rows) +
-                 "</hp:tbl></hp:run></hp:p>")
+        ncol = len(rows[0]); cw = 48190 // ncol; ch = 1300
+        def cell(v, r, c):
+            return ('<hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="3">'
+                    '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" '
+                    'linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">'
+                    f'{P(v)}</hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="1" rowSpan="1"/>'
+                    f'<hp:cellSz width="{cw}" height="{ch}"/><hp:cellMargin left="141" right="141" top="141" bottom="141"/></hp:tc>')
+        body = (f'{_HP}<hp:run charPrIDRef="1"><hp:tbl id="1000000001" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" '
+                'textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" '
+                f'rowCnt="{len(rows)}" colCnt="{ncol}" cellSpacing="0" borderFillIDRef="3" noAdjust="0">'
+                f'<hp:sz width="{cw * ncol}" widthRelTo="ABSOLUTE" height="{ch * len(rows)}" heightRelTo="ABSOLUTE" protect="0"/>'
+                '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" '
+                'horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
+                '<hp:outMargin left="141" right="141" top="141" bottom="141"/><hp:inMargin left="141" right="141" top="141" bottom="141"/>' +
+                "".join("<hp:tr>" + "".join(cell(v, r, c) for c, v in enumerate(row)) + "</hp:tr>" for r, row in enumerate(rows)) +
+                '</hp:tbl></hp:run><hp:run charPrIDRef="1"><hp:t/></hp:run></hp:p>')
+        texts = ["\t".join(row) for row in rows]
     else:
-        body += "".join(P(t) for t in doc.texts())
-    sec = ('<?xml version="1.0" encoding="UTF-8"?><hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" '
-           'xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">' + body + "</hs:sec>")
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr(zipfile.ZipInfo("mimetype"), "application/hwp+zip")
-        z.writestr("META-INF/manifest.xml", '<?xml version="1.0"?><odf:manifest '
-                   'xmlns:odf="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>')
-        z.writestr("Contents/content.hpf", '<?xml version="1.0" encoding="UTF-8"?><opf:package '
-                   'xmlns:opf="http://www.idpf.org/2007/opf/"><opf:manifest><opf:item id="section0" '
-                   'href="Contents/section0.xml" media-type="application/xml"/></opf:manifest></opf:package>')
-        z.writestr("Contents/section0.xml", sec, compress_type=zipfile.ZIP_DEFLATED)
+        texts = doc.texts()
+        body = "".join(P(t) for t in texts)
+    title = _x(doc.title)
+    with zipfile.ZipFile(HWPX_BASE) as src, zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for info in src.infolist():
+            data = src.read(info.filename)
+            if info.filename == "Contents/section0.xml":
+                data = data.decode("utf-8").replace("{TITLE}", title).replace("{BODY}", body).encode("utf-8")
+            elif info.filename == "Contents/content.hpf":
+                data = data.decode("utf-8").replace("{TITLE}", title).encode("utf-8")
+            elif info.filename == "Preview/PrvText.txt":
+                data = "\r\n".join([doc.title] + texts)[:1000].encode("utf-8")
+            zi = zipfile.ZipInfo(info.filename, (2026, 12, 4, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_STORED if info.filename == "mimetype" else zipfile.ZIP_DEFLATED
+            z.writestr(zi, data)
 
 
 def w_html(path, doc):

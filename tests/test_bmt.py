@@ -69,3 +69,41 @@ class IpSplit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HwpxSample(unittest.TestCase):
+    """한글에서 열리는 HWPX 시료 (시료 3판). 예전 최소 구성 파일은 한글에서 '파일이 손상되었습니다'였다."""
+
+    def _make(self, doc):
+        import tempfile
+        import zipfile
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "t.hwpx")
+        mb.w_hwpx(p, doc)
+        return zipfile.ZipFile(p)
+
+    def test_has_hancom_parts_and_valid_xml(self):
+        import xml.dom.minidom as M
+        for doc in (mb.Doc("합성 문서", "txt", False, [("연락처 010-2345-6789 & <메모>", [])], 1),
+                    mb.Doc("합성 표", "csv", False, [("이름|휴대전화", []), ("가&나|010-3456-7890", [])], 1)):
+            z = self._make(doc)
+            names = [i.filename for i in z.infolist()]
+            self.assertEqual(names[0], "mimetype")
+            self.assertEqual(z.infolist()[0].compress_type, 0, "mimetype 은 압축하지 않아야 함")
+            for need in ("version.xml", "Contents/header.xml", "Contents/section0.xml", "Contents/content.hpf",
+                         "META-INF/container.xml", "settings.xml"):
+                self.assertIn(need, names)
+            for n in names:
+                if n.endswith((".xml", ".hpf", ".rdf")):
+                    M.parseString(z.read(n))
+            sec = z.read("Contents/section0.xml").decode("utf-8")
+            self.assertIn("<hp:secPr", sec)
+            self.assertNotIn("{BODY}", sec)
+            self.assertNotIn("{TITLE}", z.read("Contents/content.hpf").decode("utf-8"))
+
+    def test_pi_scan_reads_text_and_table(self):
+        from pii.extractors import iter_segments
+        doc = mb.Doc("합성 표", "csv", False, [("이름|휴대전화", []), ("가나|010-3456-7890", [])], 1)
+        z = self._make(doc)
+        segs = [s.text for s in iter_segments(z.filename, {})]
+        self.assertIn("010-3456-7890", segs)
