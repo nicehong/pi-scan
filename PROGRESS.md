@@ -589,3 +589,9 @@
 - 저장소 직접 확인: Rocky 9 AppStream·CRB·EPEL 9 → 4.1.1 또는 없음, Rocky 10 AppStream → 5.3.4 + kor 언어팩 (el10). 문서 docs/PORTING_LINUX.md 3-3-1·3-3-2 갱신
 - 열린 결정: Rocky 9에서 5.x를 쓸 방법(Rocky 10 이전 / 소스 빌드 / 배포본 포함) — 관리자·승인 필요
 - 전체 시험 결과: 아래에 기록
+
+## 7z 디스크 상한과 출시 안내 (2026-12-04 사용자 결정, D-139)
+- 한 것: pii/extractors/sevenzip.py `_run_watched`(임시 폴더 크기 감시·프로세스 트리 종료), `disk_cap`(min(2GB, 남은 공간의 절반)), 덜 풀린 파일 제외·이유 기록. tests/test_sevenzip_cap.py 5개 통과
+- 출시 안내 CSV 문구 수정(docs/RELEASE_NOTES_0.5.31.md 10만 행 기준 1.6~1.8배)
+- 확인 못한 것: Windows taskkill 종료 경로 (리눅스에서만 실행). 빌드 때 실제 PC 확인 필요
+- 다음: 전체 시험 → 통과 시 커밋·푸시(master→main, release-0.5.0 체리픽). 빌드는 사용자 요청 시에만

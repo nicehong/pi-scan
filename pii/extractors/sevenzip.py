@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import time
 
 from .base import CannotScan, EncryptedArchive, resume_marker
 
@@ -26,6 +28,75 @@ def find_7z() -> str:
     if found:
         return found
     raise CannotScan("7-Zip 구성요소가 없어 7z·rar 압축을 열 수 없음")
+
+
+DISK_CAP = 2 * 1024 ** 3        # 추출 중 임시 폴더 사용 상한 (고정 2GB — 남은 공간의 절반보다 크면 남은 공간 기준, D-139)
+WATCH_SEC = 0.5                 # 추출 중 임시 폴더 크기를 재는 간격 (시험에서만 줄임)
+
+
+def disk_cap(folder: str, settings: dict) -> int:
+    """추출 사용 상한: 고정 2GB와 남은 공간의 절반 중 작은 값 (D-139). 시험은 _test_disk_cap으로 정함."""
+    if settings.get("_test_disk_cap") is not None:
+        return int(settings["_test_disk_cap"])
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        return DISK_CAP
+    return min(DISK_CAP, free // 2)
+
+
+def _tree_size(folder: str) -> int:
+    total = 0
+    for dirpath, _, names in os.walk(folder):
+        for n in names:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, n))
+            except OSError:
+                pass
+    return total
+
+
+def _kill_tree(proc):
+    """7-Zip 프로세스와 그 자식을 함께 끊는다 (리눅스는 별도 프로세스 묶음, Windows는 taskkill /T)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           capture_output=True, creationflags=0x08000000)
+        else:
+            os.killpg(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except OSError:
+        pass
+    try:
+        proc.communicate(timeout=30)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
+    """7-Zip을 돌리며 watch_dir 크기를 잰다. 상한을 넘으면 프로세스를 끊는다.
+    돌려주는 값: (종료 코드, 상한 때문에 끊었는지). 제한 시간은 기존 _run과 같게 중단."""
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000          # CREATE_NO_WINDOW: 검은 창이 뜨지 않게
+    else:
+        kw["start_new_session"] = True            # 끊을 때 자식 프로세스까지 한 묶음으로
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw)
+    except OSError as e:
+        raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
+    step = watch_sec or WATCH_SEC
+    start = time.time()
+    while True:
+        try:
+            proc.communicate(timeout=step)
+            return proc.returncode, False
+        except subprocess.TimeoutExpired:
+            if _tree_size(watch_dir) > cap:
+                _kill_tree(proc)
+                return proc.returncode, True
+            if time.time() - start > timeout:
+                _kill_tree(proc)
+                raise CannotScan("압축을 여는 데 너무 오래 걸려 중단함")
 
 
 def _run(args, timeout):
@@ -145,10 +216,13 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         with open(listfile, "w", encoding="utf-8") as fh:
             fh.write("\n".join(p for p, *_ in chosen) + "\n")
         # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd로 이름의 * ? 를 글자 그대로
-        r = _run([find_7z(), "x", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}", f"-i@{listfile}",
-                  "--", path], TIMEOUT_EXTRACT)
-        if r.returncode >= 2 and not os.path.isdir(out):
+        cap = disk_cap(tmpdir, settings)
+        rc, aborted = _run_watched([find_7z(), "x", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}",
+                                    f"-i@{listfile}", "--", path], TIMEOUT_EXTRACT, tmpdir, cap,
+                                   settings.get("_test_watch_sec"))
+        if not aborted and rc >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
+        cap_txt = f"{cap / 1024 ** 3:.1f}GB" if cap >= 1024 ** 3 else f"{cap / 1024 ** 2:.0f}MB"
         out_real = os.path.realpath(out)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k) in enumerate(chosen):
@@ -162,12 +236,17 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 inner_settings = dict(settings, _progress=scaled_progress(prog, pos, len(chosen), f"{pos + 1}/{len(chosen)}", inner))
             tmp = os.path.realpath(os.path.join(out, raw))
             if not tmp.startswith(out_real + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
-                note(inner, "꺼내지 못함")
+                note(inner, f"디스크 사용 상한({cap_txt}) 초과로 푸는 중 중단 — 꺼내지 못함" if aborted else "꺼내지 못함")
                 continue
             try:
                 real_size = os.path.getsize(tmp)
             except OSError:
                 real_size = 0
+            if aborted and real_size < size:
+                # 상한을 넘어 끊을 때 쓰던 파일: 덜 풀린 것이라 검사하지 않고 지움 (D-139)
+                _shred(tmp)
+                note(inner, f"디스크 사용 상한({cap_txt}) 초과로 푸는 중 중단 — 덜 풀린 파일은 검사하지 않음")
+                continue
             if real_size > size:
                 # 목록의 크기를 속인 압축(폭탄 등): 실제로 풀린 크기가 더 크면 검사하지 않고 바로 덮어써 지움 (3차 검토 S-1)
                 _shred(tmp)
