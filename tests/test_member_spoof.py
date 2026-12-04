@@ -165,5 +165,22 @@ class Jar(Base):
         self.assertEqual((scan_file(p, _settings()).get("counts") or {}).get("mobile"), 1)
 
 
+
+class SniffSetting(unittest.TestCase):
+    """설정 화면의 '내용으로 형식 판별' 켜고 끄기 (계획 4단계)"""
+
+    def test_ui_has_toggle_and_saves(self):
+        html = open(os.path.join(ROOT, "ui", "index.html"), encoding="utf-8").read()
+        js = open(os.path.join(ROOT, "ui", "app.js"), encoding="utf-8").read()
+        self.assertIn('id="setSniff"', html)
+        self.assertIn('$("setSniff").checked = s.sniff_content !== false', js)
+        self.assertIn('sniff_content: $("setSniff") ? $("setSniff").checked : true', js)
+
+    def test_setting_changes_reuse_fingerprint(self):
+        from pii.session_store import fingerprint
+        on, off = cfg.normalize(dict(cfg.defaults(), sniff_content=True)), cfg.normalize(dict(cfg.defaults(), sniff_content=False))
+        self.assertNotEqual(fingerprint(on), fingerprint(off), "설정을 바꾸면 지난 결과를 다시 쓰지 않아야 함")
+        self.assertIs(cfg.normalize({"sniff_content": False}).get("sniff_content"), False)
+
 if __name__ == "__main__":
     unittest.main()
