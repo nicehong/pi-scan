@@ -74,5 +74,23 @@ class DocIp(unittest.TestCase):                # ⑥
         self.assertTrue(got("접속 IP 211.234.56.7", "ip"))
 
 
+class NonAsciiDigits(unittest.TestCase):       # 2026-12-05: 다른 문자권 숫자의 점 네 묶음이 IP 판정에서 오류 → 파일 전체 '열 수 없음'
+    ZEROS = (0x0660, 0x06F0, 0x0966, 0x09E6, 0x0E50, 0x1040, 0x17E0, 0x1946, 0xFF10, 0x1D7CE)
+
+    def test_no_error_any_type(self):
+        from pii.settings import ALL_TYPES
+        det = Detector(enabled=ALL_TYPES)
+        for z in self.ZEROS:
+            tr = {ord(str(i)): chr(z + i) for i in range(10)}
+            for t in ("사용자 IP 211.234.56.7", "서버 211.234.56.7", "주민번호 900101-1234568", "카드 5409-1234-5678-9012",
+                      "전화 010-9876-5432", "+82-2-2345-6789", "계좌 110-234-567890", "좌표 37.5665, 126.9780",
+                      "계좌번호 9001011234568", "계좌 9001015234565"):
+                det.scan(t.translate(tr))        # 오류가 나지 않아야 함
+
+    def test_not_ip(self):
+        tr = {ord(str(i)): chr(0x0E50 + i) for i in range(10)}
+        self.assertEqual(got("사용자 IP 211.234.56.7".translate(tr), "ip"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

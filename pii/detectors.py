@@ -266,6 +266,8 @@ def mask_name(v):
 
 # ------------------------------------------------------------------ 검증 함수
 def _birth_from_rrn(d: str) -> Optional[date]:
+    if not d.isascii():
+        return None             # 다른 문자권 숫자(태국 등) — 주민번호가 아니고, 아래 표에 없어 오류가 나던 결함 (2026-12-05)
     century = {"1": 1900, "2": 1900, "5": 1900, "6": 1900, "3": 2000, "4": 2000, "7": 2000, "8": 2000,
                "9": 1800, "0": 1800}[d[6]]
     try:
@@ -1205,6 +1207,8 @@ def check_ip(m, ctx):
         masked = ":".join(groups[:2]) + ":*:*"
         ev = ["IPv6 주소 형식"]
     else:
+        if not v.isascii():
+            return None     # 정규식 \d 는 태국·데바나가리 등 다른 문자권 숫자도 받음 — IP 가 아니고, 주소 변환이 오류를 내 파일 전체가 '열 수 없음'이 되던 결함 (2026-12-05)
         parts = v.split(".")
         if any(int(p) > 255 or (len(p) > 1 and p[0] == "0") for p in parts):
             return None
