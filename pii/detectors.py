@@ -146,7 +146,7 @@ class Ctx:
             if kl in awin:
                 # 값 뒤의 낱말은 그 뒤에 다른 숫자 값이 이어지면 다음 값의 표지 — '회원코드 K… 여권번호 M…' (D-163)
                 for mm in (ww.finditer(awin) if ww else re.finditer(re.escape(kl), awin)):
-                    if not re.search(r"\d", self.text[m_end + mm.end(): m_end + mm.end() + 8]):
+                    if not _NEXT_VALUE.match(self.text, m_end + mm.end()):
                         return f"문맥 키워드 '{orig}'"
         return None
 
@@ -154,10 +154,16 @@ class Ctx:
         return self.header_at(pos) or ""
 
 
+# 값 뒤 표지 바로 다음에 다른 값이 이어지는가 — '여권번호 M48…', '자택 031-…' (괄호 설명 '(생년월일, 만 35세)'는 아님, D-167)
+_NEXT_VALUE = re.compile(r"(?:번호)?\s*[:：]?\s*[A-Za-z]?\d")
+
+
 def _whole_word_re(k: str):
     """짧은 문맥 낱말은 다른 낱말 속에서 맞추지 않는다 — 'Adobe' 속 dob, 'PHP' 속 hp, 'Hotel' 속 tel, '모집' 속 집
     (D-163, Presidio 의 낱말 단위 문맥 방식). 그 밖의 낱말은 지금처럼 글자 포함으로 본다."""
     kl = k.lower()
+    if kl == "ip":
+        return re.compile(r"(?<![a-z])ip(?:v[46])?(?![a-z])")      # 'IPv4: …' 도 IP 표지 (D-167)
     if kl.isascii() and kl.isalpha() and len(kl) <= 3:
         return re.compile(r"(?<![a-z])" + re.escape(kl) + r"(?![a-z])")
     if len(kl) == 1 and "가" <= kl <= "힣":
@@ -240,7 +246,7 @@ def _neg(ctx: Ctx, m, before: int = 25) -> bool:
 
 
 # ④ 13자리 숫자가 웹 주소·파일 경로·영문 식별자·시각 값 안에 있으면 주민·외국인번호가 아니다 (2026-12-04 공개 엔진 사례 점검, D-161)
-_TIME_KEY = re.compile(r"(?:created|updated|modified|deleted|expires?|expired|issued|last|start|end|update|create)?[_\-]?"
+_TIME_KEY = re.compile(r"(?<![A-Za-z])(?:created|updated|modified|deleted|expires?|expired|issued|last|start|end|update|create)?[_\-]?"
                        r"(?:at|time|timestamp|ts|date|millis|epoch|ms)[\"']?\s*[:=]\s*[\"']?$", re.I)
 _TOKEN_STOP = set(" \t\r\n\"'()<>[]{},;|")
 
@@ -263,8 +269,8 @@ def _code_like(ctx, m) -> Optional[str]:
     while b < len(s) and s[b] not in _TOKEN_STOP:
         b += 1
     tok = s[a:b]
-    if "://" in tok or "/" in tok or "\\" in tok:
-        return "웹 주소·파일 경로 안"
+    if "://" in tok or "\\" in tok or ("/" in tok and not re.search(r"[가-힣]", tok)):
+        return "웹 주소·파일 경로 안"      # 한글이 섞인 빗금 목록('홍길동/9001011234568/…')은 경로가 아님 (D-167)
     pre, post = s[a:m.start()], s[m.end():b]
     if re.search(r"[A-Za-z][A-Za-z0-9]*[-_]$", pre) or re.match(r"^[-_.][A-Za-z0-9]*[A-Za-z]", post):
         return "영문 식별자에 붙은 숫자"
@@ -456,11 +462,11 @@ def _id13(foreign: bool):
         birth = _birth_from_rrn(d)
         if birth is None:
             return None
-        if "." in raw and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
+        if "." in raw and not (_PERSON_ID_RE.search(_scope_before(ctx, m)) or _PERSON_ID_RE.search(ctx.header(m.start()))):
             return None                          # 900101.1234567 — 소수와 구분되지 않아 '주민·외국인' 표지가 있을 때만 (D-164, KDPII 표기 변형)
         if "-" not in raw and "." not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
-        code = _code_like(ctx, m)
+        code = _code_like(ctx, m) if raw.isdigit() else None      # 붙임표를 쓴 번호는 코드·경로 값이 아님(D-167 — '홍길동/900101-…', 'ID-900101-…')
         if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
             return _drop(ctx, f"{code}의 13자리 숫자")          # D-161 ④
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
@@ -837,21 +843,50 @@ def _account_kw(ctx, m) -> Optional[str]:
     win = (b + " \x00 " + a).lower()
     for k in kws:
         if k and k.lower() in win:
+            if k.isascii() and not re.search(r"(?<![a-z0-9])(?<![0-9] )" + re.escape(k.lower()) + r"(?![a-z])", win):
+                continue                   # 'KB' 가 '500 KB'·'500KB' 용량 표기에 든 것 (D-167)
             return f"문맥 키워드 '{k}'"
     return None
 
 
-_BANK_ALT = "|".join(sorted(map(re.escape, BANKS), key=len, reverse=True))
-_BANK_BEFORE = re.compile(r"(?<![A-Za-z0-9가-힣])(?:" + _BANK_ALT + r")(?:은행|뱅크)?\s*[:：]?\s*$")
-_BANK_ALT_KO = "|".join(sorted((re.escape(x) for x in BANKS if not x.isascii()), key=len, reverse=True))
-_BANK_AFTER = re.compile(r"\s?(?P<b>" + _BANK_ALT_KO + r")(?:은행)?(?=으로|로|에|을|를|이|가|은|는|의|와|과|도|만|이고|이며|입니다|이에요|요|[\s,.)]|$)")
+# 값 바로 앞·뒤 은행명: 일반 낱말과 겹치는 약칭(부산·하나·우리·기업 …)은 '은행'이 붙을 때만, 영문 약칭(KB·NH·IBK)은
+# 앞이 숫자가 아닐 때만('500 KB' 용량 표기 제외) (D-167, 릴리스 전 검토)
+_CLEAR_ALT = "|".join(sorted(map(re.escape, (b for b in BANKS if b not in _AMBIG_BANKS)), key=len, reverse=True))
+_AMBIG_ALT = "|".join(sorted(map(re.escape, _AMBIG_BANKS), key=len, reverse=True))
+_BANK_BEFORE = re.compile(r"(?<![A-Za-z0-9가-힣])(?<![0-9] )(?:(?:" + _CLEAR_ALT + r")(?:은행|뱅크)?|(?:" + _AMBIG_ALT + r")은행)\s*[:：]?\s*$")
+_BANK_ALT_KO = "|".join(sorted((re.escape(x) for x in BANKS if not x.isascii() and x not in _AMBIG_BANKS), key=len, reverse=True))
+# 묶어 쓴 계좌 모양('999999-99-999999 국민으로', '999 999999 99 999 기업')에서는 약칭도 인정 — 연도 나열·금액은 제외
+_BANK_BEFORE_AMB = re.compile(r"(?<![A-Za-z0-9가-힣])(?:" + _AMBIG_ALT + r")\s*[:：]?\s*$")
+_BANK_AFTER_AMB = re.compile(r"\s?(?P<b>" + _AMBIG_ALT + r")(?=으로|로|에|을|를|이|가|은|는|의|와|과|이고|이며|입니다|이에요|예요|요|[\s,.)!?]|$)(?!\s*(?:원|명|건|개|년|월|일|%))")
+_ACCT_CTX = re.compile(r"계좌|입금|송금|이체|통장|예금주")
+_YEAR_LIST = re.compile(r"(?:(?:19|20)\d{2}[ .-]){2,}(?:19|20)\d{2}")
+_BANK_AFTER = re.compile(r"\s?(?P<b>(?:" + _BANK_ALT_KO + r")(?:은행)?|(?:" + _AMBIG_ALT + r")은행)(?=으로|로|에|을|를|이|가|은|는|의|와|과|도|만|이고|이며|입니다|이에요|요|[\s,.)]|$)")
 
 
 def _bank_adjacent(ctx, m) -> Optional[str]:
     """값 바로 앞·뒤에 붙은 은행명 — '케이뱅크 110…', '110-234-567890 국민으로', '351 1234 5678 91 농협으로' (D-164, KDPII)"""
-    if _BANK_BEFORE.search(ctx.text[max(0, m.start() - 12):m.start()]):
+    before = ctx.text[max(0, m.start() - 12):m.start()]
+    if _BANK_BEFORE.search(before):
         return "은행명 바로 뒤"
     a = _BANK_AFTER.match(ctx.text, m.end())
+    if a:
+        return f"은행명 '{a.group('b')}' 바로 앞"
+    raw = m.group(0)
+    if raw.isdigit():
+        # 붙여 쓴 번호는 '국민으로·국민입니다', 또는 같은 문장에 '계좌·입금·이체' 등이 있을 때만 — 지명·일반 낱말 약칭은 오탐이 많음 (D-167)
+        a = _BANK_AFTER_AMB.match(ctx.text, m.end())
+        cb, ca = _clause(ctx, m, 30, 20)
+        acct = _ACCT_CTX.search(cb + " " + ca)
+        if a and (acct or re.match(r"\s?국민(?:으로|로|입니다|이에요|요)", ctx.text[m.end():m.end() + 7])):
+            return f"은행명 '{a.group('b')}' 바로 앞"
+        if (acct or re.search(r"(?<![가-힣])국민\s*[:：]?\s*$", before)) and _BANK_BEFORE_AMB.search(before):
+            return "은행명 바로 뒤"
+        return None
+    if _YEAR_LIST.fullmatch(raw.strip()):
+        return None                        # 붙여 쓴 긴 번호('601234567890 부산으로')·연도 나열('부산 2023 2024 2025')은 약칭으로 판단하지 않음 (D-167)
+    if _BANK_BEFORE_AMB.search(before) and not re.match(r"\s*(?:원|명|건|개|%)", ctx.text[m.end():m.end() + 3]):
+        return "은행명 바로 뒤"
+    a = _BANK_AFTER_AMB.match(ctx.text, m.end())
     if a:
         return f"은행명 '{a.group('b')}' 바로 앞"
     return None
@@ -865,8 +900,8 @@ def check_account(m, ctx):
         hdr = ctx.header(m.start())
         if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr) or _bank_adjacent(ctx, m)):
             return None
-        if d.startswith("0"):
-            return None                    # 0 으로 시작하면 전화번호를 띄어 쓴 것(02 2345 6789, 010 …)
+        if d.startswith("01") or _TEL_SHAPE.fullmatch(raw.strip()):
+            return None                    # 전화번호를 띄어 쓴 것(02 2345 6789, 010 …) — 산업은행 '031 …'계좌는 남김 (D-167)
         if len(d) == 13 and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
             return None
     if "-" not in raw and " " not in raw and "." not in raw:
@@ -969,7 +1004,7 @@ def _birth_label(ctx, m) -> Optional[str]:
     if nb:
         return None
     ka = _BIRTH_KW_RE.search(a)
-    if ka and not re.search(r"\d", a[ka.end():ka.end() + 8]) and not _NOT_BIRTH.search(a[:ka.start()]):
+    if ka and not _NEXT_VALUE.match(a, ka.end()) and not _NOT_BIRTH.search(a[:ka.start()]):
         return f"문맥 키워드 '{ka.group(0)}'"
     return None
 
@@ -998,12 +1033,15 @@ def check_birth(m, ctx):
     if not kw:
         return None  # 날짜는 너무 흔해 문맥 없으면 제외
     cut = _CUTOFF_AFTER.match(ctx.text, m.end())
-    if cut and (re.match(r"\s?(?:현재|당시)", cut.group(0)) or not _BIRTH_KW_RE.search(_clause(ctx, m, 30, 0)[0])):
+    now_of = re.match(r"\s?(?:현재|당시)(?:의|에|까지|로|를)", ctx.text[m.end():m.end() + 6])     # '현재의 태아' — '현재 주소:' 칸 제목은 아님 (D-167)
+    if cut and (now_of or not _BIRTH_KW_RE.search(_clause(ctx, m, 30, 0)[0])):
         # 표지가 날짜 뒤에 올 때만('… 이전에 출생한 사람') — '생년월일 1990-01-15 기준으로'처럼 표지가 앞이면 진짜 생일
         return _drop(ctx, "기준 날짜(…이전·이후·현재) — 한 사람의 생일이 아님")   # '1990년 1월 1일 이전에 출생한 사람' (D-166, 법령)
-    masked = re.sub(r"\d", "*", raw[4:]) if len(nums) > 1 else raw[:(4 if len(raw) == 8 else 2)] + "****"
     if len(nums) > 1:
-        masked = raw[:4] + masked
+        keep = raw.index(nums[0]) + len(nums[0])              # 연도까지만 보이게 — 두 자리 연도 '88.07.14' 도 (D-167)
+        masked = raw[:keep] + re.sub(r"\d", "*", raw[keep:])
+    else:
+        masked = raw[:(4 if len(raw) == 8 else 2)] + "****"
     return "likely", ["생년월일 유효", kw], masked
 
 
@@ -1365,7 +1403,7 @@ def check_name(m, ctx):
     if kw in NAME_ROLE_MARKERS and not colon:
         return None                    # 역할어는 쌍점이 있을 때만 — '피해자 지원'·'환자 관리' (D-163)
     cop = m.group("cop")
-    if kw in ("저는", "나는"):
+    if kw == "저는":
         # '저는 ○○○입니다'는 서술어가 붙고 세 글자 이상 이름 모양일 때만 — '저는 학생입니다'·'저는 괜찮아요' (D-165)
         if not cop or cop in ("씨", "님") or len(v) < 3 or not near_name_ok(v) or not is_korean_name(v):
             return None
@@ -1626,7 +1664,7 @@ TYPES: list[TypeDef] = [
                        + r"|" + NB + r"0(?:2[2-9]\d{6,7}|(?:3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[2-9]\d{6,7})" + NA),   # 붙임표 앞뒤 빈칸 (D-163), 구분자 없음은 표지 필수 (D-164)
             check_tel),
     TypeDef("account", "계좌번호", "B", 8, ACCOUNT_KW,
-            re.compile(D1 + r"(?:\d{1,5}(?:-\d{2,7}){1,3}|\d{2,6}(?: \d{2,7}){2,3}|\d{2,6}(?:\.\d{2,7}){2,3}|\d{10,14})" + NA), check_account),   # 점 구분 (D-164)
+            re.compile(D1 + r"(?:\d{1,5}(?:-\d{2,7}){1,3}|\d{1,5}(?: \d{2,7}){2,3}|\d{1,5}(?:\.\d{1,7}){2,3}|\d{9,13})" + NA), check_account),   # 점 구분 (D-164)
     TypeDef("email", "이메일", "C", 9, ("메일",),
             re.compile(r"(?<![A-Za-z0-9_.%+\-*])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_])"), check_email,   # 앞뒤 한글 허용(조사·표지에 붙어 씀) D-163
             needs_digit=False),
@@ -1646,7 +1684,7 @@ TYPES: list[TypeDef] = [
             # 이름 자리가 다른 표지어로 시작하면 건너뜀 — '신청인 성명: 박서연'에서 '신청인'이 '성명'을 먹지 않게 (D-134)
             # 표지 꾸밈: '성 명', '성명(한글)', '[성명]', '**성명**', 구분 '=' '|' (D-163)
             # 자기소개형: '이름은 김재형이에요', '제 이름이 박지훈입니다', '저는 김완수입니다' (D-165, KDPII)
-            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|성[ \t]명|저는|나는)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
+            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|성[ \t]명|(?<![가-힣])저는)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
                        r"(?P<pt>(?<=이름|성함)(?:은|는|이))?[ \t]*[:：=|]?[ \t]*(?!" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) +
                        r")(?P<val>[가-힣]{2,4}?)(?P<cop>이에요|예요|입니다|이고|이며|이라고|라고|이야|이요|이래요|래요|씨|님)?(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
@@ -1813,7 +1851,7 @@ _D6 = re.compile(r"\d{6}")
 # 거름망: 낱말 여러 개를 한 번에 찾음. 주소는 정식 도 이름(전라남도·경상북도·충청북도 등)도 — 줄임말(전남·경북)만 보면
 # 그런 주소는 아예 검사하지 않았음 (D-134)
 _REGION_ANY = re.compile("|".join(map(re.escape, REGIONS + ["충청", "전라", "경상"])))
-_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|성[ \t]명|저는|나는")
+_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|성[ \t]명|저는")
 _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
 _PASSPORT_ANY = re.compile("[A-Za-z]")      # 여권 형식 앞글자 (영문, 소문자는 문맥 필수 D-90·D-163)
 _PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
@@ -1876,7 +1914,7 @@ class Detector:
             "password": _PW_ANY.search(low) is not None or "PW" in text,
             "other_id": _OTHER_ANY.search(text) is not None,
             "ip": (has_digit and text.count(".") >= 3) or text.count(":") >= 2,
-            "mac": text.count(":") >= 5 or text.count("-") >= 5 or (text.count(".") >= 2 and "mac" in low),     # 점 형식 (D-163)
+            "mac": text.count(":") >= 5 or text.count("-") >= 5 or (text.count(".") >= 2 and ("mac" in low or "mac" in hdr or "물리" in text or "맥 주소" in text)),     # 점 형식 (D-163·D-167)
             "geo": d4 and _GEO.search(text) is not None,
         }
 
@@ -1884,9 +1922,16 @@ class Detector:
              hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, ..., header)]"""
         out = self._scan(text, header_at, cells, near, hdr_low, lot_hdr)
-        if cells or not text or " " not in text or _SPACED_DIGITS.search(text) is None:
+        if cells or not text:
             return out
-        return out + self._scan_spaced(normalize(text), header_at, near, lot_hdr, out)
+        nt = normalize(text)                       # 전각 숫자·NBSP 로 띄운 꼴도 (D-167)
+        if " " not in nt or _SPACED_DIGITS.search(nt) is None:
+            return out
+        kept, self.dropped = self.dropped, None    # 두 번째 검사의 뺀 사유는 다시 세지 않음 (D-167)
+        try:
+            return out + self._scan_spaced(nt, header_at, near, lot_hdr, out)
+        finally:
+            self.dropped = kept
 
     def _scan_spaced(self, t: str, header_at, near, lot_hdr, found) -> list[Finding]:
         """'0 1 0 2 3 4 5 …'처럼 숫자를 한 글자씩 띄운 구간(PDF 글자 간격·받아쓰기)은 빈칸을 지운 사본을 한 번 더 검사해

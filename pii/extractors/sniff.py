@@ -183,7 +183,8 @@ def real_kind(path: str, ext: str) -> Optional[str]:
 def _same(a: str, b: str) -> bool:
     """같은 형식의 다른 이름 (jpg·jpeg, tif·tiff, xlsx·xlsm, gz·tgz, htm·html)."""
     groups = ({".jpg", ".jpeg"}, {".tif", ".tiff"}, {".xlsx", ".xlsm"}, {".gz", ".tgz"}, {".html", ".htm", ".xhtml"},
-              {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml", ".properties", ".conf", ".cfg"})
+              {".txt", ".log", ".md", ".json", ".xml", ".sql", ".ini", ".yaml", ".yml", ".properties", ".conf", ".cfg",
+               ".srt", ".vtt", ".smi", ".sami", ".ass", ".ssa", ".sbv"})      # 자막도 글자 파일 — 압축 안 자막을 변조로 보던 결함 (D-167)
     return any(a in g and b in g for g in groups)
 
 
