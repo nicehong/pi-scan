@@ -943,6 +943,9 @@ _NOT_BIRTH = re.compile(r"발급일|발행일|입사일|퇴사일|가입일|접�
 _BIRTH_KW_RE = re.compile(r"생년월일|생일|출생|생년|(?<![a-z])dob(?![a-z])|birth", re.I)
 
 
+_CUTOFF_AFTER = re.compile(r"\s?(?:이전|이후|전에|전까지|후에|전부터|부터|까지|현재|당시|기준|전\s?(?:출생|태어))")
+
+
 def _birth_label(ctx, m) -> Optional[str]:
     """값 앞(같은 문장 30자)과 바로 뒤에서 생년월일 표지 찾기 — 더 가까운 다른 날짜 표지가 있으면 없음.
     뒤쪽 표지는 그 뒤에 다른 값이 이어지면(가입일: 2024.03.15 생년월일: 1990…) 다음 값의 표지이므로 세지 않는다."""
@@ -994,6 +997,10 @@ def check_birth(m, ctx):
     kw = _birth_label(ctx, m)
     if not kw:
         return None  # 날짜는 너무 흔해 문맥 없으면 제외
+    cut = _CUTOFF_AFTER.match(ctx.text, m.end())
+    if cut and (re.match(r"\s?(?:현재|당시)", cut.group(0)) or not _BIRTH_KW_RE.search(_clause(ctx, m, 30, 0)[0])):
+        # 표지가 날짜 뒤에 올 때만('… 이전에 출생한 사람') — '생년월일 1990-01-15 기준으로'처럼 표지가 앞이면 진짜 생일
+        return _drop(ctx, "기준 날짜(…이전·이후·현재) — 한 사람의 생일이 아님")   # '1990년 1월 1일 이전에 출생한 사람' (D-166, 법령)
     masked = re.sub(r"\d", "*", raw[4:]) if len(nums) > 1 else raw[:(4 if len(raw) == 8 else 2)] + "****"
     if len(nums) > 1:
         masked = raw[:4] + masked

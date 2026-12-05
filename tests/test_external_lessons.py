@@ -54,3 +54,13 @@ class SpacedPositions(unittest.TestCase):
         f = [x for x in D.scan(t) if x.type_id == "rrn"][0]
         self.assertEqual(t[f.start:f.end], "9 0 0 1 0 1 - 1 2 3 4 5 6 8")
         self.assertIn("글자 사이 빈칸을 붙여 읽음", f.evidence)
+
+
+class CutoffDate(unittest.TestCase):
+    """D-166: '○년 ○월 ○일 이전에 출생한 사람' 같은 기준 날짜는 생년월일이 아님(법령 전문 오탐 14 → 0)"""
+
+    def test_cutoff(self):
+        for t, want in (("1990년 12월 31일이전에 출생한 사람", False), ("1990년 12월 31일 이후 출생자부터", False),
+                        ("자녀(2020년 12월 31일 현재의 태아", False), ("생년월일 1990.01.15", True),
+                        ("생년월일 1990-01-15 기준으로 만 나이", True), ("1990.01.15 출생", True), ("홍길동(1990. 1. 15. 출생)", True)):
+            self.assertEqual(bool([f for f in D.scan(t) if f.type_id == "birth"]), want, t)

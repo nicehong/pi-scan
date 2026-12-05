@@ -301,3 +301,24 @@ class RereadKeepsRest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberRunFix(unittest.TestCase):
+    """D-166: BMT 5판 남은 놓침 — 숫자 덩어리 안 빈칸·자모, 여권 'M'·가운데 영문 오인식 (합성 값)"""
+
+    def test_fixed(self):
+        from pii.extractors.binary import ocr_fix
+        for src, want in (("e 3712-1 28887-59604 05", "3712-128887-59604"), ("7 01 0-9626-9630", "010-9626-9630"),
+                          ("82 010 391 5 7250", "01039157250"), ("빈 3ㅋ712-872084-26647 05", "3712-872084-26647"),
+                          ("안서현 457002881331 7370 03", "4570028813317370"), ("25 4570 8137 11594174 762", "4570813711594174"),
+                          (" )ㅅ/59071338 베트", "M59071338"), ("윤 『/196ㄷ3331 미국", "M196E3331"), ("번호 M316)9866", "M316J9866")):
+            r = ocr_fix(src)
+            self.assertIn(want, str(r), src)
+            self.assertEqual(len(r), len(src), src)              # 위치 정보 유지
+            self.assertTrue(r.fixes, src)
+
+    def test_not_changed(self):
+        from pii.extractors.binary import ocr_fix
+        for src in ("18 3712-847249-40011 31", "점수 1 2 3 4 5 6 7 8 9 10 11", "합계 120 3456 7890 원", "함수 f(x)/12345678 비율",
+                    "시우 4570-4758-1 735-7192 0"):
+            self.assertEqual(str(ocr_fix(src)), src, src)

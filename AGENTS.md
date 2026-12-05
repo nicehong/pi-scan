@@ -52,7 +52,7 @@
 
 ## 5. 시험 (고친 뒤 반드시)
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-05 기준 522개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-05 기준 526개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
@@ -70,7 +70,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 
 ## 6. 기록
 - **진행**: `PROGRESS.md` 에 무엇을 고쳤는지, 재현 시험과 고치기 전·후 결과, 아직 확인하지 못한 환경을 적습니다. 맨 위 '현재 상태' 표도 최신으로 맞춥니다.
-- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-05 기준 D-166부터)로 한 줄 표를 추가합니다.
+- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-05 기준 D-167부터)로 한 줄 표를 추가합니다.
 - 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기
@@ -84,6 +84,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 
 ## 8. 빌드·릴리스 (사용자가 요청할 때만)
 - 판 번호는 세 곳을 함께 올립니다: `pii/__init__.py`(VERSION), `build.bat`(set VERSION), `installer/pi-scan.iss`(AppVersion).
+- 빌드 전 점검(D-166): 리눅스 자동 시험의 '무작위 글자 견고성 점검'(`tools/qa/robust.py`)과 '외부 공개 시료 회귀 점검'(`tools/qa/external_bench.py`, 기준 `tools/qa/external_baseline.json`)이 통과한 커밋만 빌드합니다. 탐지가 일부러 좋아졌으면 `python tools/qa/external_bench.py --update` 로 기준을 올리고 이유를 DECISIONS 에 적습니다(기준을 낮추는 것은 사용자 승인).
 - 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 바뀐 점은 마지막 공개 릴리스(2026-12-04 기준 v0.5.31) 이후를 모두 담습니다. 다음 판 초안은 `docs/RELEASE_NOTES_0.5.32.md`.
 - Windows 빌드: `gh workflow run build-windows.yml --repo nicehong/pi-scan --ref main`. 결과는 실행의 Artifacts(`build-report`의 `ui_test`·`perf_windows.md`·`build_report.txt`)에서 확인합니다.
 - 빌드 서버마다 성능 측정이 30~45% 달라질 수 있습니다. 목표를 넘으면 같은 기계에서 이전 판과 비교해 코드 탓인지 확인합니다(`docs/PERF.md`).
