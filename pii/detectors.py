@@ -451,7 +451,9 @@ def _id13(foreign: bool):
         birth = _birth_from_rrn(d)
         if birth is None:
             return None
-        if "-" not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
+        if "." in raw and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
+            return None                          # 900101.1234567 — 소수와 구분되지 않아 '주민·외국인' 표지가 있을 때만 (D-164, KDPII 표기 변형)
+        if "-" not in raw and "." not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
         code = _code_like(ctx, m)
         if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
@@ -616,6 +618,8 @@ def check_driver(m, ctx):
     raw = m.group(0)
     region = m.group("rname")
     kw = ctx.keyword("driver", ("면허", "운전", "면허번호"), m.start(), m.end())
+    if "." in raw and not (kw or region):
+        return None                    # 13.19.381726.51 — 점 구분은 '면허' 표지나 지역명이 있을 때만 (D-164)
     if region:
         ev = [f"운전면허 지역명 '{region}'"]
         grade = "sure"
@@ -626,7 +630,7 @@ def check_driver(m, ctx):
         if not kw and _neg(ctx, m):
             return None
         ev = [f"운전면허 지역코드 {code}"]
-        if _DRIVER_HYPHEN.fullmatch(raw):
+        if _DRIVER_HYPHEN.fullmatch(raw.replace(".", "-")):
             grade = "likely"
         elif kw:
             grade = "suspect"
@@ -708,6 +712,10 @@ AREA = {"02": "서울", "031": "경기", "032": "인천", "033": "강원", "041"
 
 def check_tel(m, ctx):
     d = digits(m.group(0))
+    if m.group(0).isdigit():
+        # 0212345678 처럼 붙여 쓴 일반전화는 '전화·연락처' 표지가 있을 때만 (D-164, KDPII 표기 변형 — 주문·관리번호가 흔해 좁게)
+        if not ctx.keyword("tel", ("전화", "연락처", "자택", "TEL", "팩스", "FAX", "번호로", "phone"), m.start(), m.end()):
+            return None
     if m.group(0).lstrip().startswith("+82"):          # 국제 표기 +82-2-…, +82 (0)31-… → 0으로 시작하는 국내 번호로 (D-161 ③)
         d = d[2:]
         d = d if d.startswith("0") else "0" + d
@@ -828,22 +836,38 @@ def _account_kw(ctx, m) -> Optional[str]:
     return None
 
 
+_BANK_ALT = "|".join(sorted(map(re.escape, BANKS), key=len, reverse=True))
+_BANK_BEFORE = re.compile(r"(?<![A-Za-z0-9가-힣])(?:" + _BANK_ALT + r")(?:은행|뱅크)?\s*[:：]?\s*$")
+_BANK_ALT_KO = "|".join(sorted((re.escape(x) for x in BANKS if not x.isascii()), key=len, reverse=True))
+_BANK_AFTER = re.compile(r"\s?(?P<b>" + _BANK_ALT_KO + r")(?:은행)?(?=으로|로|에|을|를|이|가|은|는|의|와|과|도|만|이고|이며|입니다|이에요|요|[\s,.)]|$)")
+
+
+def _bank_adjacent(ctx, m) -> Optional[str]:
+    """값 바로 앞·뒤에 붙은 은행명 — '케이뱅크 110…', '110-234-567890 국민으로', '351 1234 5678 91 농협으로' (D-164, KDPII)"""
+    if _BANK_BEFORE.search(ctx.text[max(0, m.start() - 12):m.start()]):
+        return "은행명 바로 뒤"
+    a = _BANK_AFTER.match(ctx.text, m.end())
+    if a:
+        return f"은행명 '{a.group('b')}' 바로 앞"
+    return None
+
+
 def check_account(m, ctx):
     raw = m.group(0)
     d = digits(raw)
-    if " " in raw:
-        # 띄어 쓴 묶음(110 234 567890)은 바로 앞 '계좌(번호)' 표지나 계좌 열 제목이 있을 때만 (D-163 — 숫자를 띄어 쓴 목록이 흔해 좁게)
+    if " " in raw or "." in raw:
+        # 띄어 쓴·점 구분 묶음(110 234 567890)은 바로 앞 '계좌(번호)' 표지, 계좌 열 제목, 바로 앞·뒤 은행명이 있을 때만 (D-163·D-164)
         hdr = ctx.header(m.start())
-        if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr)):
+        if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr) or _bank_adjacent(ctx, m)):
             return None
         if d.startswith("0"):
             return None                    # 0 으로 시작하면 전화번호를 띄어 쓴 것(02 2345 6789, 010 …)
         if len(d) == 13 and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
             return None
-    if "-" not in raw and " " not in raw:
-        # 붙여 쓴 숫자는 바로 앞에 '계좌(번호)' 표지가 있거나 열 제목이 계좌일 때만 (D-161 ② — 주문·관리번호 같은 긴 숫자가 많아 좁게)
+    if "-" not in raw and " " not in raw and "." not in raw:
+        # 붙여 쓴 숫자는 바로 앞에 '계좌(번호)' 표지, 계좌 열 제목, 바로 앞·뒤 은행명이 있을 때만 (D-161 ②·D-164 — 주문·관리번호 같은 긴 숫자가 많아 좁게)
         hdr = ctx.header(m.start())
-        if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr)):
+        if not (_ACCT_LABEL.search(ctx.text[max(0, m.start() - 15):m.start()]) or (hdr and "계좌" in hdr) or _bank_adjacent(ctx, m)):
             return None
         if len(d) == 13 and _birth_from_rrn(d) is not None and (rrn_checksum(d) or frn_checksum(d)):
             return None                    # 주민·외국인 검증식에 맞는 13자리는 그쪽이 판정
@@ -869,6 +893,8 @@ def check_account(m, ctx):
             hit_b = next((b for b in _AMBIG_BANKS if _bank_word_in(before, b, adjacent_only=True)), None)
             if hit_b:
                 kw = f"문맥 키워드 '{hit_b}'"
+            else:
+                kw = _bank_adjacent(ctx, m)          # '… 국민으로'처럼 짧은 은행명이 값 바로 뒤 (D-164)
     if not kw:
         return None  # 문맥 필수
     ev = ["숫자 그룹 계좌번호 형식", kw]
@@ -1556,14 +1582,14 @@ def _kwpat(words):
 
 TYPES: list[TypeDef] = [
     TypeDef("rrn", "주민등록번호", "A", 1, ("주민", "등록번호"),
-            re.compile(D1 + r"\d{5}\s?-?\s?[0-49]\d{6}" + NA), _id13(False)),
+            re.compile(D1 + r"\d{5}\s?[-.]?\s?[0-49]\d{6}" + NA), _id13(False)),      # 점 구분은 표지 필수 (D-164)
     TypeDef("frn", "외국인등록번호", "A", 2, ("외국인",),
-            re.compile(D1 + r"\d{5}\s?-?\s?[5-8]\d{6}" + NA), _id13(True)),
+            re.compile(D1 + r"\d{5}\s?[-.]?\s?[5-8]\d{6}" + NA), _id13(True)),
     TypeDef("card", "신용카드번호", "B", 3, ("카드",),
             re.compile(D1 + r"\d{3}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15}|(?:(?:\s?[-.]\s?|\s{1,2})\d{4}){3})" + NA),   # 섞인 구분자·두 칸·' - ' (D-163)
             check_card),
     TypeDef("driver", "운전면허번호", "A", 4, ("면허",),
-            re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s]?)\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA),
+            re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s.]?)\d{2}[-\s.]?\d{6}[-\s.]?\d{2}" + NA),      # 점 구분은 표지·지역명 필요 (D-164)
             check_driver),
     TypeDef("passport", "여권번호", "A", 5, ("여권",),
             re.compile(NB + r"(?:[A-Za-z]\d{8}|[MSRGDOmsrgdo]\d{3}[A-Za-z]\d{4}|[A-Za-z]{2}\d{7})" + NA), check_passport),   # 소문자는 문맥 필수 (D-163)
@@ -1571,10 +1597,11 @@ TYPES: list[TypeDef] = [
             re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789]|\(01[016789]\)\s?)(?:\s?[-.]\s?|\s)?\d{3,4}(?:\s?[-.]\s?|\s)?\d{4}" + NA),   # 붙임표 앞뒤 빈칸 (D-163)
             check_mobile),
     TypeDef("tel", "일반전화번호", "C", 7, ("전화",),
-            re.compile(r"(?:" + NB + r"\(?0|(?<![0-9A-Za-z+])\+82[-\s]?(?:\(0\))?)(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:\s?[-.]\s?|\s|\)\s?)\d{3,4}(?:\s?[-.]\s?|\s)\d{4}" + NA),   # 붙임표 앞뒤 빈칸 (D-163)
+            re.compile(r"(?:" + NB + r"\(?0|(?<![0-9A-Za-z+])\+82[-\s]?(?:\(0\))?)(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:\s?[-.]\s?|\s|\)\s?)\d{3,4}(?:\s?[-.]\s?|\s)\d{4}" + NA
+                       + r"|" + NB + r"0(?:2[2-9]\d{6,7}|(?:3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)[2-9]\d{6,7})" + NA),   # 붙임표 앞뒤 빈칸 (D-163), 구분자 없음은 표지 필수 (D-164)
             check_tel),
     TypeDef("account", "계좌번호", "B", 8, ACCOUNT_KW,
-            re.compile(D1 + r"(?:\d{1,5}(?:-\d{2,7}){1,3}|\d{2,6}(?: \d{2,7}){2,3}|\d{10,14})" + NA), check_account),
+            re.compile(D1 + r"(?:\d{1,5}(?:-\d{2,7}){1,3}|\d{2,6}(?: \d{2,7}){2,3}|\d{2,6}(?:\.\d{2,7}){2,3}|\d{10,14})" + NA), check_account),   # 점 구분 (D-164)
     TypeDef("email", "이메일", "C", 9, ("메일",),
             re.compile(r"(?<![A-Za-z0-9_.%+\-*])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_])"), check_email,   # 앞뒤 한글 허용(조사·표지에 붙어 씀) D-163
             needs_digit=False),
@@ -1765,7 +1792,7 @@ _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
 _PASSPORT_ANY = re.compile("[A-Za-z]")      # 여권 형식 앞글자 (영문, 소문자는 문맥 필수 D-90·D-163)
 _PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
 # 지역 이름이 없는 글에서는 운전면허번호를 숫자 형식으로만 찾는다(지역 이름 17개를 모든 위치에서 시도하지 않음 — 11번 속도)
-DRIVER_DIGITS = re.compile(r"(?P<rcode>" + D1 + r"\d)[-\s]?\d{2}[-\s]?\d{6}[-\s]?\d{2}" + NA + r"(?P<rname>(?!x)x)?")
+DRIVER_DIGITS = re.compile(r"(?P<rcode>" + D1 + r"\d)[-\s.]?\d{2}[-\s.]?\d{6}[-\s.]?\d{2}" + NA + r"(?P<rname>(?!x)x)?")   # 점 구분 (D-164)
 _vh_fn = None
 
 
