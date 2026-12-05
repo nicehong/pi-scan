@@ -107,7 +107,7 @@ def ocr_fix(line: str) -> "OcrLine":
         toks = [(x.start() + m.start(), x.end() + m.start()) for x in re.finditer(r"\S+", run)]
         best = None
         for i in range(len(toks)):
-            for j in range(len(toks) - 1, i - 1, -1):
+            for j in range(min(len(toks) - 1, i + 3), i - 1, -1):   # 지우는 글자가 3개까지라 조각 4개 범위만 (D-167 — 긴 숫자 줄에서 시간 폭증)
                 st, en = toks[i][0], toks[j][1]
                 seg = t[st:en]
                 kept = "".join(c for c in seg if c.isdigit() or c == "-")

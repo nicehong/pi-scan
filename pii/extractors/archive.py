@@ -27,6 +27,13 @@ log = logging.getLogger("pi-scan")
 from .base import CannotScan, EncryptedArchive, resume_marker
 
 MAX_MEMBERS = 20000
+MAX_ALL_MEMBERS = 100_000          # 중첩 압축·메일 첨부 전체에서 꺼내는 파일 수 상한 (D-167 — 같은 안쪽 zip 을 여러 번 넣은 증폭 방지)
+
+
+def count_member(state: dict) -> bool:
+    """꺼낼 파일 하나를 세고 전체 상한을 넘었으면 True"""
+    state["members"] = state.get("members", 0) + 1
+    return state["members"] > MAX_ALL_MEMBERS
 MAX_TOTAL = 4 * 1024 ** 3          # 풀린 크기 합계 상한 4GB
 BOMB_RATIO, BOMB_MIN = 200, 50 * 1024 ** 2   # 50MB 넘게 풀리면서 압축률이 200배를 넘으면 폭탄으로 봄
 MAX_DEPTH = 8                      # 압축 안의 압축 단계 (D-149: 2→8, 크기·개수·폭탄 상한은 그대로)
@@ -219,6 +226,9 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             if info.file_size > BOMB_MIN and info.file_size > BOMB_RATIO * max(1, info.compress_size):
                 note(inner, "압축률이 비정상적으로 높아 열지 않음 (압축 폭탄 의심)")
                 continue
+            if count_member(state):
+                note(inner, f"압축 전체에서 꺼낸 파일이 {MAX_ALL_MEMBERS:,}개를 넘어 나머지는 검사하지 않음")
+                break
             state["total"] += info.file_size
             if state["total"] > MAX_TOTAL:
                 note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
@@ -256,7 +266,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     note(inner, why)
                     continue
                 state["scanned"] += 1
-                for seg in EXTRACTORS[ext](tmp, inner_settings):
+                for seg in EXTRACTORS[ext](tmp, dict(inner_settings, _nest=(depth + 1, state))):   # 안의 메일도 깊이·상한을 이어 셈 (D-167)
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"     # 쪽보다 앞에 안의 경로
                     seg.member = prefix + inner
                     if real:

@@ -161,3 +161,109 @@ class SpoofReview(unittest.TestCase):
         f = r["findings"][0]
         self.assertIn("00:03:25", f["location"])
         self.assertFalse(any("확장자 변조" in e for e in f["evidence"]))
+
+
+class ExtractorReview(unittest.TestCase):
+    """검토 B: 두 줄 머리 합치기, 첫 줄 개인정보, tar 머리 폭증, 전체 파일 수 상한, 메일↔압축 깊이, 글자 인식 보정 속도, gz 이름 (D-167)"""
+
+    @classmethod
+    def setUpClass(cls):
+        import tempfile
+        cls.tmp = tempfile.mkdtemp()
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _scan(self, name):
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        return scan_file(os.path.join(self.tmp, name), defaults())
+
+    def test_header_blank_cell_not_merged(self):
+        with open(os.path.join(self.tmp, "h.csv"), "w", encoding="utf-8") as fh:
+            fh.write("성명,,주소\n홍길동,총무과,서울특별시 종로구 세종대로 1\n김철수,인사과,부산광역시 해운대구 해운대로 2\n")
+        r = self._scan("h.csv")
+        names = [f for f in r["findings"] if f["type_id"] == "name"]
+        self.assertEqual(len(names), 2)
+        self.assertTrue(all(f["column"] == "성명" for f in names), [f["column"] for f in names])
+
+    def test_first_row_with_pii_is_data(self):
+        with open(os.path.join(self.tmp, "one.csv"), "w", encoding="utf-8") as fh:
+            fh.write("성명 홍길동\n연락처 010-4821-7395\n")
+        r = self._scan("one.csv")
+        self.assertFalse(any("홍길동" in (f["column"] or "") or "홍길동" in f["location"] for f in r["findings"]))
+
+    def test_tar_long_name_header_rejected(self):
+        import tarfile
+        import time
+        p = os.path.join(self.tmp, "long.tar.gz")
+        with tarfile.open(p, "w:gz", format=tarfile.GNU_FORMAT) as tf:
+            ti = tarfile.TarInfo("a" * (2 * 1024 * 1024))
+            data = "성명: 홍길동".encode()
+            ti.size = len(data)
+            import io
+            tf.addfile(ti, io.BytesIO(data))
+        t = time.time()
+        r = self._scan("long.tar.gz")
+        self.assertLess(time.time() - t, 10)
+        self.assertEqual(r["status"], "cannot")
+
+    def test_all_members_cap(self):
+        import zipfile
+        from pii.extractors import archive
+        inner = os.path.join(self.tmp, "in.zip")
+        with zipfile.ZipFile(inner, "w") as z:
+            for i in range(4):
+                z.writestr(f"f{i}.txt", "연락처 010-4821-7395\n")
+        with zipfile.ZipFile(os.path.join(self.tmp, "out.zip"), "w") as z:
+            for i in range(4):
+                z.write(inner, f"in{i}.zip")
+        old = archive.MAX_ALL_MEMBERS
+        archive.MAX_ALL_MEMBERS = 8
+        try:
+            r = self._scan("out.zip")
+        finally:
+            archive.MAX_ALL_MEMBERS = old
+        self.assertTrue(any("꺼낸 파일이" in x["reason"] for x in r.get("zip_skipped") or []), r.get("zip_skipped"))
+
+    def test_mail_zip_chain_depth(self):
+        import io
+        import zipfile
+        from email.message import EmailMessage
+        blob, kind = "연락처 010-4821-7395".encode(), "txt"
+        for i in range(21):                          # zip → 메일 → zip … 번갈아 21겹(맨 바깥은 zip) — 깊이 상한 8단계를 넘김
+            if kind == "txt" or kind == "eml":
+                b = io.BytesIO()
+                with zipfile.ZipFile(b, "w") as z:
+                    z.writestr(f"x{i}.{kind}", blob)
+                blob, kind = b.getvalue(), "zip"
+            else:
+                m = EmailMessage()
+                m["From"], m["To"], m["Subject"] = "a@example.com", "b@example.com", "t"
+                m.set_content("본문")
+                m.add_attachment(blob, maintype="application", subtype="zip", filename=f"z{i}.zip")
+                blob, kind = bytes(m), "eml"
+        with open(os.path.join(self.tmp, "chain.zip"), "wb") as fh:
+            fh.write(blob)
+        r = self._scan("chain.zip")
+        deepest = max((f["location"].count("›") for f in r["findings"]), default=0)
+        self.assertLessEqual(deepest, 20)
+        self.assertTrue(any("단계까지만" in x["reason"] for x in r.get("zip_skipped") or []), r.get("zip_skipped"))
+
+    def test_ocr_fix_long_line_fast(self):
+        import time
+        from pii.extractors.binary import ocr_fix
+        t = time.time()
+        ocr_fix(" ".join(["12"] * 3000))
+        self.assertLess(time.time() - t, 2)
+
+    def test_gz_member_name(self):
+        import gzip
+        import zipfile
+        with zipfile.ZipFile(os.path.join(self.tmp, "g.zip"), "w") as z:
+            z.writestr("자료.dat", gzip.compress("연락처 010-4821-7395\n".encode()))
+        r = self._scan("g.zip")
+        self.assertTrue(r["findings"])
+        self.assertNotIn("자료.dat › 자료.dat", r["findings"][0]["location"])

@@ -218,6 +218,26 @@ def norm_header(s: str) -> str:
     return _WS.sub(" ", s or "").strip()
 
 
+_HDR_WORD = re.compile(r"성명|이름|성함|주소|연락처|전화|휴대|핸드폰|생년|생일|주민|외국인|이메일|메일|부서|소속|직위|직급|직책|계좌|은행|예금주|"
+                       r"번호|일자|날짜|일시|구분|비고|금액|수량|단가|합계|코드|명$|자$|처$|지$|여부|사항|내용|기간|시작|종료|등급|점수|"
+                       r"사번|학번|성별|나이|국적|여권|면허|차량|카드|아이디|ID|IP|e-?mail|name|phone|tel|addr|date|no\b", re.I)
+
+
+_PII_DET: list = []
+
+
+def has_pii_cells(cells) -> bool:
+    """열 제목 후보 줄에 '확실'·'가능성 높음' 개인정보가 있는가 — 있으면 열 제목이 아니라 데이터 줄로 본다.
+    '성명 홍길동' 한 칸짜리 첫 줄을 열 제목으로 삼아 이름이 가리지 않은 열 이름으로 결과에 남던 결함 (D-167)"""
+    text = " ".join(str(c) for c in cells if c)
+    if not text.strip():
+        return False
+    if not _PII_DET:
+        from ..detectors import Detector
+        _PII_DET.append(Detector())
+    return any(f.grade in ("sure", "likely") for f in _PII_DET[0].scan(text))
+
+
 def merge_header_rows(top: list, sub: list) -> Optional[list]:
     """두 줄 머리 행: 윗줄이 묶음 제목처럼 듬성듬성(채운 칸이 아랫줄보다 적음)할 때만 합친다 (D-146).
     윗줄 빈칸은 왼쪽 묶음 제목을 이어받는다(병합 셀). 합치지 않으면 None.
@@ -225,6 +245,13 @@ def merge_header_rows(top: list, sub: list) -> Optional[list]:
     top = [norm_header(x) for x in top]
     sub = [norm_header(x) for x in sub]
     if sum(1 for x in top if x) >= sum(1 for x in sub if x):
+        return None
+    # 아랫줄이 열 제목 낱말처럼 보일 때만 — 숫자·@ 가 없고 칸이 짧고, 절반 이상이 흔한 열 제목 낱말이어야 한다.
+    # '성명,,주소' 아래 첫 데이터 행('홍길동,총무과,서울특별시 …')을 머리로 합쳐 그 행을 놓치고 값이 열 이름으로 남던 결함 (D-167)
+    filled = [x for x in sub if x]
+    if any(re.search(r"[0-9@]", x) or len(x) > 12 for x in filled):
+        return None
+    if sum(1 for x in filled if _HDR_WORD.search(x)) * 2 < len(filled):
         return None
     out, carry = [], ""
     for i in range(max(len(top), len(sub))):

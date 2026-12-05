@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import re
 
-from .base import CannotScan, Segment, build_row, merge_header_rows, norm_header, open_text
+from .base import CannotScan, Segment, build_row, has_pii_cells, merge_header_rows, norm_header, open_text
 
 def _byte_progress(fh, path, settings):
     """큰 텍스트·CSV: 읽은 바이트/전체 크기로 진행 정도를 알리는 함수 (D-97). 알 수 없으면 None."""
@@ -66,7 +66,7 @@ def _looks_header(row: list[str]) -> bool:
     cells = [c.strip() for c in row]
     if not cells or sum(1 for c in cells if c) < max(1, len(cells) // 2):
         return False
-    return all(not _DIGITS3.search(c) and "@" not in c for c in cells if c)
+    return all(not _DIGITS3.search(c) and "@" not in c for c in cells if c) and not has_pii_cells(cells)
 
 
 def extract_csv(path: str, settings: dict):

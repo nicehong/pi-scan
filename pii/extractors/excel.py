@@ -12,7 +12,7 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, build_row, is_ole, merge_header_rows, norm_header
+from .base import CannotScan, Segment, build_row, has_pii_cells, is_ole, merge_header_rows, norm_header
 
 PHONE_NUM = re.compile(r"1[016789]\d{8}")
 RESTORE_NOTE = "엑셀 숫자형에서 앞 0 복원"
@@ -46,7 +46,7 @@ def _cell_str(v, numeric: bool):
 
 def _looks_header(vals: list[str]) -> bool:
     filled = [v for v in vals if v.strip()]
-    return bool(filled) and all(not re.search(r"\d{3,}|@", v) for v in filled)
+    return bool(filled) and all(not re.search(r"\d{3,}|@", v) for v in filled) and not has_pii_cells(filled)
 
 
 def _rows_to_segments(sheet: str, rows, rid_start: int):
