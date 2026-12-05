@@ -247,7 +247,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res = {k: v for k, v in parts[0].items() if k != "_part"}
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
-               a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False)
+               a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
     res.pop("zip_skipped", None)
     res.pop("pii_file_reason", None)
     cap = int(settings.get("max_findings_per_file", 2000))
@@ -282,6 +282,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         if r["max_risk"] and (not res["max_risk"] or RISK_ORDER[r["max_risk"]] > RISK_ORDER[res["max_risk"]]):
             res["max_risk"] = r["max_risk"]
     res["sensitive"] = sorted(sens)
+    if not res.get("dropped"):
+        res.pop("dropped", None)           # 나누지 않은 결과와 같은 모양 — 뺀 후보가 없으면 칸을 두지 않음
 
     def cannot(msg):
         res["status"], res["message"], res["findings"] = "cannot", msg, []

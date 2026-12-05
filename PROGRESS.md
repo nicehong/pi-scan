@@ -791,3 +791,4 @@
   - 성능(Windows 빌드 서버 4코어): CSV 10만 행 5.1초(목표 30초), 문서 300개 50.3초(목표 90초), 메모리 최대 307MB(목표 2GB), CSV 20만 행 나눠 검사 10.1초
   - 크기: 설치 파일 376.0MB, 작은 설치판 95.1MB, 설치 후 270.4MB
   - 내려받기: 실행 화면 Artifacts(PI-Scan-Setup·PI-Scan-Setup-slim·PI-Scan-portable·build-report)
+- (진행 중) 릴리스 전 독립 검토 3갈래(탐지기·파일 읽기·검사기) — 탐지기 15건·검사기 5건 수정(시험 tests/test_release_review.py, 전체 535개 통과, 외부 시료 점검 통과), 파일 읽기 11건 수정 중. 끝나면 D-167 기록

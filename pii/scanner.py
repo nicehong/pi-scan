@@ -80,6 +80,9 @@ def partial_message(res: dict):
     res["message"] = head + (" · " + res["message"] if res.get("message") else "")
 
 
+_DOC_FAMILY_EXT = frozenset((".docx", ".xlsx", ".xlsm", ".pptx", ".hwpx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt", ".hwp"))
+
+
 def scan_file(path: str, settings: dict, control=None) -> dict:
     """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다.
     control: 같은 프로세스에서 검사할 때 일시 중지·중지를 파일 도중에도 반영하기 위한 Scanner (작업자 프로세스는 None)"""
@@ -129,8 +132,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         reason = check_protected(src_path, ext) if ext in SUPPORTED_EXT else None
         # 확장자 변조·모르는 확장자 (D-149 ①): 확장자와 내용이 다르다고만 나온 파일(DRM 제품 표시 없음), 목록에 없는 확장자,
         # 문서를 담은 .zip 은 내용으로 실제 형식을 알아내 그 형식으로 검사한다
-        if settings.get("sniff_content", True) and (ext not in SUPPORTED_EXT or ext == ".zip" or reason == GENERIC_PROTECT):
+        # zip·OLE 계열 문서끼리 확장자를 바꾼 파일(docx → .xlsx 등)은 머리 표시가 같아 보호 확인을 통과하므로 늘 판별 (D-167)
+        if settings.get("sniff_content", True) and (ext not in SUPPORTED_EXT or ext == ".zip" or reason == GENERIC_PROTECT
+                                                    or (ext in _DOC_FAMILY_EXT and reason is None)):   # 암호·DRM 사유가 난 문서는 그대로
             real = real_kind(src_path, ext)
+            if real and ext in _DOC_FAMILY_EXT and reason is None and real not in _DOC_FAMILY_EXT:
+                real = None                  # 문서 계열은 다른 문서 형식으로 판별될 때만 — 최소 구조 hwpx 를 '일반 zip'으로 보지 않게
             if real and real in SUPPORTED_EXT:
                 spoof_dir, src_path = real_copy(src_path, real)
                 res["spoof"] = {"ext": ext or "(없음)", "real": real}
@@ -1504,14 +1511,16 @@ class Scanner:
             f = self.files[index] = dict(self.files[index])     # 고치지 않고 바꿔 넣음 (뒤에서 보관 중일 수 있음, D-79)
             f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
-                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0, "fp_types": {}})
+                      "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0, "fp_types": {},
+                      "dropped": {}})                         # 조치한 파일의 뺀 후보 수도 비움 (D-167)
+            f.pop("zparts", None)
             self._gen += 1
 
     def file_rows(self) -> list[dict]:
         with self.lock:
             files = list(self.files)
         order = {"detected": 0, "need_check": 1, "cannot": 2, "excepted": 3, "removed": 4, "clean": 5}
-        rows = [{k: v for k, v in f.items() if k != "findings"} for f in files]
+        rows = [{k: v for k, v in f.items() if k not in ("findings", "zparts")} for f in files]   # 묶음 보관본은 화면에 보내지 않음 (D-167)
         rows.sort(key=lambda f: (order[f["status"]], -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]))
         return rows
 
