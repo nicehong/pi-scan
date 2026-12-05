@@ -49,7 +49,7 @@
 
 ## 5. 시험 (고친 뒤 반드시)
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-04 기준 512개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-05 기준 514개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
@@ -67,7 +67,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 
 ## 6. 기록
 - **진행**: `PROGRESS.md` 에 무엇을 고쳤는지, 재현 시험과 고치기 전·후 결과, 아직 확인하지 못한 환경을 적습니다. 맨 위 '현재 상태' 표도 최신으로 맞춥니다.
-- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-04 기준 D-162부터)로 한 줄 표를 추가합니다.
+- **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-05 기준 D-163부터)로 한 줄 표를 추가합니다.
 - 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기
