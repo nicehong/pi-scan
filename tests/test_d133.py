@@ -43,7 +43,9 @@ class VehicleSpaced(unittest.TestCase):
         self.assertEqual(kinds("차량번호: 123 가 4567"), [("vehicle", "likely")])
 
     def test_spaced_without_context(self):
-        self.assertEqual(kinds("목록 12 가 3456"), [])
+        # D-165: 문맥 없는 띄어 쓴 꼴도 '의심'으로 남김(대화·녹취 글에 흔함, 법령·BMT·공개 저장소 약 7천만 자에서 이 모양 0건)
+        self.assertEqual(kinds("목록 12 가 3456"), [("vehicle", "suspect")])
+        self.assertEqual(kinds("101 호 1200만원"), [])        # 호실·금액 거름은 그대로
 
     def test_attached_unchanged(self):
         self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "likely")])

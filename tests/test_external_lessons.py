@@ -1,4 +1,4 @@
-"""D-164: 외부 공개 시료(KDPII 와 표기 변형판)로 잰 뒤 고친 빈틈 — 값은 모두 합성 (docs/EXTERNAL_BENCHMARK.md)"""
+"""D-164·D-165: 외부 공개 시료(KDPII 와 표기 변형판)로 잰 뒤 고친 빈틈 — 값은 모두 합성 (docs/EXTERNAL_BENCHMARK.md)"""
 import os
 import sys
 import unittest
@@ -22,6 +22,18 @@ CASES = [  # (문장, 항목, 찾아야 하면 True)
     ("값 13.19.381726.51", "driver", False),
     ("전화 0223456789로 주세요", "tel", True), ("연락처 0312345678", "tel", True),     # 붙여 쓴 일반전화는 표지 필수
     ("주문 0223456789", "tel", False), ("관리번호 0312345678", "tel", False),
+    # D-165 ④ 자기소개형 이름
+    ("99-123456-78이고, 이름은 김재형이에요.", "name", True), ("제 이름이 박지훈입니다", "name", True),
+    ("저는 김완수입니다.", "name", True), ("성함은 이서연입니다", "name", True), ("성명: 김재형", "name", True),
+    ("저는 학생입니다", "name", False), ("저는 괜찮아요", "name", False), ("이름은 중요합니다", "name", False),
+    ("이름은 미정이고", "name", False), ("예쁜 이름이구나 했지.", "name", False), ("나는 김치찌개야", "name", False),
+    # D-165 ⑤ 띄어 쓴 차량번호
+    ("혹시 앞에 세워진 12 보 3456가 네 차는 아니지", "vehicle", True), ("응, 34 주 5678.", "vehicle", True),
+    ("101 호 1200만원", "vehicle", False), ("제 12 조 2026년", "vehicle", False),
+    # D-165 ⑥ 한 글자씩 띄운 숫자
+    ("연락처 0 1 0 2 3 4 5 6 7 8 9", "mobile", True), ("주민번호 9 0 0 1 0 1 - 1 2 3 4 5 6 8", "rrn", True),
+    ("카드 5 4 0 9 2 6 1 8 3 7 4 5 1 0 2 4", "card", True),
+    ("응답 5 4 3 5 4 4 5 3 2 1 5 4 3", "rrn", False), ("9 0 0 1 0 1 1 2 3 4 5 6 8", "rrn", False),
 ]
 
 
@@ -34,3 +46,11 @@ class ExternalLessons(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpacedPositions(unittest.TestCase):
+    def test_span_maps_to_original(self):
+        t = "주민번호 9 0 0 1 0 1 - 1 2 3 4 5 6 8 입니다"
+        f = [x for x in D.scan(t) if x.type_id == "rrn"][0]
+        self.assertEqual(t[f.start:f.end], "9 0 0 1 0 1 - 1 2 3 4 5 6 8")
+        self.assertIn("글자 사이 빈칸을 붙여 읽음", f.evidence)

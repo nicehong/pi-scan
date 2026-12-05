@@ -9,7 +9,7 @@ import collections
 import ipaddress
 import os
 from . import asciire as re      # 숫자 정규식은 아스키 숫자만 (D-163)
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Callable, Optional
 
@@ -163,6 +163,11 @@ def _whole_word_re(k: str):
     if len(kl) == 1 and "가" <= kl <= "힣":
         return re.compile(r"(?<![가-힣])" + re.escape(kl))
     return None
+
+
+# 한 글자씩 띄운 숫자 구간 — 숫자 8개 이상이 모두 빈칸(또는 ' - ')으로 떨어져 있을 때만 (보통 묶음 '010 1234 5678' 은 해당 없음)
+_SPACED_DIGITS = re.compile(r"(?<![0-9])[0-9](?:(?: | ?- ?)[0-9]){7,}(?![0-9])")
+_SPACED_TYPES = frozenset(("rrn", "frn", "mobile", "tel", "card", "account", "driver"))
 
 
 @dataclass
@@ -1009,11 +1014,12 @@ def check_vehicle(m, ctx):
         # 두 자리 차종 분류기호 '00'(D-89), 0으로 시작하는 세 자리 차종기호, 일련번호 '0000'은 등록번호판이 아님 (D-132)
         return None
     kw = ctx.keyword("vehicle", ("차량", "차번", "번호판", "자동차", "이륜차"), m.start(), m.end())
-    if not kw and not raw[len(head)].strip():
-        return None   # '12 가 3456'처럼 숫자와 글자 사이를 띄운 꼴은 '차량' 문맥이 있을 때만 (D-133)
+    spaced = not raw[len(head)].strip()
+    # '12 가 3456'처럼 띄운 꼴은 D-133 에서 '차량' 문맥이 있을 때만 봤으나, 대화·녹취 글에 흔하고(KDPII 52건 모두 이 꼴)
+    # 법령·BMT·공개 저장소 약 7천만 자에서 문맥 없는 이 모양이 0건이라 문맥 없이도 '의심'으로 남김 (D-165)
     if not kw and _VEHICLE_BAD_TAIL.match(ctx.text, m.end()) is not None:
         return None   # '101호 1200만원'·'302호 2026년'·'12조 2026년'처럼 호실·조문 뒤 연도·금액·인원 제외 (D-132)
-    ev = ["번호판 형식"]
+    ev = ["번호판 형식" + (" (띄어 씀)" if spaced else "")]
     if kw:
         ev.append(kw)
     before = ctx.text[max(0, m.start() - 3): m.start()].rstrip()
@@ -1351,6 +1357,18 @@ def check_name(m, ctx):
     colon = any(c in sep for c in ":：=|")
     if kw in NAME_ROLE_MARKERS and not colon:
         return None                    # 역할어는 쌍점이 있을 때만 — '피해자 지원'·'환자 관리' (D-163)
+    cop = m.group("cop")
+    if kw in ("저는", "나는"):
+        # '저는 ○○○입니다'는 서술어가 붙고 세 글자 이상 이름 모양일 때만 — '저는 학생입니다'·'저는 괜찮아요' (D-165)
+        if not cop or cop in ("씨", "님") or len(v) < 3 or not near_name_ok(v) or not is_korean_name(v):
+            return None
+        return "likely", ["자기소개 '저는 … 입니다'", "성씨·이름 글자 일치"], mask_name(v)
+    if v in NAME_STOP:
+        return None
+    if m.group("pt"):
+        if not sep[len(m.group("pt")):].strip(" \t") and " " not in sep and "\t" not in sep:
+            return None                # '이름이구나'·'이름은요' — 조사 뒤에 빈칸·쌍점 없이 붙은 글자는 이름이 아님
+        colon = True                   # '이름은 김재형이에요'·'성함은 …' — 표지가 분명해 쌍점과 같게 (D-165)
     if v in NAME_STOP_ROLE:
         return None
     if colon:
@@ -1620,9 +1638,10 @@ TYPES: list[TypeDef] = [
     TypeDef("name", "성명", "C", 13, NAME_MARKERS,
             # 이름 자리가 다른 표지어로 시작하면 건너뜀 — '신청인 성명: 박서연'에서 '신청인'이 '성명'을 먹지 않게 (D-134)
             # 표지 꾸밈: '성 명', '성명(한글)', '[성명]', '**성명**', 구분 '=' '|' (D-163)
-            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|성[ \t]명)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
-                       r"[ \t]*[:：=|]?[ \t]*(?!" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) +
-                       r")(?P<val>[가-힣]{2,4})(?![가-힣])"),
+            # 자기소개형: '이름은 김재형이에요', '제 이름이 박지훈입니다', '저는 김완수입니다' (D-165, KDPII)
+            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|성[ \t]명|저는|나는)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
+                       r"(?P<pt>(?<=이름|성함)(?:은|는|이))?[ \t]*[:：=|]?[ \t]*(?!" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) +
+                       r")(?P<val>[가-힣]{2,4}?)(?P<cop>이에요|예요|입니다|이고|이며|이라고|라고|이야|이요|이래요|래요|씨|님)?(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
     TypeDef("password", "비밀번호", "B", 14, ("비밀번호",),
             # '초기비밀번호'·'DB_PASSWORD'처럼 앞에 붙은 글자는 허용, 짧은 'pwd'·'PW'만 영문·숫자 낱말 가운데를 뺌 (D-133).
@@ -1787,7 +1806,7 @@ _D6 = re.compile(r"\d{6}")
 # 거름망: 낱말 여러 개를 한 번에 찾음. 주소는 정식 도 이름(전라남도·경상북도·충청북도 등)도 — 줄임말(전남·경북)만 보면
 # 그런 주소는 아예 검사하지 않았음 (D-134)
 _REGION_ANY = re.compile("|".join(map(re.escape, REGIONS + ["충청", "전라", "경상"])))
-_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|성[ \t]명")
+_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|성[ \t]명|저는|나는")
 _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
 _PASSPORT_ANY = re.compile("[A-Za-z]")      # 여권 형식 앞글자 (영문, 소문자는 문맥 필수 D-90·D-163)
 _PW_ANY = re.compile("비밀번호|패스워드|password|passwd|pwd")
@@ -1857,6 +1876,41 @@ class Detector:
     def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None,
              hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, ..., header)]"""
+        out = self._scan(text, header_at, cells, near, hdr_low, lot_hdr)
+        if cells or not text or " " not in text or _SPACED_DIGITS.search(text) is None:
+            return out
+        return out + self._scan_spaced(normalize(text), header_at, near, lot_hdr, out)
+
+    def _scan_spaced(self, t: str, header_at, near, lot_hdr, found) -> list[Finding]:
+        """'0 1 0 2 3 4 5 …'처럼 숫자를 한 글자씩 띄운 구간(PDF 글자 간격·받아쓰기)은 빈칸을 지운 사본을 한 번 더 검사해
+        위치를 원문으로 되돌린다. 설문 응답 같은 한 자리 숫자 나열과 구분되지 않아 그 항목의 문맥 표지가 있을 때만
+        (휴대전화는 010 식별번호가 뚜렷해 표지 없이도) 남긴다 (D-165, KDPII 표기 변형)."""
+        mp, parts, last = [], [], 0
+        runs = []
+        for r in _SPACED_DIGITS.finditer(t):
+            parts.append(t[last:r.start()]); mp.extend(range(last, r.start()))
+            for i in range(r.start(), r.end()):
+                if t[i] != " ":
+                    parts.append(t[i]); mp.append(i)
+            runs.append((r.start(), r.end())); last = r.end()
+        parts.append(t[last:]); mp.extend(range(last, len(t)))
+        mp.append(len(t))
+        col = "".join(parts)
+        hdr = header_at or (lambda pos: "")
+        extra = []
+        for f in self._scan(col, lambda p: hdr(mp[min(p, len(mp) - 1)]), None, near, None, lot_hdr):
+            if f.type_id not in _SPACED_TYPES:
+                continue
+            st, en = mp[f.start], mp[f.end - 1] + 1
+            if not any(a <= st and en <= b for a, b in runs) or any(g.start < en and st < g.end for g in found):
+                continue
+            if f.type_id != "mobile" and not any(e.startswith(("문맥 키워드", "열 제목", "표지어")) for e in f.evidence):
+                continue
+            extra.append(replace(f, start=st, end=en, evidence=list(f.evidence) + ["글자 사이 빈칸을 붙여 읽음"]))
+        return extra
+
+    def _scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None,
+              hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         if not text or not text.strip():
             return []
         text = normalize(text)
