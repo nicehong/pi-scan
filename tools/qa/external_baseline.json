@@ -1,0 +1,117 @@
+{
+ "kdpii_test_dedup": {
+  "fp": 1,
+  "hit": {
+   "ACCOUNT_NUMBER": 68,
+   "ADDRESS": 2,
+   "CARD_NUMBER": 7,
+   "DATE": 16,
+   "DRIVER_LICENSE": 16,
+   "EMAIL": 81,
+   "FRN": 9,
+   "IPADDRESS": 11,
+   "PASSPORT": 15,
+   "PERSON": 21,
+   "PHONE": 110,
+   "RRN": 18,
+   "VEHICLE_PLATE": 49
+  },
+  "hits": 423
+ },
+ "stress_fullwidth": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 68,
+   "ADDRESS": 2,
+   "CARD_NUMBER": 7,
+   "DATE": 16,
+   "DRIVER_LICENSE": 16,
+   "EMAIL": 81,
+   "FRN": 9,
+   "IPADDRESS": 11,
+   "PASSPORT": 15,
+   "PERSON": 9,
+   "PHONE": 110,
+   "RRN": 18,
+   "VEHICLE_PLATE": 49
+  },
+  "hits": 411
+ },
+ "stress_nospace": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 25,
+   "ADDRESS": 1,
+   "CARD_NUMBER": 6,
+   "DATE": 15,
+   "DRIVER_LICENSE": 11,
+   "EMAIL": 1,
+   "FRN": 1,
+   "PERSON": 7,
+   "PHONE": 16,
+   "VEHICLE_PLATE": 49
+  },
+  "hits": 132
+ },
+ "stress_sep_dot": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 39,
+   "ADDRESS": 1,
+   "CARD_NUMBER": 1,
+   "DRIVER_LICENSE": 12,
+   "EMAIL": 2,
+   "FRN": 1,
+   "PERSON": 4,
+   "PHONE": 77,
+   "RRN": 1,
+   "VEHICLE_PLATE": 1
+  },
+  "hits": 139
+ },
+ "stress_sep_none": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 38,
+   "ADDRESS": 1,
+   "CARD_NUMBER": 1,
+   "DRIVER_LICENSE": 12,
+   "EMAIL": 2,
+   "FRN": 9,
+   "PERSON": 4,
+   "PHONE": 46,
+   "RRN": 18,
+   "VEHICLE_PLATE": 1
+  },
+  "hits": 132
+ },
+ "stress_sep_space": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 39,
+   "ADDRESS": 1,
+   "CARD_NUMBER": 1,
+   "DRIVER_LICENSE": 12,
+   "EMAIL": 2,
+   "FRN": 9,
+   "PERSON": 4,
+   "PHONE": 77,
+   "RRN": 18,
+   "VEHICLE_PLATE": 1
+  },
+  "hits": 164
+ },
+ "stress_spaced": {
+  "fp": 0,
+  "hit": {
+   "ACCOUNT_NUMBER": 41,
+   "CARD_NUMBER": 1,
+   "DRIVER_LICENSE": 1,
+   "FRN": 1,
+   "PERSON": 1,
+   "PHONE": 55,
+   "RRN": 1
+  },
+  "hits": 101
+ }
+}

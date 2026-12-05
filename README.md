@@ -217,6 +217,8 @@ python -m unittest discover -s tests  # 단위·통합 테스트
 python tests/accuracy.py              # 정확도(10.2 기준) 보고 — 합성 시료 기준. 실제 업무 자료의 정확도가 아님 (docs/ACCURACY_PLAN.md)
 python tests/perf.py                  # 성능 측정 → docs/PERF.md  (--docs 300 --out 파일 로 축소·저장 위치 지정)
 python tools/ui_test.py 출력폴더       # 화면 자동 시험(검사→조치→지난 결과 열기), Python playwright 필요
+python tools/qa/robust.py                       # 무작위 글자 견고성 점검(오류 0 이어야, D-166)
+python tools/qa/external_bench.py               # 외부 공개 시료(KDPII) 회귀 점검 — 기준 tools/qa/external_baseline.json
 python tools/bmt/make_bmt.py 출력폴더 --variants 12   # 비교 시험(BMT) 합성 시료·정답표(정답표.xlsx·정답.json) 만들기
 python tools/bmt/make_bmt.py 출력폴더 --edition 5     # 5판(형식별 목표 개수 약 2,300개) + 무결성 검사·재현 정보(무결성검사.txt·재현정보.json)
 python tools/blind/fill_forms.py make 양식폴더 출력폴더   # 블라인드 세트: 빈 양식의 {{칸 이름}}에 합성 값 채우기 (docs/BLIND_PLAN.md)

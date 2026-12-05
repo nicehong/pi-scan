@@ -83,9 +83,66 @@ def ocr_fix(line: str) -> "OcrLine":
             st, en = m.start(7), m.end(8)
         out[st:en] = list(a + b + " ")
         fixes.append((max(0, m.start() - 2), en, f"{OCR_FIX_NOTE}(번호 안 빈칸)"))
+    t = "".join(out)
+    # ④ 여권번호 앞 'M' 이 『/·)/·)ㅅ/ 로, 가운데 영문 E·J 가 ㄷ·) 로 뭉개진 경우 (D-166, BMT 5판 스캔 PDF) — 길이 유지
+    for m in _PASS_GARBLE.finditer(t):
+        g, body = m.group(1), m.group(2)
+        body2 = body[:3] + {"ㄷ": "E", ")": "J"}.get(body[3], body[3]) + body[4:] if len(body) == 8 and not body.isdigit() else body
+        t = t[:m.start(1)] + " " * (len(g) - 1) + "M" + body2 + t[m.end(2):]
+        fixes.append((max(0, m.start(1) - 2), m.end(2), f"{OCR_FIX_NOTE}(여권 종류 기호 'M')"))
+    for m in _PASS_INNER.finditer(t):
+        t = t[:m.start(1)] + {"ㄷ": "E", ")": "J"}[m.group(1)] + t[m.end(1):]
+        fixes.append((max(0, m.start() - 2), m.end(), f"{OCR_FIX_NOTE}(여권 가운데 영문)"))
+    out = list(t)
+    # ③ 숫자 10개 이상인 덩어리 안에 끼어든 빈칸·한글 자모 (D-166, BMT 5판 남은 놓침 — '3712-1 28887-59604', '01 0-9626-…',
+    # '3ㅋ712-…', '457002881331 7370'): 원래 줄에서 번호를 못 찾고, 끼어든 글자를 덩어리 끝으로 옮긴 줄에서는 검증식까지 맞는
+    # 번호가 덩어리 전체를 덮을 때만 쓴다(서로 다른 번호를 잇는 일을 막음). 길이는 그대로.
+    for m in list(_NUM_RUN.finditer(t)):
+        run = m.group(0)
+        if " " not in run and not _JAMO.search(run):
+            continue
+        det = _num_detector()
+        if any(f.start < m.end() and m.start() < f.end and f.type_id in _NUM_TYPES for f in det.scan(t)):
+            continue
+        toks = [(x.start() + m.start(), x.end() + m.start()) for x in re.finditer(r"\S+", run)]
+        best = None
+        for i in range(len(toks)):
+            for j in range(len(toks) - 1, i - 1, -1):
+                st, en = toks[i][0], toks[j][1]
+                seg = t[st:en]
+                kept = "".join(c for c in seg if c.isdigit() or c == "-")
+                removed = len(seg) - len(kept)
+                nd = sum(c.isdigit() for c in kept)
+                if not removed or removed > 3 or not 10 <= nd <= 19:
+                    continue
+                cand = t[:st] + kept + " " * removed + t[en:]
+                if any(f.type_id in _NUM_TYPES and f.start <= st + 1 and f.end >= st + len(kept) for f in det.scan(cand)):
+                    if best is None or (len(kept), removed) < (len(best[2]), best[3]):
+                        best = (st, en, kept, removed)     # 가장 짧은 범위 — 옆 칸 숫자까지 이어 붙이지 않게
+        if not best:
+            continue
+        st, en, kept, _ = best
+        t = t[:st] + kept + " " * (en - st - len(kept)) + t[en:]
+        out = list(t)
+        fixes.append((max(0, st - 2), st + len(kept), f"{OCR_FIX_NOTE}(번호 안 빈칸·자모)"))
     r = OcrLine("".join(out))
     r.fixes = fixes
     return r
+
+
+_PASS_GARBLE = re.compile(r"(?<![0-9A-Za-z])(『/|\)ㅅ/|\)/)(\d{8}|\d{3}[A-Zㄷ)]\d{4})(?![0-9A-Za-z])")
+_PASS_INNER = re.compile(r"(?<![0-9A-Za-z])M\d{3}([ㄷ)])\d{4}(?![0-9A-Za-z])")
+_NUM_RUN = re.compile(r"(?<![0-9A-Za-z])[0-9](?:[0-9-]| (?=[0-9])|[ㄱ-ㅎㅏ-ㅣ](?=[0-9]))+[0-9](?![0-9])")
+_JAMO = re.compile(r"[ㄱ-ㅎㅏ-ㅣ]")
+_NUM_TYPES = frozenset(("card", "mobile", "tel", "rrn", "frn", "driver", "account", "passport"))
+_NUM_DET = []
+
+
+def _num_detector():
+    if not _NUM_DET:
+        from ..detectors import Detector
+        _NUM_DET.append(Detector())
+    return _NUM_DET[0]
 
 
 # 글자 인식에서 값이 뭉개진 부분만 다시 읽기 (D-155, 2026-12-04 외부 검토 반영: 뭉개진 구간만 바꾸고 줄의 나머지는 그대로).

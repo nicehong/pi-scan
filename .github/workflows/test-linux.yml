@@ -44,6 +44,16 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: 정확도 평가
         run: python tests/accuracy.py
+      - name: 무작위 글자 견고성 점검 (탐지기가 어떤 줄에서도 오류를 내지 않는지, D-166)
+        run: python tools/qa/robust.py 60000 5
+      - name: 외부 공개 시료 회귀 점검 (KDPII 시험 분할·표기 변형판 — 1T/veil-pii-ko-stress, CC-BY-4.0, D-166)
+        if: matrix.python == '3.12'
+        run: |
+          set +e
+          python tools/qa/external_bench.py
+          code=$?
+          if [ "$code" = "2" ]; then echo "::warning::외부 시료를 받지 못해 판정 보류(네트워크)"; exit 0; fi
+          exit $code
 
   rhel-compatible:
     runs-on: ubuntu-24.04
