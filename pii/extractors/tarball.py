@@ -35,8 +35,8 @@ def _name(raw: str) -> str:
 
 
 def _gz_stem(name: str) -> str:
-    """'자료.csv.gz' → '자료.csv'. 줄기가 없으면 '내용'."""
-    return (name[:-3] if name.lower().endswith(".gz") else name) or "내용"
+    """'자료.csv.gz' → '자료.csv'. 이름이 .gz 로 끝나지 않으면(확장자를 바꾼 gz·임시 복사본) '내용' (D-167)."""
+    return (name[:-3] if name.lower().endswith(".gz") else "") or "내용"
 
 
 def _copy_capped(src, dst_path: str, cap: int) -> int:
@@ -53,9 +53,25 @@ def _copy_capped(src, dst_path: str, cap: int) -> int:
             dst.write(b)
 
 
+_HDR_MAX = 1 << 20          # 긴 이름(GNU LongLink)·pax 머리 정보 크기 상한 — 머리에 적힌 크기만큼 메모리로 읽기 때문 (D-167)
+_HEADERS_MAX = 100_000      # 폴더·링크까지 센 항목 수 상한 — 스트림 목록이 끝없이 쌓이지 않게 (D-167)
+
+
+class _SafeTarInfo(tarfile.TarInfo):
+    def _proc_gnulong(self, tf):
+        if self.size > _HDR_MAX:
+            raise tarfile.HeaderError("긴 이름 머리 정보가 비정상적으로 큼")
+        return super()._proc_gnulong(tf)
+
+    def _proc_pax(self, tf):
+        if self.size > _HDR_MAX:
+            raise tarfile.HeaderError("pax 머리 정보가 비정상적으로 큼")
+        return super()._proc_pax(tf)
+
+
 def _is_tar(path: str) -> bool:
     try:
-        with tarfile.open(path, "r|*") as tf:
+        with tarfile.open(path, "r|*", tarinfo=_SafeTarInfo) as tf:
             tf.next()
         return True
     except (tarfile.TarError, OSError, EOFError, zlib.error):
@@ -64,8 +80,8 @@ def _is_tar(path: str) -> bool:
 
 def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
-    from .archive import (BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive,
-                          relabel, reveal_pick)
+    from .archive import (BOMB_MIN, BOMB_RATIO, MAX_ALL_MEMBERS, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, count_member,
+                          extract_archive, relabel, reveal_pick)
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -102,7 +118,8 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
         """(번호, 안의 이름, 크기, 내용 읽개 또는 None). 일반 파일만. 단일 gz 는 파일 하나."""
         ext0 = os.path.splitext(path)[1].lower()
         if ext0 == ".gz" and not _is_tar(path):
-            stem = _gz_stem(os.path.basename(path))
+            base = os.path.basename(path)
+            stem = "내용" if base.startswith("real.") and not prefix else _gz_stem(base)   # 확장자 변조 임시 복사본 이름은 내보이지 않음 (D-167)
             if prefix:                                   # 안의 압축·첨부: 임시 이름 대신 바깥에서 붙인 이름의 줄기
                 last = prefix.strip().rstrip(SEP.strip()).strip().split(SEP.strip())[-1].strip()
                 if last.startswith("첨부 '") and last.endswith("'"):
@@ -113,17 +130,25 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             return
         with open(path, "rb") as raw:
             try:
-                tf = tarfile.open(fileobj=raw, mode="r|*", encoding="utf-8", errors="surrogateescape")
+                tf = tarfile.open(fileobj=raw, mode="r|*", encoding="utf-8", errors="surrogateescape", tarinfo=_SafeTarInfo)
             except (tarfile.TarError, EOFError, zlib.error) as e:
                 raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
             with tf:
                 k = -1
+                headers = 0
                 for m in tf:
+                    headers += 1
+                    tf.members = []                 # 스트림 모드에서 쌓이는 목록 비움 (D-167)
+                    if headers > _HEADERS_MAX:
+                        over.append(f"압축 안의 항목이 너무 많아({_HEADERS_MAX:,}개 넘음) 나머지는 검사하지 않음")
+                        return
                     if not m.isfile():
                         continue
                     k += 1
                     if k >= MAX_MEMBERS:
-                        raise CannotScan(f"압축 안의 파일이 너무 많음 ({MAX_MEMBERS:,}개 넘음)")
+                        # 그때까지 검사한 결과는 두고 나머지만 건너뜀 — 끝에서 '검사 못함'으로 결과를 모두 잃던 것 (D-167)
+                        over.append(f"압축 안의 파일이 너무 많아({MAX_MEMBERS:,}개 넘음) 나머지는 검사하지 않음")
+                        return
                     if prog is not None:
                         prog(frac=min(0.99, raw.tell() / packed), text=f"{k + 1}번째", where=_name(m.name))
                     yield k, _name(m.name), m.size, (tf, m)
@@ -131,6 +156,8 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     from ..tempfiles import make_dir
     tmpdir = make_dir()
     out = 0                                              # 이 압축에서 푼 크기 (폭탄 판정)
+    walked = 0                                           # 건너뛴 파일까지 지나간 크기 — 스트림은 건너뛰어도 끝까지 풀며 지나감 (D-167)
+    over: list = []
     on_path = bool(settings.get("_reveal_loc")) and depth >= 1
     done_path = False
     try:
@@ -152,6 +179,11 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     if stats is not None and report is not None:
                         stats.setdefault("marks", []).append((k, len(report)))
                 ext = os.path.splitext(inner)[1].lower()
+                if size:
+                    walked += size
+                    if walked > bomb_cap:
+                        note(inner, "압축률이 비정상적으로 높아 열지 않음 (압축 폭탄 의심)")
+                        break
                 nested = ext in ARCHIVE_EXT
                 pick = reveal_pick(settings, depth, prefix, inner, ext)
                 if pick is None:
@@ -178,6 +210,9 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 if nested and depth >= MAX_DEPTH:
                     note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
                     continue
+                if count_member(state):
+                    note(inner, f"압축 전체에서 꺼낸 파일이 {MAX_ALL_MEMBERS:,}개를 넘어 나머지는 검사하지 않음")
+                    break
                 if size is not None and state["total"] + size > MAX_TOTAL:
                     note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
                     break
@@ -225,7 +260,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                         note(inner, why)
                         continue
                     state["scanned"] += 1
-                    for seg in EXTRACTORS[ext](tmp, inner_settings):
+                    for seg in EXTRACTORS[ext](tmp, dict(inner_settings, _nest=(depth + 1, state))):
                         seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
                         seg.member = prefix + inner
                         if real:
@@ -238,6 +273,8 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 finally:
                     if os.path.exists(tmp):
                         _shred(tmp)
+            if over:
+                note("(나머지)", over[0])
         except (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile) as e:
             if state["scanned"] == 0:
                 raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")

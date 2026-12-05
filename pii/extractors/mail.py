@@ -16,6 +16,7 @@ from .base import CannotScan, Segment
 
 SEP = " › "
 MAX_ATTACH = 200
+MAIL_EXT = (".eml", ".msg")
 
 
 def _lines(text: str):
@@ -53,7 +54,7 @@ def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
     settings = dict(settings, _resumable=False, _resume_ck=None)   # 첨부 안의 PDF·동영상은 '여기까지 끝남'을 남기지 않음 (D-109)
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
-    from .archive import _shred, extract_archive, hinted_ext
+    from .archive import MAX_DEPTH, _shred, extract_archive, hinted_ext
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -113,7 +114,15 @@ def _attachments(items, settings: dict, rid_start: int):
                     from ..scanner import scaled_progress
                     m = min(len(items), MAX_ATTACH)
                     sub = dict(settings, _progress=scaled_progress(settings["_progress"], n, m, f"첨부 {n + 1}/{m}", name))
-                inner = extract_archive(tmp, sub, prefix=pref) if ext in ARCHIVE_EXT else EXTRACTORS[ext](tmp, sub)
+                # 압축 안의 메일이면 깊이·상한(state)을 이어 셈 — 메일↔압축을 번갈아 넣어 깊이 상한을 피하던 것 (D-167)
+                nd, nst = settings.get("_nest") or (0, None)
+                if nd >= MAX_DEPTH and (ext in ARCHIVE_EXT or ext in MAIL_EXT):
+                    note(name, f"압축·메일 안의 압축·메일은 {MAX_DEPTH}단계까지만 검사")
+                    continue
+                if ext in ARCHIVE_EXT:
+                    inner = extract_archive(tmp, sub, prefix=pref, depth=nd, state=nst)
+                else:
+                    inner = EXTRACTORS[ext](tmp, dict(sub, _nest=(nd + 1, nst)) if ext in MAIL_EXT else sub)
                 c = 0
                 for seg in inner:
                     if ext not in ARCHIVE_EXT:

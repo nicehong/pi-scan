@@ -7,6 +7,7 @@ zip(D-50)과 같은 규칙: 안의 파일 형식은 설정 › 파일 형식을 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -93,7 +94,9 @@ def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
         raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
     step = watch_sec or WATCH_SEC
     start = time.time()
-    free0 = _free(watch_dir)
+    # 남은 공간 감소량은 Windows 에서만 본다 — 리눅스는 폴더 크기가 바로 보이고, 다른 작업자·프로그램의 쓰기까지 7-Zip 몫으로 세어
+    # 정상 7z 를 중간에 끊던 일이 있었음 (D-167, 릴리스 전 검토). Windows 에서도 같은 위험이 있어 상한의 1.5배를 넘을 때만
+    free0 = _free(watch_dir) if os.name == "nt" else None
     while True:
         try:
             proc.communicate(timeout=step)
@@ -105,7 +108,7 @@ def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
             used = _tree_size(watch_dir)
             if free0 is not None:
                 now = _free(watch_dir)
-                if now is not None:
+                if now is not None and free0 - now > cap * 1.5:
                     used = max(used, free0 - now)
             if used > cap:
                 _kill_tree(proc)
@@ -143,7 +146,8 @@ def list_members(path: str) -> list:
                 items.append({"path": cur["Path"], "size": int(cur.get("Size") or 0),
                               "packed": int(cur["Packed Size"]) if (cur.get("Packed Size") or "").isdigit() else None,
                               "dir": cur.get("Attributes", "").startswith("D") or cur.get("Folder") == "+",
-                              "encrypted": cur.get("Encrypted") == "+"})
+                              "encrypted": cur.get("Encrypted") == "+",
+                              "link": re.search(r"(?:^|\s)l[rwx-]{9}", cur.get("Attributes", "")) is not None})   # 심볼릭 링크 (D-167)
             cur = {}
             continue
         k, sep, v = line.partition(" = ")
@@ -154,7 +158,8 @@ def list_members(path: str) -> list:
 
 def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
-    from .archive import BOMB_MIN, BOMB_RATIO, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, extract_archive, relabel, reveal_pick
+    from .archive import (BOMB_MIN, BOMB_RATIO, MAX_ALL_MEMBERS, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, count_member,
+                          extract_archive, relabel, reveal_pick)
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -180,7 +185,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if report is not None:
             report.append((prefix + inner, why))
 
-    items = [i for i in list_members(path) if not i["dir"]]
+    items = [i for i in list_members(path) if not i["dir"] and not i.get("link")]   # 링크는 내용이 아니라 꺼내지 않음 (D-167)
     if len(items) > MAX_MEMBERS:
         raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(items):,}개, 상한 {MAX_MEMBERS:,}개)")
     if items and all(i["encrypted"] for i in items):
@@ -220,6 +225,9 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
         if nested and depth >= MAX_DEPTH:
             note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
             continue
+        if count_member(state):
+            note(inner, f"압축 전체에서 꺼낸 파일이 {MAX_ALL_MEMBERS:,}개를 넘어 나머지는 검사하지 않음")
+            break
         if state["total"] + it["size"] > MAX_TOTAL:
             note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
             break
@@ -310,7 +318,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     note(inner, why)
                     continue
                 state["scanned"] += 1
-                for seg in EXTRACTORS[ext](tmp, inner_settings):
+                for seg in EXTRACTORS[ext](tmp, dict(inner_settings, _nest=(depth + 1, state))):
                     seg.loc_prefix = f"{prefix}{inner}{SEP}{seg.loc_prefix}"
                     seg.member = prefix + inner
                     if real:
