@@ -3,7 +3,7 @@
 PC에 저장된 문서·데이터 파일에서 개인정보를 찾아 **어느 파일 어디에 있는지**와 **판정 근거**를 보여 주는 프로그램입니다. **Windows**용 설치 파일을 제공하고, **리눅스**에서는 소스로 실행해 쓸 수 있습니다(아래 '지원 운영체제').
 모든 처리는 PC 안에서만 이뤄지며 인터넷으로 아무것도 보내지 않습니다(새 버전 알림을 켜면 GitHub에서 버전 번호만 받아 옴 — 6장). 결과 파일·로그에는 `010-****-6673`처럼 **가린 값**만 남습니다. 화면도 가린 값으로 보여 주고, 오탐인지 확인할 때만 한 건씩 [검출 값 보기]로 원래 값을 파일에서 다시 읽어 15초 동안 보여 줍니다(저장·기록하지 않음).
 
-- 기준 문서: [docs/DESIGN.md](docs/DESIGN.md) (설계서 v0.2) · 결정 기록: [docs/DECISIONS.md](docs/DECISIONS.md) · 성능: [docs/PERF.md](docs/PERF.md)
+- 기준 문서: [docs/DESIGN.md](docs/DESIGN.md) (설계서 v0.2) · 결정 기록: [docs/DECISIONS.md](docs/DECISIONS.md) · 성능: [docs/PERF.md](docs/PERF.md) · 외부 시료·다른 엔진 비교: [docs/EXTERNAL_BENCHMARK.md](docs/EXTERNAL_BENCHMARK.md) · 상용화 로드맵: [docs/COMMERCIAL_ROADMAP.md](docs/COMMERCIAL_ROADMAP.md)
 - 법령 기준일: 2026-11-30 (「개인정보 보호법」(2026. 3. 10. 공포, 2026. 9. 11. 시행), 「개인정보 보호법 시행령」(2026. 11. 10. 공포·시행), 「개인정보의 안전성 확보조치 기준」 고시 제2026-9호)
 
 ## 1. 설치

@@ -23,6 +23,9 @@
 | `docs/DESIGN.md` | 처음 설계(6.3a 는 지금의 결과 화면) |
 | `README.md` | 사용법·개인정보 처리 방식·알려진 한계 |
 | `docs/PORTING_LINUX.md` | 리눅스·RHEL 차이와 한계 |
+| `docs/EXTERNAL_BENCHMARK.md` · `docs/RESEARCH_PII_ENGINES.md` | 외부 공개 시료(KDPII 등)·다른 엔진과의 비교 측정, 다른 엔진에서 배운 점 |
+| `docs/BLIND_PLAN.md` · `docs/ACCURACY_PLAN.md` | 블라인드 시험(C단계)·실제 업무 자료 검증 계획 |
+| `docs/COMMERCIAL_ROADMAP.md` | 상용화에 필요한 빈칸·순서·진행 상태(4장을 작업 때마다 갱신) |
 
 ## 3. 코드 구조
 | 위치 | 역할 |
