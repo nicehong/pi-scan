@@ -126,5 +126,48 @@ class DriveProbe(unittest.TestCase):
         self.assertLess(body.index('boot.classList.add("done")'), body.index('call("list_drives")'))
 
 
+class StartLogging(unittest.TestCase):
+    """D-170: 빈 창일 때 어느 단계까지 갔는지·오류를 로그로 알 수 있게."""
+
+    def test_mark_logs_step_and_time(self):
+        with self.assertLogs("pi-scan", "INFO") as cm:
+            startwatch.mark("창을 만듦")
+        self.assertRegex(cm.output[0], r"시작 단계: 창을 만듦 \(\d+\.\d초\)")
+
+    def test_thread_exception_logged(self):
+        old_sys, old_thr = sys.excepthook, threading.excepthook
+        try:
+            startwatch.install_excepthooks()
+
+            def boom():
+                raise ValueError("시험 오류")
+            with self.assertLogs("pi-scan", "ERROR") as cm:
+                t = threading.Thread(target=boom, name="시험스레드")
+                t.start()
+                t.join()
+            self.assertIn("시험스레드", cm.output[0])
+            self.assertIn("ValueError", cm.output[0])
+        finally:
+            sys.excepthook, threading.excepthook = old_sys, old_thr
+
+    def test_client_error_logged_and_capped(self):
+        import app
+        api = app.Api.__new__(app.Api)
+        with self.assertLogs("pi-scan", "ERROR") as cm:
+            self.assertTrue(api.client_error("TypeError: x is undefined " + "가" * 2000))
+        self.assertIn("화면 스크립트 오류: TypeError", cm.output[0])
+        self.assertLess(len(cm.output[0]), 700)
+
+    def test_ui_reports_errors_without_token(self):
+        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "app.js"), encoding="utf-8").read()
+        self.assertIn('window.addEventListener("error"', js)
+        self.assertIn('window.addEventListener("unhandledrejection"', js)
+        self.assertIn('split("?")[0]', js)          # 브라우저 화면 주소의 접속 값(?t=)을 로그에 남기지 않음
+        self.assertIn('reportErr("시작 실패', js)
+
+    def test_webview2_version_safe(self):
+        self.assertIsInstance(startwatch.webview2_version(), str)
+
+
 if __name__ == "__main__":
     unittest.main()
