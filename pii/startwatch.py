@@ -87,18 +87,62 @@ def stuck_message(waited: float, drive: str, free: int | None) -> str:
     return msg
 
 
-def watch(loaded: threading.Event, ask=None, fallback=None, timeout: float = TIMEOUT) -> str:
+FAIL_TEXT = "WebView2 initialization failed"
+
+
+class FailSignal(logging.Handler):
+    """화면 부품(pywebview)이 'WebView2 시작 실패'를 기록하면 event 를 켠다 — 30초를 기다리지 않고 바로 대처 (D-171)."""
+
+    def __init__(self, event: threading.Event):
+        super().__init__(logging.ERROR)
+        self.event = event
+
+    def emit(self, record):
+        try:
+            if FAIL_TEXT in record.getMessage():
+                self.event.set()
+        except Exception:
+            pass
+
+
+def failed_message() -> str:
+    return ("PI-Scan 화면(WebView2)을 시작하지 못했습니다(WebView2 오류 — 자세한 내용은 로그).\n\n"
+            "브라우저(Edge·Chrome 등)로 PI-Scan 화면을 열까요?\n"
+            "  예: 브라우저로 열기 (이 빈 창은 닫힙니다)\n"
+            "  아니요: 닫지 않고 그대로 두기\n\n"
+            "AdGuard 같은 웹 필터 프로그램이 브라우저 화면을 막으면 잠시 보호를 끄거나 127.0.0.1 을 예외로 넣어 주세요.")
+
+
+def watch(loaded: threading.Event, ask=None, fallback=None, timeout: float = TIMEOUT,
+          failed: threading.Event = None, on_fail=None) -> str:
     """loaded 가 timeout 안에 켜지지 않으면 기록하고 ask(메시지)로 묻는다. 돌려주는 값(시험용):
-    'ok' 제때 열림 · 'logged' 기록만(묻지 않음) · 'wait' 계속 기다리기 · 'fallback' 브라우저 화면으로."""
-    if loaded.wait(timeout):
+    'ok' 제때 열림 · 'logged' 기록만(묻지 않음) · 'wait' 계속 기다리기 · 'fallback' 브라우저 화면으로 ·
+    'retry' 시작 실패 신호를 받아 on_fail()이 다른 설정으로 다시 띄움(D-171)."""
+    end = time.monotonic() + timeout
+    while not loaded.is_set() and not (failed is not None and failed.is_set()):
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        loaded.wait(min(0.2, left))
+    if loaded.is_set():
         return "ok"
-    drive, free = temp_free()
-    log.error("화면(WebView2)이 %d초 안에 열리지 않음 — 임시 폴더 드라이브 남은 공간 %s",
-              int(timeout), "알 수 없음" if free is None else f"{free / 1024 ** 3:.1f}GB")
+    if failed is not None and failed.is_set():
+        log.error("화면(WebView2) 시작 실패 신호를 받음")
+        try:
+            if on_fail is not None and on_fail():
+                return "retry"
+        except Exception:
+            log.exception("다른 설정으로 다시 띄우기 실패")
+        msg = failed_message()
+    else:
+        drive, free = temp_free()
+        log.error("화면(WebView2)이 %d초 안에 열리지 않음 — 임시 폴더 드라이브 남은 공간 %s",
+                  int(timeout), "알 수 없음" if free is None else f"{free / 1024 ** 3:.1f}GB")
+        msg = stuck_message(timeout, drive, free)
     if ask is None:
         return "logged"
     try:
-        yes = bool(ask(stuck_message(timeout, drive, free)))
+        yes = bool(ask(msg))
     except Exception:
         log.exception("시작 감시 알림 실패")
         return "logged"
