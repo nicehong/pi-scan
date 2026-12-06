@@ -26,4 +26,11 @@ def setup_logging() -> str:
     if not any(isinstance(x, RotatingFileHandler) for x in lg.handlers):
         lg.addHandler(h)
     lg.propagate = False
+    # 화면 부품(pywebview)의 경고·오류도 같은 파일에 — WebView2 시작 실패가 여기에만 남아 원인을 알 수 없었음 (D-168)
+    pw = logging.getLogger("pywebview")
+    if not any(x is h or isinstance(x, RotatingFileHandler) for x in pw.handlers):
+        hw = RotatingFileHandler(path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        hw.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [화면 부품] %(message)s"))
+        hw.setLevel(logging.WARNING)
+        pw.addHandler(hw)
     return path

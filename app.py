@@ -1044,10 +1044,21 @@ def run_desktop() -> bool:
     win = webview.create_window(APP_TITLE, html=build_inline_ui(), js_api=api, width=1360, height=880,
                                 min_size=(1080, 700), background_color=_window_bg(), text_select=True)
     api._window = win
+    started = threading.Event()          # 화면이 한 번이라도 열렸는가 — 시작 감시용 (D-168)
+
+    def fallback_to_browser():
+        """화면이 끝내 열리지 않을 때: 브라우저 화면(D-20)을 따로 띄우고 빈 창은 닫는다.
+        창 스레드가 멈춰 창이 안 닫혀도 브라우저 화면은 열리도록 서버를 먼저(데몬 아닌 스레드로) 띄운다."""
+        threading.Thread(target=run_browser, name="pi-scan-browser-fallback").start()
+        try:
+            win.destroy()
+        except Exception:
+            log_exc("빈 창 닫기 실패")
 
     def on_loaded(window):
         """화면이 (다시) 열릴 때마다 끌어놓기 감지를 등록한다.
         전에는 시작 직후 한 번만 등록해, 첫 화면이 오류 페이지였거나 새로고침하면 끌어놓기가 동작하지 않았다 (D-28)."""
+        started.set()
         try:
             from webview.dom import DOMEventHandler
 
@@ -1080,6 +1091,10 @@ def run_desktop() -> bool:
 
     win.events.loaded += on_loaded
     win.events.closing += on_closing
+    from pii import startwatch
+    ask = startwatch.win_ask(f"{APP_NAME} 화면이 열리지 않음") if os.name == "nt" and not test_port else None
+    threading.Thread(target=startwatch.watch, args=(started, ask, fallback_to_browser), daemon=True,
+                     name="pi-scan-startwatch").start()
     webview.start(private_mode=True)
     return True
 
