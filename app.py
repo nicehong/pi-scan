@@ -1095,6 +1095,27 @@ def run_desktop() -> bool:
     api._window = win
     startwatch.mark("창을 만듦")
     started = threading.Event()          # 화면이 한 번이라도 열렸는가 — 시작 감시용 (D-168)
+    failed = threading.Event()           # 화면 부품이 'WebView2 시작 실패'를 기록함 (D-171)
+    logging.getLogger("pywebview").addHandler(startwatch.FailSignal(failed))
+    compat = os.environ.get("PISCAN_WV2_COMPAT") == "1" or _compat_marked()
+
+    def relaunch_compat():
+        """기본 방식(개인 모드·매번 새 임시 자료 폴더)으로 WebView2 가 시작하지 못하면, 일반 모드·고정 자료 폴더로
+        프로그램을 한 번 다시 띄운다 (D-171, 사용자 제보 2026-12-06: Edge 업데이트 뒤 0x8007139F). 이미 그 방식이면 False."""
+        if compat:
+            return False
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable] + sys.argv[1:]
+        else:
+            cmd = [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:]
+        env = dict(os.environ, PISCAN_WV2_COMPAT="1")
+        log.info("시작 감시: 일반 모드·고정 자료 폴더로 다시 띄움")
+        subprocess.Popen(cmd, env=env, close_fds=True)
+        try:
+            win.destroy()
+        except Exception:
+            log_exc("빈 창 닫기 실패")
+        return True
 
     def fallback_to_browser():
         """화면이 끝내 열리지 않을 때: 브라우저 화면(D-20)을 따로 띄우고 빈 창은 닫는다.
@@ -1110,6 +1131,8 @@ def run_desktop() -> bool:
         전에는 시작 직후 한 번만 등록해, 첫 화면이 오류 페이지였거나 새로고침하면 끌어놓기가 동작하지 않았다 (D-28)."""
         if not started.is_set():
             startwatch.mark("화면(HTML)을 불러옴")
+            if compat:
+                _mark_compat()           # 이 PC 는 다음부터 바로 일반 모드로 (WebView2 판이 바뀌면 다시 기본 방식부터)
         started.set()
         try:
             from webview.dom import DOMEventHandler
@@ -1144,10 +1167,46 @@ def run_desktop() -> bool:
     win.events.loaded += on_loaded
     win.events.closing += on_closing
     ask = startwatch.win_ask(f"{APP_NAME} 화면이 열리지 않음") if os.name == "nt" and not test_port else None
-    threading.Thread(target=startwatch.watch, args=(started, ask, fallback_to_browser), daemon=True,
+    threading.Thread(target=startwatch.watch, args=(started, ask, fallback_to_browser),
+                     kwargs={"failed": failed, "on_fail": relaunch_compat}, daemon=True,
                      name="pi-scan-startwatch").start()
-    webview.start(private_mode=True)
+    if compat:
+        store = _wv2_store()
+        startwatch.mark("WebView2 일반 모드·고정 자료 폴더로 시작")
+        webview.start(private_mode=False, storage_path=store)
+    else:
+        webview.start(private_mode=True)
     return True
+
+
+def _wv2_store() -> str:
+    """일반 모드 WebView2 자료 폴더 — %LOCALAPPDATA%\\PI-SCAN\\WebView2 (화면 자료만, 검사 결과는 들어가지 않음)."""
+    base = os.environ.get("LOCALAPPDATA") or cfg.data_dir()
+    d = os.path.join(base, "PI-SCAN", "WebView2")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _compat_file() -> str:
+    return os.path.join(cfg.data_dir(), "webview2_compat.txt")
+
+
+def _compat_marked() -> bool:
+    """전에 일반 모드로만 열렸고, 그때와 WebView2 판이 같으면 처음부터 일반 모드로 (D-171)."""
+    try:
+        with open(_compat_file(), encoding="utf-8") as fh:
+            return fh.read().strip() == startwatch.webview2_version()
+    except OSError:
+        return False
+
+
+def _mark_compat():
+    try:
+        os.makedirs(cfg.data_dir(), exist_ok=True)
+        with open(_compat_file(), "w", encoding="utf-8") as fh:
+            fh.write(startwatch.webview2_version())
+    except OSError:
+        log_exc("일반 모드 표시 저장 실패")
 
 
 def _pkg_version(name: str) -> str:

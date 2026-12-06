@@ -169,5 +169,57 @@ class StartLogging(unittest.TestCase):
         self.assertIsInstance(startwatch.webview2_version(), str)
 
 
+class FailRetry(unittest.TestCase):
+    """D-171: WebView2 시작 실패 신호를 받으면 30초 기다리지 않고 다른 설정으로 다시 띄우거나 바로 묻는다."""
+
+    def test_fail_signal_from_pywebview_log(self):
+        ev = threading.Event()
+        h = startwatch.FailSignal(ev)
+        pw = logging.getLogger("pywebview")
+        pw.addHandler(h)
+        try:
+            pw.error("WebView2 initialization failed with exception:\n (0x8007139F)")
+        finally:
+            pw.removeHandler(h)
+        self.assertTrue(ev.is_set())
+
+    def test_failure_triggers_retry_immediately(self):
+        import time
+        failed = threading.Event()
+        failed.set()
+        on_fail = mock.Mock(return_value=True)
+        ask = mock.Mock()
+        t0 = time.monotonic()
+        with self.assertLogs("pi-scan", "ERROR"):
+            r = startwatch.watch(threading.Event(), ask, mock.Mock(), timeout=30, failed=failed, on_fail=on_fail)
+        self.assertEqual(r, "retry")
+        self.assertLess(time.monotonic() - t0, 2)
+        on_fail.assert_called_once()
+        ask.assert_not_called()
+
+    def test_failure_in_compat_asks_at_once(self):
+        failed = threading.Event()
+        failed.set()
+        fb = mock.Mock()
+        msgs = []
+        with self.assertLogs("pi-scan", "INFO"):
+            r = startwatch.watch(threading.Event(), lambda m: msgs.append(m) or True, fb, timeout=30,
+                                 failed=failed, on_fail=lambda: False)
+        self.assertEqual(r, "fallback")
+        fb.assert_called_once()
+        self.assertIn("시작하지 못했습니다", msgs[0])
+
+    def test_compat_marker_follows_runtime_version(self):
+        import tempfile
+        import app
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app.cfg, "data_dir", return_value=d), \
+                mock.patch.object(app.startwatch, "webview2_version", return_value="158.0.4370.61"):
+            self.assertFalse(app._compat_marked())
+            app._mark_compat()
+            self.assertTrue(app._compat_marked())
+            with mock.patch.object(app.startwatch, "webview2_version", return_value="159.0.1.1"):
+                self.assertFalse(app._compat_marked())     # WebView2 판이 바뀌면 기본 방식부터 다시
+
+
 if __name__ == "__main__":
     unittest.main()
