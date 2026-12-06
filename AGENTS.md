@@ -50,15 +50,24 @@
 - 원본 삭제·암호화 보관을 바꿀 때는 시험(`tests/test_encrypt_safety.py`, `tests/test_actions.py`)으로 안전을 확인하기 전에 완료로 보고하지 않습니다.
 - 데이터 폴더(`%APPDATA%\PI-SCAN`, 리눅스 `~/.config/PI-SCAN`)의 파일은 `pii.settings.write_private`(600·원자적)로 씁니다.
 
-## 5. 시험 (고친 뒤 반드시)
+## 5. 시험 (고친 뒤 반드시) — 단계별로 (사용자 지시 2026-12-06: 매번 전체 시험은 시간이 너무 걸림)
+| 언제 | 돌릴 것 | 시간 |
+|---|---|---|
+| 고치는 중 | 관련 시험 파일만 `python tests/quick.py test_core test_ocr_fix` | 몇 초 |
+| 커밋·올리기 전 | 빠른 시험 `python tests/quick.py` (느린 시험 5개 파일 제외) | 약 2분 |
+| 올린 뒤 | 리눅스 자동 시험이 전체를 돌림 — 기다리지 말고 다음 일을 하다 결과를 확인, 실패하면 고침 | 기다림 없음 |
+| 빌드 전 | 전체 시험 (아래 첫 줄) | 약 6~7분 |
+| 탐지 규칙을 바꿨을 때만 | 정확도·외부 시료(`tools/qa/external_bench.py`)·BMT 재검사·법령 전문 오탐 | 필요할 때 |
+| 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 5분 |
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 모두 통과해야 함 (2026-12-05 기준 542개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-06 기준 542개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (512개, 약 2분)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
 - 결함을 고칠 때는 **재현 시험을 먼저** 쓰고, 고치기 전에 실패하는 것을 확인한 뒤 고칩니다.
 - 시간에 기대는 시험(`sleep` 후 '아직 검사 중'이라고 가정)은 쓰지 마세요. 빠른 시험 서버에서 실패합니다. 동영상 시험은 시험 전용 설정 `_test_frame_sleep` 와 '진행이 보고될 때까지 기다리기'를 씁니다(`tests/test_pause.py` 참고).
-- 모듈 몇 개만 골라 돌리면 `test_core` 준비 단계가 경로 문제로 실패할 수 있습니다. 판정은 위의 전체 실행으로 합니다.
+- 모듈 몇 개만 골라 돌릴 때는 `python tests/quick.py 모듈이름` 을 씁니다(경로를 맞춰 줌 — `python -m unittest tests.test_core` 처럼 직접 부르면 준비 단계가 실패할 수 있음). 최종 판정은 빌드 전 전체 실행으로 합니다.
 - **화면을 고쳤다면** 화면 자동 시험도 돌립니다(Python 용 Playwright 1.49.0 필요 — 프로젝트 구성요소가 아니므로 개발 환경에만 설치):
   ```bash
   python tools/ui_test.py 출력폴더                 # 개발용 브라우저 모드(Chromium). 다른 Chromium 을 쓰려면 PW_CHROMIUM_PATH
