@@ -221,5 +221,71 @@ class FailRetry(unittest.TestCase):
                 self.assertFalse(app._compat_marked())     # WebView2 판이 바뀌면 기본 방식부터 다시
 
 
+class BrowserFallback(unittest.TestCase):
+    """D-172: '예'를 누르면 브라우저 화면이 별도 프로그램으로 뜨고, 두 방식 모두 실패한 PC 는 다음부터 바로 브라우저 화면."""
+
+    def test_fallback_spawns_separate_browser_process(self):
+        import inspect
+        import app
+        src = inspect.getsource(app.run_desktop)
+        body = src[src.index("def fallback_to_browser"):src.index("def on_loaded")]
+        self.assertIn('_spawn_self(["--browser"])', body)
+        self.assertNotIn("threading.Thread(target=run_browser", body)
+
+    def test_spawn_self_command(self):
+        import app
+        with mock.patch.object(app.subprocess, "Popen") as po, mock.patch.object(app.sys, "frozen", True, create=True), \
+                mock.patch.object(app.sys, "executable", "C:/PI-SCAN/PI-SCAN.exe"):
+            app._spawn_self(["--browser"])
+        self.assertEqual(po.call_args[0][0], ["C:/PI-SCAN/PI-SCAN.exe", "--browser"])
+
+    def test_failed_flag_skips_window_until_runtime_changes(self):
+        import tempfile
+        import app
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app.cfg, "data_dir", return_value=d), \
+                mock.patch.object(app.startwatch, "webview2_version", return_value="158.0.4370.61"):
+            self.assertFalse(app._flag_matches("webview2_failed.txt"))
+            app._mark_flag("webview2_failed.txt")
+            self.assertTrue(app._flag_matches("webview2_failed.txt"))
+            with mock.patch.dict(sys.modules, {"webview": mock.Mock()}), mock.patch.object(app.sys, "argv", ["PI-SCAN.exe"]), \
+                    self.assertLogs("pi-scan", "INFO"):
+                self.assertFalse(app.run_desktop())          # main 이 브라우저 화면으로 넘어감
+            with mock.patch.object(app.startwatch, "webview2_version", return_value="159.0.1.1"):
+                self.assertFalse(app._flag_matches("webview2_failed.txt"))
+
+    def test_browser_idle_exit(self):
+        import time
+        import app
+        api = mock.Mock()
+        api._scanner.running = False
+        api._enc_running.return_value = False
+        srv = mock.Mock()
+        app._SEEN[0] = time.monotonic() - 10
+        with self.assertLogs("pi-scan", "INFO"):
+            app._browser_idle_exit(api, srv, idle=1, tick=0.01)
+        srv.shutdown.assert_called_once()
+        api._shutdown.assert_called_once()
+
+    def test_browser_not_exit_while_scanning(self):
+        import time
+        import app
+        api = mock.Mock()
+        api._scanner.running = True
+        srv = mock.Mock()
+        app._SEEN[0] = time.monotonic() - 10
+        t = threading.Thread(target=app._browser_idle_exit, args=(api, srv, 1, 0.01), daemon=True)
+        t.start()
+        t.join(0.2)
+        self.assertTrue(t.is_alive())
+        srv.shutdown.assert_not_called()
+        api._scanner.running = False          # 끝나면 정리되게
+        api._enc_running.return_value = False
+        t.join(1)
+
+    def test_ui_pings_in_browser_mode(self):
+        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "app.js"), encoding="utf-8").read()
+        self.assertIn('call("ping")', js)
+
+
 if __name__ == "__main__":
     unittest.main()

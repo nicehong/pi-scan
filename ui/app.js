@@ -182,6 +182,7 @@ async function init() {
   setTimeout(updateOnStart, 1500);              // 새 버전 알림은 화면이 뜬 뒤 뒤에서 (D-99)
   const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
   // 드라이브 목록은 화면을 연 뒤 뒤에서 — 대답 없는 드라이브 때문에 시작 화면이 '준비 중'에서 멈추던 문제 (D-169)
+  if (!window.pywebview) setInterval(() => { call("ping").catch(() => {}); }, 30000);   // 브라우저 화면: 열려 있음 알림 (D-172)
   call("list_drives").then((d) => { S.drives = d || []; }, () => { S.drives = []; })
     .finally(() => { S.drivesLoading = false; renderTargets(); });
 }

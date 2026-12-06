@@ -154,6 +154,10 @@ class Api:
             "last_result": self.last_result_info(),
         }
 
+    def ping(self):
+        """브라우저 화면이 열려 있음을 알림 (D-172 — 탭을 닫으면 프로그램이 저절로 끝나게)."""
+        return True
+
     def client_error(self, msg):
         """화면 스크립트 오류를 로그에 (D-170). 글자 수만 제한 — 화면 오류 문구에는 파일 내용이 들어가지 않는다."""
         log.error("화면 스크립트 오류: %s", str(msg)[:500])
@@ -1074,6 +1078,9 @@ def run_desktop() -> bool:
         import webview
     except ImportError:
         return False
+    if "--window" not in sys.argv and _flag_matches("webview2_failed.txt"):
+        log.info("시작: 이 PC 는 지금 WebView2 판에서 창 화면이 열리지 않아 브라우저 화면으로 엶 (창으로 시도하려면 --window)")
+        return False
     api = Api("desktop")
     if os.name == "nt":
         # 설치·제거 프로그램이 'PI-Scan이 켜져 있음'을 알 수 있게 이름 붙은 표시(mutex)를 만들어 둠 (3차 검토 S-4).
@@ -1103,14 +1110,10 @@ def run_desktop() -> bool:
         """기본 방식(개인 모드·매번 새 임시 자료 폴더)으로 WebView2 가 시작하지 못하면, 일반 모드·고정 자료 폴더로
         프로그램을 한 번 다시 띄운다 (D-171, 사용자 제보 2026-12-06: Edge 업데이트 뒤 0x8007139F). 이미 그 방식이면 False."""
         if compat:
+            _mark_flag("webview2_failed.txt")   # 두 방식 모두 실패 — 같은 WebView2 판이면 다음부터 브라우저 화면으로 바로 (D-172)
             return False
-        if getattr(sys, "frozen", False):
-            cmd = [sys.executable] + sys.argv[1:]
-        else:
-            cmd = [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:]
-        env = dict(os.environ, PISCAN_WV2_COMPAT="1")
         log.info("시작 감시: 일반 모드·고정 자료 폴더로 다시 띄움")
-        subprocess.Popen(cmd, env=env, close_fds=True)
+        _spawn_self(sys.argv[1:], PISCAN_WV2_COMPAT="1")
         try:
             win.destroy()
         except Exception:
@@ -1118,9 +1121,10 @@ def run_desktop() -> bool:
         return True
 
     def fallback_to_browser():
-        """화면이 끝내 열리지 않을 때: 브라우저 화면(D-20)을 따로 띄우고 빈 창은 닫는다.
-        창 스레드가 멈춰 창이 안 닫혀도 브라우저 화면은 열리도록 서버를 먼저(데몬 아닌 스레드로) 띄운다."""
-        threading.Thread(target=run_browser, name="pi-scan-browser-fallback").start()
+        """화면이 끝내 열리지 않을 때: 브라우저 화면(D-20)을 **별도 프로그램**(`--browser`)으로 띄우고 빈 창은 닫는다.
+        전에는 같은 프로그램 안 스레드로 띄웠는데, 빈 창을 닫으면 프로그램이 통째로 끝나 브라우저 화면이 뜨지 않았다
+        (사용자 제보 2026-12-06, 0.5.37 — D-172)."""
+        _spawn_self(["--browser"])
         try:
             win.destroy()
         except Exception:
@@ -1187,26 +1191,42 @@ def _wv2_store() -> str:
     return d
 
 
-def _compat_file() -> str:
-    return os.path.join(cfg.data_dir(), "webview2_compat.txt")
-
-
-def _compat_marked() -> bool:
-    """전에 일반 모드로만 열렸고, 그때와 WebView2 판이 같으면 처음부터 일반 모드로 (D-171)."""
+def _flag_matches(name: str) -> bool:
+    """표시 파일에 적힌 WebView2 판이 지금 판과 같은가 — 판이 바뀌면(업데이트) 다시 기본 방식부터 시도."""
     try:
-        with open(_compat_file(), encoding="utf-8") as fh:
+        with open(os.path.join(cfg.data_dir(), name), encoding="utf-8") as fh:
             return fh.read().strip() == startwatch.webview2_version()
     except OSError:
         return False
 
 
-def _mark_compat():
+def _mark_flag(name: str):
     try:
         os.makedirs(cfg.data_dir(), exist_ok=True)
-        with open(_compat_file(), "w", encoding="utf-8") as fh:
+        with open(os.path.join(cfg.data_dir(), name), "w", encoding="utf-8") as fh:
             fh.write(startwatch.webview2_version())
     except OSError:
-        log_exc("일반 모드 표시 저장 실패")
+        log_exc("표시 파일 저장 실패")
+
+
+def _compat_marked() -> bool:
+    """전에 일반 모드로만 열렸고, 그때와 WebView2 판이 같으면 처음부터 일반 모드로 (D-171)."""
+    return _flag_matches("webview2_compat.txt")
+
+
+def _mark_compat():
+    _mark_flag("webview2_compat.txt")
+
+
+def _spawn_self(args, **env_add):
+    """이 프로그램을 새 프로세스로 띄운다(실행 파일이면 PI-SCAN.exe, 소스면 python app.py)."""
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable] + list(args)
+    else:
+        cmd = [sys.executable, os.path.abspath(sys.argv[0])] + list(args)
+    env = dict(os.environ, **env_add) if env_add else None
+    log.info("새 프로세스로 띄움: %s", " ".join(a for a in args if a.startswith("--")) or "(기본)")
+    return subprocess.Popen(cmd, env=env, close_fds=True)
 
 
 def _pkg_version(name: str) -> str:
@@ -1223,7 +1243,23 @@ def log_exc(msg):
 
 
 # ==================================================================== 개발용 브라우저 모드 (D-08)
-def run_browser(port=0, open_browser=True):
+_SEEN = [time.monotonic()]       # 브라우저 화면의 마지막 요청 시각
+BROWSER_IDLE = 300.0             # 브라우저 탭을 닫고 이만큼 요청이 없으면 끝냄(숨긴 탭은 타이머가 1분에 한 번까지 느려질 수 있어 넉넉히)
+
+
+def _browser_idle_exit(api, srv, idle: float = None, tick: float = 15.0):
+    """브라우저 화면만 쓰는 경우(D-172): 탭을 닫으면 프로그램이 뒤에 남지 않게, 요청이 끊기고 검사·암호화가 없으면 끝낸다."""
+    idle = BROWSER_IDLE if idle is None else idle
+    while True:
+        time.sleep(tick)
+        busy = api._scanner.running or api._enc_running()
+        if not busy and time.monotonic() - _SEEN[0] > idle:
+            log.info("브라우저 화면: %d초 동안 요청이 없어 끝냄", int(idle))
+            try:
+                api._shutdown()
+            finally:
+                srv.shutdown()
+            return
     import webbrowser
     api = Api("browser")
     token = secrets.token_urlsafe(16)
@@ -1261,6 +1297,7 @@ def run_browser(port=0, open_browser=True):
                 self._send(200, fh.read(), ctypes[os.path.splitext(name)[1]])
 
         def do_POST(self):
+            _SEEN[0] = time.monotonic()
             u = urlparse(self.path)
             name = u.path.rsplit("/", 1)[-1]
             if not self._host_ok() or self.headers.get("X-Token") != token:
@@ -1277,6 +1314,8 @@ def run_browser(port=0, open_browser=True):
             self._send(200, json.dumps(res, ensure_ascii=False, default=jsonable).encode())
 
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    if open_browser and not port:             # 개발용(포트 지정·브라우저 안 엶)은 끝내지 않고 계속 실행
+        threading.Thread(target=_browser_idle_exit, args=(api, srv), daemon=True, name="pi-scan-idle").start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/?t={token}"
     if sys.stdout:
         print(f"{APP_NAME} 개발용 브라우저 모드: {url}", flush=True)
