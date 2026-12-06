@@ -175,12 +175,15 @@ async function init() {
   renderHelp();
   initUpdHelp().catch(() => {});
   renderSetSummary();
-  try { S.drives = await call("list_drives"); } catch (_) { S.drives = []; }
+  S.drivesLoading = true;
   renderTargets();
   renderLastBox(info.last_result);
   layout("start");
   setTimeout(updateOnStart, 1500);              // 새 버전 알림은 화면이 뜬 뒤 뒤에서 (D-99)
   const boot = $("boot"); boot.classList.add("done"); setTimeout(() => boot.remove(), 300);
+  // 드라이브 목록은 화면을 연 뒤 뒤에서 — 대답 없는 드라이브 때문에 시작 화면이 '준비 중'에서 멈추던 문제 (D-169)
+  call("list_drives").then((d) => { S.drives = d || []; }, () => { S.drives = []; })
+    .finally(() => { S.drivesLoading = false; renderTargets(); });
 }
 
 // ------------------------------------------------------------------ 새 버전 알림 (D-99, 사용자 결정 2026-12-02)
@@ -336,8 +339,9 @@ function renderTargets() {
   const has = (p) => S.targets.some((t) => normPath(t.path) === normPath(p));
   $("drives").innerHTML = S.drives.length ? S.drives.map((d) => `<button class="drive" data-drive="${esc(d.path)}" aria-pressed="${has(d.path)}" ${d.ready ? "" : "disabled"}>
       <strong>${esc(d.name)} ${esc(d.label || "")}</strong>
-      <span>${esc(d.kind)}${d.system ? " · 시스템 폴더 자동 제외" : ""}${d.ready ? "" : " · 준비 안 됨"}</span>
-      ${d.size ? `<span>${esc(d.size)}</span>` : ""}</button>`).join("") : `<p class="muted">드라이브 목록을 불러오지 못했습니다.</p>`;
+      <span>${esc(d.kind)}${d.system ? " · 시스템 폴더 자동 제외" : ""}${d.ready || d.kind === "응답 없음" ? "" : " · 준비 안 됨"}</span>
+      ${d.size ? `<span>${esc(d.size)}</span>` : ""}</button>`).join("")
+    : `<p class="muted">${S.drivesLoading ? "드라이브 목록을 불러오는 중…" : "드라이브 목록을 불러오지 못했습니다."}</p>`;
   $("tgtCount").textContent = `${S.targets.length}곳`;
   const fl = (p) => (S.justAdded && S.justAdded.has(normPath(p)) ? ' class="flash"' : "");
   $("targetList").innerHTML = S.targets.length ? S.targets.map((t) => `<li${fl(t.path)}>

@@ -87,5 +87,44 @@ class StartWatch(unittest.TestCase):
                         h.close()
 
 
+class DriveProbe(unittest.TestCase):
+    """D-169: 대답하지 않는 드라이브 하나가 드라이브 목록(그리고 시작 화면)을 멈추게 하지 않음."""
+
+    def test_hung_drive_marked_and_others_listed(self):
+        import time
+        import app
+        hang = threading.Event()
+
+        def info(c):
+            if c == "Z":
+                hang.wait(5)            # 끊긴 네트워크 드라이브처럼 대답하지 않음
+            return {"label": "자료", "kind": "로컬 디스크", "ready": True, "size": "1 / 2GB 사용"}
+        t0 = time.monotonic()
+        with self.assertLogs("pi-scan", "WARNING") as cm:
+            out = app.probe_drives(["C", "D", "Z"], info, 0.3)
+        hang.set()
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual([d["name"] for d in out], ["C:", "D:", "Z:"])
+        self.assertTrue(out[0]["ready"] and out[1]["ready"])
+        self.assertEqual((out[2]["ready"], out[2]["kind"]), (False, "응답 없음"))
+        self.assertEqual(out[0]["path"], "C:\\")
+        self.assertIn("Z", cm.output[0])
+
+    def test_error_drive_not_ready(self):
+        import app
+
+        def info(c):
+            raise OSError("bad")
+        out = app.probe_drives(["E"], info, 0.3)
+        self.assertFalse(out[0]["ready"])
+
+    def test_start_screen_does_not_wait_for_drives(self):
+        js = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "app.js"), encoding="utf-8").read()
+        body = js[js.index("async function init()"):]
+        body = body[:body.index("\n}\n")]
+        self.assertNotIn('await call("list_drives")', body)
+        self.assertLess(body.index('boot.classList.add("done")'), body.index('call("list_drives")'))
+
+
 if __name__ == "__main__":
     unittest.main()
