@@ -1089,7 +1089,7 @@ def run_desktop() -> bool:
     if test_port.isdigit():
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(test_port)
     log.info("시작: %s %s · %s · WebView2 런타임 %s · pywebview %s", APP_NAME, VERSION, platform.platform(),
-             startwatch.webview2_version(), getattr(webview, "__version__", "?"))
+             startwatch.webview2_version(), _pkg_version("pywebview"))
     win = webview.create_window(APP_TITLE, html=build_inline_ui(), js_api=api, width=1360, height=880,
                                 min_size=(1080, 700), background_color=_window_bg(), text_select=True)
     api._window = win
@@ -1148,6 +1148,14 @@ def run_desktop() -> bool:
                      name="pi-scan-startwatch").start()
     webview.start(private_mode=True)
     return True
+
+
+def _pkg_version(name: str) -> str:
+    try:
+        from importlib.metadata import version
+        return version(name)
+    except Exception:
+        return "?"
 
 
 def log_exc(msg):
