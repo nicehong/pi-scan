@@ -31,6 +31,7 @@ from pii.legal_basis import (CATEGORIES, DISCLAIMER, GUIDANCE, LAW_BASE_DATE, LA
                              LAW_VERSIONS, TYPE_BASIS)
 from pii.scanner import Scanner  # noqa: E402
 from pii import update as upd  # noqa: E402
+from pii import startwatch  # noqa: E402
 import logging  # noqa: E402
 
 log = logging.getLogger("pi-scan")
@@ -139,6 +140,9 @@ class Api:
 
     # ---------------------------------------------------------------- 정보·설정
     def init(self):
+        if not getattr(self, "_init_logged", False):
+            self._init_logged = True
+            startwatch.mark("화면이 시작 정보를 요청함")
         return {
             "app": APP_NAME, "title": APP_TITLE, "version": VERSION, "mode": self._mode, "os": platform.system(),
             "catalog": catalog(), "categories": CATEGORIES, "law_table": LAW_TABLE, "type_basis": TYPE_BASIS,
@@ -149,6 +153,11 @@ class Api:
             "ocr_ready": self._ocr_ready(), "licenses": self._licenses(),
             "last_result": self.last_result_info(),
         }
+
+    def client_error(self, msg):
+        """화면 스크립트 오류를 로그에 (D-170). 글자 수만 제한 — 화면 오류 문구에는 파일 내용이 들어가지 않는다."""
+        log.error("화면 스크립트 오류: %s", str(msg)[:500])
+        return True
 
     def _ocr_ready(self):
         from pii.extractors.binary import tesseract_cmd
@@ -1079,9 +1088,12 @@ def run_desktop() -> bool:
     test_port = os.environ.get("PISCAN_UI_TEST_PORT", "")
     if test_port.isdigit():
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(test_port)
+    log.info("시작: %s %s · %s · WebView2 런타임 %s · pywebview %s", APP_NAME, VERSION, platform.platform(),
+             startwatch.webview2_version(), getattr(webview, "__version__", "?"))
     win = webview.create_window(APP_TITLE, html=build_inline_ui(), js_api=api, width=1360, height=880,
                                 min_size=(1080, 700), background_color=_window_bg(), text_select=True)
     api._window = win
+    startwatch.mark("창을 만듦")
     started = threading.Event()          # 화면이 한 번이라도 열렸는가 — 시작 감시용 (D-168)
 
     def fallback_to_browser():
@@ -1096,6 +1108,8 @@ def run_desktop() -> bool:
     def on_loaded(window):
         """화면이 (다시) 열릴 때마다 끌어놓기 감지를 등록한다.
         전에는 시작 직후 한 번만 등록해, 첫 화면이 오류 페이지였거나 새로고침하면 끌어놓기가 동작하지 않았다 (D-28)."""
+        if not started.is_set():
+            startwatch.mark("화면(HTML)을 불러옴")
         started.set()
         try:
             from webview.dom import DOMEventHandler
@@ -1129,7 +1143,6 @@ def run_desktop() -> bool:
 
     win.events.loaded += on_loaded
     win.events.closing += on_closing
-    from pii import startwatch
     ask = startwatch.win_ask(f"{APP_NAME} 화면이 열리지 않음") if os.name == "nt" and not test_port else None
     threading.Thread(target=startwatch.watch, args=(started, ask, fallback_to_browser), daemon=True,
                      name="pi-scan-startwatch").start()
@@ -1220,6 +1233,7 @@ def selftest(paths, out):
 
 def main():
     setup_logging()
+    startwatch.install_excepthooks()
     args = sys.argv[1:]
     if "--selftest" in args:
         i = args.index("--selftest")

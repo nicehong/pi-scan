@@ -11,9 +11,55 @@ import logging
 import os
 import shutil
 import tempfile
+import sys
 import threading
+import time
 
 log = logging.getLogger("pi-scan")
+_T0 = time.monotonic()
+
+
+def mark(step: str):
+    """시작 단계 기록 — 빈 창일 때 어느 단계까지 갔는지 로그로 알 수 있게 (D-170)."""
+    log.info("시작 단계: %s (%.1f초)", step, time.monotonic() - _T0)
+
+
+def webview2_version() -> str:
+    """설치된 WebView2 런타임 판(레지스트리). Windows 가 아니거나 못 찾으면 '없음/알 수 없음'."""
+    if os.name != "nt":
+        return "해당 없음"
+    try:
+        import winreg
+    except ImportError:
+        return "알 수 없음"
+    key = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for hive, sub in ((winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\" + key), (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + key),
+                      (winreg.HKEY_CURRENT_USER, "Software\\" + key)):
+        try:
+            with winreg.OpenKey(hive, sub) as k:
+                v = str(winreg.QueryValueEx(k, "pv")[0])
+                if v and v != "0.0.0.0":
+                    return v
+        except OSError:
+            continue
+    return "없음(레지스트리에 없음)"
+
+
+def install_excepthooks():
+    """처리되지 않은 오류(주 스레드·다른 스레드)를 로그에 남긴다 — 창 없는 프로그램이라 그냥 사라지던 것 (D-170)."""
+    prev = sys.excepthook
+
+    def hook(t, v, tb):
+        log.error("처리되지 않은 오류", exc_info=(t, v, tb))
+        if prev:
+            prev(t, v, tb)
+
+    def thook(a):
+        if a.exc_type is not SystemExit:
+            log.error("처리되지 않은 오류 (스레드 %s)", getattr(a.thread, "name", "?"),
+                      exc_info=(a.exc_type, a.exc_value, a.exc_traceback))
+    sys.excepthook = hook
+    threading.excepthook = thook
 
 TIMEOUT = 30.0              # 느린 PC 의 WebView2 첫 시작(보통 수 초)보다 넉넉하게
 LOW_FREE = 2 * 1024 ** 3    # 이보다 적으면 알림에 '공간 부족' 줄을 넣음

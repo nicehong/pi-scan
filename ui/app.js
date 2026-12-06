@@ -1691,7 +1691,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ------------------------------------------------------------------ 시작
-const bootFail = (e) => { $("bootMsg").textContent = "시작하지 못했습니다: " + (e && e.message ? e.message : e) + " — 프로그램을 다시 실행해 주세요"; };
+const bootFail = (e) => { $("bootMsg").textContent = "시작하지 못했습니다: " + (e && e.message ? e.message : e) + " — 프로그램을 다시 실행해 주세요"; reportErr("시작 실패: " + (e && e.message ? e.message : e)); };
+// 화면 스크립트 오류를 프로그램 로그에 (D-170) — 빈 창·멈춤 때 원인을 알 수 있게. 실패해도 조용히
+function reportErr(m) { try { const p = call("client_error", String(m).slice(0, 500)); if (p && p.catch) p.catch(() => {}); } catch (_) { /* 무시 */ } }
+window.addEventListener("error", (e) => reportErr(`${e.message} @${(e.filename || "").split("?")[0].split(/[\\/]/).filter(Boolean).pop() || ""}:${e.lineno || ""}`));
+window.addEventListener("unhandledrejection", (e) => reportErr("처리되지 않은 약속: " + (e.reason && e.reason.message ? e.reason.message : e.reason)));
 if (TOKEN) init().catch(bootFail);
 else if (window.pywebview && window.pywebview.api) init().catch(bootFail);
 else window.addEventListener("pywebviewready", () => init().catch(bootFail));
