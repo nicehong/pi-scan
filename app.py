@@ -53,6 +53,56 @@ EXPORT_TYPES = {"xlsx": "엑셀 파일 (*.xlsx)", "csv": "CSV 파일 (*.csv)", "
                 "pdf": "PDF 파일 (*.pdf)"}
 
 
+_DRIVE_KINDS = {2: "이동식 디스크", 3: "로컬 디스크", 4: "네트워크 드라이브", 5: "CD/DVD", 6: "RAM 디스크"}
+
+
+def _win_drive_info(letter: str) -> dict:
+    """Windows 드라이브 하나의 종류·이름·용량. 대답하지 않는 드라이브에서는 오래 멈출 수 있어 따로 스레드에서 부른다."""
+    import ctypes
+    import shutil
+    k32 = ctypes.windll.kernel32
+    root = f"{letter}:\\"
+    dtype = k32.GetDriveTypeW(root)
+    label = ctypes.create_unicode_buffer(261)
+    ready = bool(k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0))
+    size = ""
+    if ready:
+        try:
+            u = shutil.disk_usage(root)
+            size = f"{u.used / 1024 ** 3:,.0f} / {u.total / 1024 ** 3:,.0f}GB 사용"
+        except OSError:
+            pass
+    return {"label": label.value, "kind": _DRIVE_KINDS.get(dtype, "드라이브"), "ready": ready, "size": size}
+
+
+def probe_drives(letters, info, timeout: float) -> list[dict]:
+    """드라이브마다 info(글자)를 따로 스레드에서 부르고, 전체 timeout 안에 대답한 것만 기다린다 (D-169).
+    대답하지 않은 드라이브는 '응답 없음'(고를 수 없음)으로 넣고, 그 스레드는 데몬이라 프로그램 종료를 막지 않는다."""
+    res: dict = {}
+
+    def one(letter):
+        try:
+            res[letter] = info(letter)
+        except Exception:
+            res[letter] = {"label": "", "kind": "드라이브", "ready": False, "size": ""}
+
+    threads = [threading.Thread(target=one, args=(c,), daemon=True, name=f"pi-scan-drive-{c}") for c in letters]
+    for t in threads:
+        t.start()
+    deadline = time.monotonic() + timeout
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    sysd = os.environ.get("SystemDrive", "C:")[:1].upper()
+    out = []
+    for c in letters:
+        d = res.get(c)
+        if d is None:
+            log.warning("드라이브 %s: %.0f초 안에 대답하지 않아 '응답 없음'으로 표시", c, timeout)
+            d = {"label": "", "kind": "응답 없음", "ready": False, "size": ""}
+        out.append({"path": f"{c}:\\", "name": f"{c}:", "system": c == sysd, **d})
+    return out
+
+
 def _cleanup_temp():
     """켤 때: 강제 종료 등으로 남은 임시 폴더(압축·첨부에서 꺼낸 원본)를 덮어써 지운다 (D-103). 수만 기록."""
     try:
@@ -327,33 +377,21 @@ class Api:
             return {"error": "이 환경에서는 선택 창을 열 수 없습니다. 끌어다 놓기를 이용하세요."}
 
     # ---------------------------------------------------------------- 검사 대상
+    DRIVE_TIMEOUT = 3.0     # 드라이브 하나가 이 시간 안에 대답하지 않으면 '응답 없음'으로 두고 기다리지 않음 (D-169)
+
     def list_drives(self):
-        """드라이브 목록 (시작 화면의 '드라이브 전체 검사')."""
+        """드라이브 목록 (시작 화면의 '드라이브 전체 검사').
+        드라이브마다 따로 묻고 DRIVE_TIMEOUT 까지만 기다린다 — 끊긴 네트워크 드라이브·고장 난 외장 디스크처럼 대답하지
+        않는 드라이브 하나 때문에 목록 전체가(그리고 시작 화면이) 멈추던 문제 (사용자 제보 2026-12-06, D-169)."""
         out = []
         if os.name == "nt":
             import ctypes
-            import shutil
             import string
             k32 = ctypes.windll.kernel32
             k32.SetErrorMode(0x0001)          # 준비 안 된 드라이브의 오류 창을 띄우지 않음
-            kinds = {2: "이동식 디스크", 3: "로컬 디스크", 4: "네트워크 드라이브", 5: "CD/DVD", 6: "RAM 디스크"}
             mask = k32.GetLogicalDrives()
-            for i, letter in enumerate(string.ascii_uppercase):
-                if not (mask >> i) & 1:
-                    continue
-                root = f"{letter}:\\"
-                dtype = k32.GetDriveTypeW(root)
-                label = ctypes.create_unicode_buffer(261)
-                ready = bool(k32.GetVolumeInformationW(root, label, 261, None, None, None, None, 0))
-                size = ""
-                if ready:
-                    try:
-                        u = shutil.disk_usage(root)
-                        size = f"{u.used / 1024 ** 3:,.0f} / {u.total / 1024 ** 3:,.0f}GB 사용"
-                    except OSError:
-                        pass
-                out.append({"path": root, "name": f"{letter}:", "label": label.value, "kind": kinds.get(dtype, "드라이브"),
-                            "ready": ready, "size": size, "system": letter == os.environ.get("SystemDrive", "C:")[0]})
+            letters = [c for i, c in enumerate(string.ascii_uppercase) if (mask >> i) & 1]
+            out = probe_drives(letters, _win_drive_info, self.DRIVE_TIMEOUT)
         else:
             home = os.path.expanduser("~")
             out = [{"path": "/", "name": "/", "label": "루트", "kind": "로컬 디스크", "ready": True, "size": "", "system": True},
