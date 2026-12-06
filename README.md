@@ -213,7 +213,8 @@ Python 3.12, Windows용 Tesseract 5.x(+ `tessdata`에 kor·eng·osd), Inno Setup
 
 ```
 python tests/make_samples.py          # 합성(가짜) 샘플 + 정답 JSON 생성
-python -m unittest discover -s tests  # 단위·통합 테스트
+python -m unittest discover -s tests  # 단위·통합 테스트 전체 (약 7분 — 빌드 전·리눅스 자동 시험)
+python tests/quick.py                 # 빠른 시험 (느린 시험 5개 파일 제외, 약 2분) — 파일 이름을 주면 그 시험만
 python tests/accuracy.py              # 정확도(10.2 기준) 보고 — 합성 시료 기준. 실제 업무 자료의 정확도가 아님 (docs/ACCURACY_PLAN.md)
 python tests/perf.py                  # 성능 측정 → docs/PERF.md  (--docs 300 --out 파일 로 축소·저장 위치 지정)
 python tools/ui_test.py 출력폴더       # 화면 자동 시험(검사→조치→지난 결과 열기), Python playwright 필요
