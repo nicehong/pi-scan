@@ -594,6 +594,30 @@ def card_brand(d: str):
     return None
 
 
+def _cands(pat, text: str, extra=(), rej=None):
+    """후보를 차례로 내준다. 검증에서 떨어진 후보가 있으면 그 후보 안에서 **빈칸 뒤 새로 시작하는 자리**부터 다시 찾는다 (D-173).
+    전에는 finditer 가 떨어진 후보의 글자를 다 써 버려, 바로 뒤 진짜 값을 못 봤다 — 예: '010-8148-1181 4570-0533-1886-2662'
+    에서 카드 정규식이 '1181 4570-0533-1886'(섞인 구분자, D-163)을 먼저 잡고 Luhn 에서 떨어져 진짜 카드번호를 놓침.
+    붙임표·점으로 이어진 번호 속 일부는 다시 보지 않는다(긴 코드 속 숫자를 새로 잡지 않게)."""
+    pos, n = 0, len(text)
+    while pos <= n:
+        m = pat.search(text, pos)
+        if not m:
+            break
+        rej[0] = False
+        yield m
+        pos = m.end()
+        if rej[0]:
+            s, e = m.span()
+            for i in range(s + 1, e):
+                if text[i - 1].isspace() and text[i].isalnum():
+                    pos = i
+                    break
+        if pos == m.start():            # 빈 일치에서 멈추지 않게
+            pos += 1
+    yield from extra
+
+
 def check_card(m, ctx):
     raw = m.group(0)
     d = digits(raw)
@@ -1649,7 +1673,7 @@ TYPES: list[TypeDef] = [
     TypeDef("frn", "외국인등록번호", "A", 2, ("외국인",),
             re.compile(D1 + r"\d{5}\s?[-.]?\s?[5-8]\d{6}" + NA), _id13(True)),
     TypeDef("card", "신용카드번호", "B", 3, ("카드",),
-            re.compile(D1 + r"\d{3}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15}|(?:(?:\s?[-.]\s?|\s{1,2})\d{4}){3})" + NA),   # 섞인 구분자·두 칸·' - ' (D-163)
+            re.compile(r"(?<!\d[-.])" + D1 + r"\d{3}(?:([-\s.])\d{4}\1\d{4}\1\d{1,7}|[-\s]\d{6}[-\s]\d{5}|\d{9,15}|(?:(?:\s?[-.]\s?|\s{1,2})\d{4}){3})" + NA + r"(?![-.]\d)"),   # 섞인 구분자·두 칸·' - ' (D-163). 붙임표·점으로 이어진 번호의 중간에서 시작·끝나지 않음 — '010-6451-2498 5409-8534-…'를 이어 붙인 가짜 카드 (D-173)
             check_card),
     TypeDef("driver", "운전면허번호", "A", 4, ("면허",),
             re.compile(NB + r"(?:(?P<rname>" + REGION_RE + r")\s?|(?P<rcode>\d{2})[-\s.]?)\d{2}[-\s.]?\d{6}[-\s.]?\d{2}" + NA),      # 점 구분은 표지·지역명 필요 (D-164)
@@ -2003,15 +2027,15 @@ class Detector:
                 pat = t.pattern
                 if t.id == "driver" and not gate["address"]:      # 지역 이름이 없으면 숫자 형식만
                     pat = DRIVER_DIGITS
-                it = pat.finditer(text)
-                if t.id == "ip" and text.count(":") >= 2:
-                    it = list(it) + list(IPV6.finditer(text))
-                for m in it:
+                extra = list(IPV6.finditer(text)) if t.id == "ip" and text.count(":") >= 2 else []
+                rej = [False]                  # 이 유형의 '방금 후보가 떨어짐' 표시 (스레드마다 따로)
+                for m in _cands(pat, text, extra, rej):
                     try:
                         r = t.check(m, ctx)
                     except Exception as e:      # 검증 하나의 오류로 파일 전체를 '열 수 없음'으로 잃지 않게 — 형식만 맞은 '의심'으로 남김 (D-163)
                         r = ("suspect", [f"형식 일치 — 검증 중 오류({type(e).__name__})로 확인 못 함"], "*" * min(len(m.group(0)), 12))
                     if not r:
+                        rej[0] = True
                         continue
                     grade, ev, masked = r
                     s, e = m.span(t.group)
