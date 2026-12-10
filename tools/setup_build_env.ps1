@@ -24,9 +24,11 @@ $TESS_URL = 'https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.2
 $TD_BEST  = 'https://github.com/tesseract-ocr/tessdata_best/raw/main'
 $TD_STD   = 'https://github.com/tesseract-ocr/tessdata/raw/main'
 $WV2_URL  = 'https://go.microsoft.com/fwlink/?linkid=2124701'   # WebView2 런타임 오프라인 설치본(x64)
-# 7-Zip 25.01 x64 MSI (7z·rar 압축 검사, D-68). 7-zip.org 와 GitHub 공식 릴리스(ip7z/7zip)에서 받은 파일의 SHA256 이 같음을 확인해 고정
-$SZ_URL   = 'https://www.7-zip.org/a/7z2501-x64.msi'
-$SZ_SHA   = 'E7EB0B7ED5EFA4E087B7B17F191797F7AF5B7F442D1290C66F3A21777005EF57'
+# 7-Zip 26.06 x64 MSI (7z·rar 압축 검사, D-68). 보안성 검토(2026-12-10) 취약점(CVE-2026-48095·CVE-2026-14266 등) 대응으로 25.01 → 26.06 (D-174).
+# 7-zip.org 내려받기 단추가 가리키는 GitHub 공식 릴리스(ip7z/7zip)와 SourceForge 공식 미러에서 받은 파일의 SHA256 이 같음을 확인해 고정
+$SZ_VER   = '26.06'
+$SZ_URL   = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi'
+$SZ_SHA   = '6DC822569E777D9A3ECD5FFCBC22B55600AF87E6C5D9810A64E8566CF5A4AF9F'
 
 function Step($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "  [완료] $m" -ForegroundColor Green }
@@ -142,9 +144,13 @@ foreach ($item in @(@('kor', $TD_BEST), @('eng', $TD_BEST), @('osd', $TD_STD))) 
 
 # ---- 5. 7-Zip → third_party\7zip (7z.exe·7z.dll·License.txt 만) -------------
 Step '5/6 7-Zip (7z·rar 압축 안 파일 검사용, D-68)'
-if ((Test-Path "$SevenZ\7z.exe") -and (Test-Path "$SevenZ\7z.dll")) { Ok '이미 third_party\7zip 에 있습니다' }
+# 이미 있어도 판이 다르면(옛 판이 남은 빌드 PC) 지우고 다시 받음 — 취약한 판이 그대로 묶이지 않게 (D-174)
+$szHave = ''
+if (Test-Path "$SevenZ\7z.exe") { $szHave = ((& "$SevenZ\7z.exe" i 2>&1 | Select-Object -First 3) -join ' ') }
+if ((Test-Path "$SevenZ\7z.dll") -and ($szHave -match "7-Zip (\(a\) )?$([regex]::Escape($SZ_VER))\b")) { Ok "이미 third_party\7zip 에 7-Zip $SZ_VER 이 있습니다" }
 else {
-  $msi = Download $SZ_URL '7z2501-x64.msi'
+  if (Test-Path $SevenZ) { Write-Host "  third_party\7zip 의 7-Zip 판이 $SZ_VER 이 아니어서 새로 받습니다" ; Remove-Item $SevenZ -Recurse -Force }
+  $msi = Download $SZ_URL "7z$($SZ_VER -replace '\.','')-x64.msi"
   $h = (Get-FileHash $msi -Algorithm SHA256).Hash
   if ($h -ne $SZ_SHA) { Remove-Item $msi -Force; throw "7-Zip 설치본 SHA256 이 다릅니다: $h (기대 $SZ_SHA)" }
   $ex = Join-Path $Dl '7zip_msi'
@@ -158,7 +164,7 @@ else {
     if (-not $f) { throw "7-Zip 설치본에 $n 이 없습니다" }
     Copy-Item $f.FullName (Join-Path $SevenZ $n) -Force
   }
-  Ok "7-Zip 25.01 → third_party\7zip (SHA256 확인)"
+  Ok "7-Zip $SZ_VER → third_party\7zip (SHA256 확인)"
 }
 & "$SevenZ\7z.exe" i 2>&1 | Select-Object -First 3 | Out-Host
 
