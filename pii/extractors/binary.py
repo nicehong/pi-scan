@@ -354,6 +354,56 @@ def engine_info(cmd: str) -> tuple:
     return ver, langs
 
 
+_OCR_TLS = threading.local()
+_OCR_PATCH_LOCK = threading.Lock()
+
+
+def _ocr_patch(pt):
+    """pytesseract 의 임시 파일을 '지금 글자 인식 중인 전용 폴더'에 쓰고, 지울 때 덮어써 지우게 한 번만 바꿔 둔다 (D-174).
+    pytesseract 는 인식할 이미지·인식 결과 글자를 시스템 임시 폴더(%TEMP%)에 tess_* 로 쓰고 그냥 지웠다 — 개인정보가 든
+    이미지·글자가 덮어쓰지 않은 채 남았다(보안성 검토 2026-12-10 '이미지 학습 기능 확인' 중 발견)."""
+    with _OCR_PATCH_LOCK:
+        if getattr(pt, "_piscan_patched", False):
+            return
+        import tempfile as _tf
+        from . import archive as _ar
+
+        def ntf(*a, **k):
+            d = getattr(_OCR_TLS, "dir", None)
+            if d:
+                k["dir"] = d
+            return _tf.NamedTemporaryFile(*a, **k)
+
+        def cleanup(temp_name):
+            import glob as _glob
+            for fn in _glob.glob(f"{temp_name}*") if temp_name else []:
+                _ar._shred(fn)
+        pt.NamedTemporaryFile = ntf
+        pt.cleanup = cleanup
+        pt._piscan_patched = True
+
+
+class _OcrTmp:
+    """글자 인식 한 번(이미지 한 장)마다 전용 임시 폴더(주인 표시 — 강제 종료로 남으면 다음 실행 때 정리, D-103)를 만들고
+    끝나면 남은 파일까지 덮어써 지운다 (D-174)."""
+
+    def __enter__(self):
+        from ..tempfiles import make_dir
+        self.prev = getattr(_OCR_TLS, "dir", None)
+        self.dir = make_dir()
+        _OCR_TLS.dir = self.dir
+        return self.dir
+
+    def __exit__(self, *exc):
+        from ..tempfiles import wipe_dir
+        _OCR_TLS.dir = self.prev
+        try:
+            wipe_dir(self.dir)
+        except Exception:
+            pass
+        return False
+
+
 def ocr_lines(img, settings: dict) -> list[str]:
     try:
         import pytesseract
@@ -362,6 +412,7 @@ def ocr_lines(img, settings: dict) -> list[str]:
         raise CannotScan("글자 인식 구성요소(pytesseract·Pillow)가 없음")
     cmd = tesseract_cmd(settings)
     pytesseract.pytesseract.tesseract_cmd = cmd
+    _ocr_patch(pytesseract.pytesseract)
     tessdata = os.path.join(os.path.dirname(cmd), "tessdata")
     # --psm 4: 문서처럼 줄이 나열된 이미지에 맞는 분석 방식 (DECISIONS D-06)
     config = "--psm 4"
@@ -393,12 +444,13 @@ def ocr_lines(img, settings: dict) -> list[str]:
             stats["old"] = f"{ver[0]}.{ver[1]}"        # 지원 최소 버전 아래 — 검사는 계속하고 결과에 '일부만 검사'로 표시 (D-138)
         if settings.get("_test_ocr_timeout_w") and img.width == int(settings["_test_ocr_timeout_w"]):
             raise RuntimeError("Tesseract process timeout")     # 시험 전용: 글자 인식에 넘기는 폭(확대 뒤)이 이 값인 그림은 응답 없음 (D-137)
-        text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
-        lines = [ocr_fix(ln) for ln in text.splitlines()]     # 흔한 전화번호 오인식 보정 (D-153)
-        try:
-            lines = _reread(img, lines, pytesseract, limit)   # 표지 뒤 값이 뭉개진 줄만 다시 읽기 (D-155)
-        except (RuntimeError, pytesseract.TesseractError):
-            pass                                            # 다시 읽기는 덤 — 실패해도 처음 결과를 그대로 씀
+        with _OcrTmp():                                     # 임시 이미지·글자는 전용 폴더에, 끝나면 덮어써 지움 (D-174)
+            text = pytesseract.image_to_string(img, lang="kor+eng", config=config, timeout=limit)
+            lines = [ocr_fix(ln) for ln in text.splitlines()]     # 흔한 전화번호 오인식 보정 (D-153)
+            try:
+                lines = _reread(img, lines, pytesseract, limit)   # 표지 뒤 값이 뭉개진 줄만 다시 읽기 (D-155)
+            except (RuntimeError, pytesseract.TesseractError):
+                pass                                            # 다시 읽기는 덤 — 실패해도 처음 결과를 그대로 씀
     except RuntimeError as e:
         if "timeout" not in str(e).lower():
             raise

@@ -130,9 +130,28 @@ def _run(args, timeout):
         raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
 
 
+_MAGIC = ((b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!\x1a\x07\x01\x00", "rar"), (b"Rar!\x1a\x07\x00", "rar"))
+
+
+def archive_type(path: str) -> str:
+    """파일 앞머리로 7z·rar 를 가려 7-Zip 의 형식 지정 값(-t7z·-trar)을 돌려준다 (D-174, 보안성 검토 2026-12-10).
+    7-Zip 은 형식을 지정하지 않으면 내용을 보고 수십 가지 형식 처리기 중 하나를 고르는데, 그 처리기들(NTFS·XZ 등)에서
+    원격 코드 실행 취약점이 거듭 나왔다(CVE-2026-48095·CVE-2026-14266). 확장자만 .7z·.rar 인 다른 형식 파일이
+    그 처리기까지 들어가지 않게, 앞머리가 진짜 7z·rar 일 때만 그 형식 하나로 연다."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8)
+    except OSError as e:
+        raise CannotScan(f"압축 파일을 열지 못함 ({type(e).__name__})")
+    for magic, kind in _MAGIC:
+        if head.startswith(magic):
+            return kind
+    raise CannotScan("7z·rar 형식이 아님 (확장자와 내용이 다른 파일은 열지 않음)")
+
+
 def list_members(path: str) -> list:
     """[{path, size, packed, dir, encrypted}]"""
-    r = _run([find_7z(), "l", "-slt", "-ba", "-sccUTF-8", "-p-", "--", path], TIMEOUT_LIST)
+    r = _run([find_7z(), "l", f"-t{archive_type(path)}", "-slt", "-ba", "-sccUTF-8", "-p-", "--", path], TIMEOUT_LIST)
     out = r.stdout.decode("utf-8", errors="replace")
     err = (r.stderr.decode("utf-8", errors="replace") + out).lower()
     if "encrypted" in err and ("wrong password" in err or "cannot open encrypted" in err):
@@ -246,7 +265,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             fh.write("\n".join(p for p, *_ in chosen) + "\n")
         # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd로 이름의 * ? 를 글자 그대로
         cap = disk_cap(tmpdir, settings)
-        rc, aborted = _run_watched([find_7z(), "x", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}",
+        rc, aborted = _run_watched([find_7z(), "x", f"-t{archive_type(path)}", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}",
                                     f"-i@{listfile}", "--", path], TIMEOUT_EXTRACT, tmpdir, cap,
                                    settings.get("_test_watch_sec"))
         if not aborted and rc >= 2 and not os.path.isdir(out):
