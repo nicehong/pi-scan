@@ -1264,6 +1264,9 @@ def _browser_idle_exit(api, srv, idle: float = None, tick: float = 15.0):
             finally:
                 srv.shutdown()
             return
+
+
+def run_browser(port=0, open_browser=True):
     import webbrowser
     api = Api("browser")
     token = secrets.token_urlsafe(16)
