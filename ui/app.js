@@ -1022,7 +1022,7 @@ function fileHeadHtml(fi, shown) {
     .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
   const types2 = types.split(" · ").slice(0, 2).join(" · ");     // 머리줄은 한 줄로 짧게 (0.5.27)
   // 요약·전체 목록에서 바로 조치 (D-119): 파일 상세와 같은 조치 메뉴·확인 창. 조치를 마친 파일은 메뉴 없음
-  const act = !S.scanning && f.status && f.status !== "removed" ? `<div class="menu-wrap"><button class="btn sm primary" id="fhAct-${fi}" data-fmenu-btn="${fi}" aria-haspopup="true" aria-expanded="false" title="이 파일을 삭제·예외 처리합니다 (누르면 확인 창이 먼저 뜹니다)">조치 ▾</button>
+  const act = !S.scanning && f.status && f.status !== "removed" ? `<div class="menu-wrap"><button class="btn sm primary" id="fhAct-${fi}" data-fmenu-btn="${fi}" aria-haspopup="true" aria-expanded="false" title="이 파일을 암호화 보관·삭제·예외 처리합니다 (누르면 확인 창이 먼저 뜹니다)">조치 ▾</button>
         <div class="menu right" id="fhMenu-${fi}" data-fmenu="${fi}" role="menu" hidden>${actionMenu(f.status === "excepted", f.total ? fi : undefined)}</div></div>` : "";
   return `<div class="fhead" data-fhead="${fi}" title="머리줄을 누르면 펼치고, 다시 누르면 접습니다">
       <button class="fh-toggle" data-fhtoggle="${fi}" aria-expanded="false" aria-label="${esc(f.name || "")} 펼치기·접기">▸</button>
@@ -1326,7 +1326,7 @@ async function renderFilePane(index) {
 
 // ------------------------------------------------------------------ 조치·오탐 (D-31)
 const ACT = {
-  encrypt: ["암호화 보관 (AES-256)", "파일을 AES-256 암호 압축 파일(zip)로 만들고, 같은 비밀번호로 다시 열어 내용이 같은지 확인한 뒤 원본을 완전 삭제합니다. 반디집·7-Zip 등에서 비밀번호를 넣어 열 수 있습니다."],
+  encrypt: ["암호화 보관 (AES-256)", "파일을 AES-256 암호 압축 파일(zip)로 만들고, 같은 비밀번호로 다시 열어 내용이 같은지 확인한 뒤 원본을 완전 삭제합니다. 반디집·7-Zip 등에서 비밀번호를 넣어 열 수 있습니다. <span class=\"muted\">암호 구성요소는 KCMVP 검증필 암호모듈이 아닙니다 — 기관 기준상 검증필 암호화가 필요한 파일은 기관 PC 보안 제품으로 암호화하세요.</span>"],
   wipe: ["완전 삭제", "파일 내용을 0·1·0 으로 3번 덮어쓴 뒤 삭제합니다. <b>되돌릴 수 없습니다.</b>"],
   recycle: ["휴지통으로 보내기", "휴지통으로 옮깁니다. 휴지통을 비우기 전까지는 되살릴 수 있어 <b>파기로 보기 어렵습니다</b>(임시 조치). 네트워크 위치의 파일은 휴지통이 없어 건너뜁니다."],
   keep: ["예외: 보관 근거 있음", "법령·업무상 보관 근거가 있는 파일로 표시합니다. 내용이 바뀌지 않는 한 다음 검사부터 '예외'로 분류됩니다."],
@@ -1335,7 +1335,7 @@ const ACT = {
   rescan: ["다시 검사", "조치한 뒤 남은 개인정보가 있는지 다시 검사합니다."],
 };
 function actionMenu(excepted, fileIndex) {
-  const items = excepted ? ["unexcept", "rescan"] : [...(S.info && S.info.encrypt ? ["encrypt"] : []), "wipe", "recycle", "keep", "false_positive", "rescan"];   // 암호화 보관은 기본 꺼짐 (D-176)
+  const items = excepted ? ["unexcept", "rescan"] : [...(!S.info || S.info.encrypt !== false ? ["encrypt"] : []), "wipe", "recycle", "keep", "false_positive", "rescan"];   // 기관이 끄면 숨김 (D-177)
   return items.map((a) => `<button role="menuitem" data-act="${a}">${ACT[a][0]}</button>`).join("") +
     (!excepted && fileIndex !== undefined ? `<button role="menuitem" data-ok="file" data-fi="${fileIndex}" data-seq="0">검토: 이 파일 전체 개인정보 맞음</button>` : "");
 }
@@ -1380,7 +1380,7 @@ async function confirmAction(action, indices) {
         + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
         + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
     } else if (nNet) {
-      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]를 쓰세요.</div>`;
+      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
     }
   }
   const t = ACT[action];
@@ -1390,7 +1390,7 @@ async function confirmAction(action, indices) {
       let targets = filt ? pickTargets(files, pii) : files;
       if (action === "recycle") {
         targets = targets.filter((f) => !netIdx.has(f.index));     // 네트워크 위치는 휴지통이 없어 뺀다 (D-56)
-        if (!targets.length) return toast("네트워크 위치의 파일은 휴지통으로 보낼 수 없습니다. 완전 삭제를 쓰세요", 6000);
+        if (!targets.length) return toast("네트워크 위치의 파일은 휴지통으로 보낼 수 없습니다. 완전 삭제나 암호화 보관을 쓰세요", 6000);
       }
       const r = await call("act_files", targets.map((f) => f.index), action, reason);
       if (r.error) return toast(r.error, 5000);
@@ -1399,7 +1399,7 @@ async function confirmAction(action, indices) {
       const skipped = action === "recycle" ? files.filter((f) => netIdx.has(f.index)) : [];
       S.summary = r.summary; S.picked = new Set(skipped.map((f) => f.index));
       await refreshFiles(true); renderSummaryBar();
-      const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제를 고르세요)` : "";
+      const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제나 암호화 보관을 고르세요)` : "";
       toast((bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`) + skipMsg, skipped.length ? 9000 : 6000);
     });
 }
