@@ -17,6 +17,8 @@ PI-Scan 오픈소스 고지
 - pytesseract — Apache License 2.0
 - Pillow — MIT-CMU (HPND) License
 - charset-normalizer — MIT License
+- pyzipper — MIT License (Python 표준 라이브러리 zipfile에서 파생, PSF License)
+- pycryptodomex — BSD 2-Clause / Public Domain
 - Python 표준 라이브러리 — Python Software Foundation License
 
 [실행 환경]

@@ -662,15 +662,15 @@ class Cancelled(Exception):
 STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "원본 확인·삭제", "done": "마침"}
 
 
-ENCRYPT_OFF_MSG = ("암호화 보관은 제공하지 않습니다 — 암호 구성요소가 KCMVP 검증필 암호모듈이 아니어서 기관 보안 기준에 맞지 "
-                   "않습니다. 암호화는 기관이 운영하는 검증필 제품으로 하고, PI-Scan 에서는 완전 삭제·예외 처리를 쓰세요.")
+ENCRYPT_OFF_MSG = ("이 PC 에서는 암호화 보관을 끄도록 설정되어 있습니다(PISCAN_DISABLE_ENCRYPT). "
+                   "암호화는 기관이 운영하는 검증필 제품으로 하고, PI-Scan 에서는 완전 삭제·예외 처리를 쓰세요.")
 
 
 def encrypt_enabled() -> bool:
-    """암호화 보관은 기본으로 꺼져 있다 (D-176, 사내 보안성 검토 2026-12-10 — 국가용 보안요구사항 13장 5절 '검증필 암호모듈').
-    코드는 KCMVP 모듈로 바꿀 때를 위해 남겨 두고, 시험·개발에서만 환경 변수 PISCAN_ENABLE_ENCRYPT=1 로 켠다.
-    배포 실행 파일에는 암호 구성요소(pyzipper·pycryptodomex)를 넣지 않는다(build.bat --exclude-module)."""
-    return os.environ.get("PISCAN_ENABLE_ENCRYPT") == "1"
+    """암호화 보관은 켜져 있다 (D-177, 사용자 결정 2026-12-11 — 기존 PC 보안 제품의 보조 점검 도구로 쓰므로 점검 뒤 바로 보관
+    조치를 할 수 있게 되살림. D-176 에서 껐던 것을 되돌림). 암호 구성요소(pyzipper·pycryptodomex)는 KCMVP 검증필 암호모듈이
+    아니며 화면·문서에 그렇게 안내한다. 기관이 끄려면 환경 변수 PISCAN_DISABLE_ENCRYPT=1."""
+    return os.environ.get("PISCAN_DISABLE_ENCRYPT") != "1"
 
 
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",

@@ -61,8 +61,7 @@ if not exist "%SEVENZ%\7z.exe" (
 echo [5/7] PyInstaller 빌드 (--onedir --windowed)
 pyinstaller --noconfirm --clean --onedir --windowed --name PI-SCAN --icon installer\pi-scan.ico ^
   --add-data "ui;ui" --add-data "pii\dictionaries;pii\dictionaries" --add-data "licenses;licenses" ^
-  --collect-submodules webview --hidden-import pypdfium2 --collect-all av --collect-all pi_heif ^
-  --exclude-module pyzipper --exclude-module Cryptodome app.py || goto :err
+  --collect-submodules webview --hidden-import pypdfium2 --collect-all av --collect-all pi_heif app.py || goto :err
 xcopy /E /I /Y /Q "%TESS%" "%DIST%\third_party\tesseract" >nul || goto :err
 xcopy /E /I /Y /Q "%SEVENZ%" "%DIST%\third_party\7zip" >nul || goto :err
 xcopy /E /I /Y /Q licenses "%DIST%\licenses" >nul || goto :err

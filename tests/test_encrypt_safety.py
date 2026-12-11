@@ -15,7 +15,6 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ["PISCAN_ENABLE_ENCRYPT"] = "1"   # 암호화 보관 코드 시험 — 배포본에서는 꺼짐 (D-176)
 
 PW = "Secret#2026"
 

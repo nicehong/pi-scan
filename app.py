@@ -153,7 +153,7 @@ class Api:
             "file_groups": [{"id": g, "name": n, "exts": e, "note": t} for g, n, e, t in FILE_GROUPS],
             "ocr_ready": self._ocr_ready(), "licenses": self._licenses(),
             "last_result": self.last_result_info(),
-            "encrypt": _actions.encrypt_enabled(),          # 암호화 보관 메뉴 (D-176, 기본 꺼짐)
+            "encrypt": _actions.encrypt_enabled(),          # 암호화 보관 메뉴 (D-177, 기본 켜짐 — 기관이 끌 수 있음)
         }
 
     def ping(self):
@@ -740,7 +740,7 @@ class Api:
     def _enc_prepare(self, indices, password):
         from pii import actions as A
         if not A.encrypt_enabled():
-            return None, {"error": A.ENCRYPT_OFF_MSG}             # D-176 — 기본으로 꺼짐(검증필 암호모듈 아님)
+            return None, {"error": A.ENCRYPT_OFF_MSG}             # 기관이 끈 경우만 (D-177)
         if self._scanner.running:
             return None, {"error": "검사 중에는 조치할 수 없습니다."}
         if self._enc_running():

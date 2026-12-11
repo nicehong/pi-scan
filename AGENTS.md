@@ -33,7 +33,7 @@
 | `pii/scanner.py` | 검사 엔진(파일 목록, 여러 작업자, 일시 중지·이어서 검사, 결과 조회·요약·지난 검사와 비교) |
 | `pii/detectors.py` · `pii/context.py` | 탐지 규칙·등급·결합 판단 |
 | `pii/extractors/` | 파일 형식별 글자 꺼내기(문서·표·PDF·이미지 글자 인식·동영상·압축·메일). 내용으로 실제 형식 판별은 `sniff.py`, 글자 인식 보정·다시 읽기는 `binary.py` |
-| `pii/actions.py` | 조치(완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록, 암호화 보관은 기본 꺼짐 — `PISCAN_ENABLE_ENCRYPT=1` 일 때만, D-176) |
+| `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177) |
 | `pii/exporter.py` · `pii/report.py` | 결과 저장(엑셀·CSV·JSON)·한 장 요약 보고서(PDF) |
 | `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |
