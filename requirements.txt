@@ -7,8 +7,6 @@ olefile==0.47
 pytesseract==0.3.13
 Pillow==13.0.0
 charset-normalizer==3.5.1
-pyzipper==0.4.0          # 암호화 보관(AES-256 zip), MIT
-pycryptodomex==3.24.2    # pyzipper 의 AES 구현, BSD·Public Domain
 pyinstaller==6.22.3
 av==18.0.0                # 동영상 부가 정보·내장 자막·화면 읽기 (FFmpeg 포함, D-51)
 pi-heif==1.4.0            # 아이폰 사진(HEIC) 읽기 전용, LGPLv3 (D-68, docs/RESEARCH_FORMATS.md)

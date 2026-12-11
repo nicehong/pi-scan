@@ -662,6 +662,17 @@ class Cancelled(Exception):
 STAGE_LABEL = {"compress": "암호 압축", "verify": "내용 검증", "wipe": "원본 확인·삭제", "done": "마침"}
 
 
+ENCRYPT_OFF_MSG = ("암호화 보관은 제공하지 않습니다 — 암호 구성요소가 KCMVP 검증필 암호모듈이 아니어서 기관 보안 기준에 맞지 "
+                   "않습니다. 암호화는 기관이 운영하는 검증필 제품으로 하고, PI-Scan 에서는 완전 삭제·예외 처리를 쓰세요.")
+
+
+def encrypt_enabled() -> bool:
+    """암호화 보관은 기본으로 꺼져 있다 (D-176, 사내 보안성 검토 2026-12-10 — 국가용 보안요구사항 13장 5절 '검증필 암호모듈').
+    코드는 KCMVP 모듈로 바꿀 때를 위해 남겨 두고, 시험·개발에서만 환경 변수 PISCAN_ENABLE_ENCRYPT=1 로 켠다.
+    배포 실행 파일에는 암호 구성요소(pyzipper·pycryptodomex)를 넣지 않는다(build.bat --exclude-module)."""
+    return os.environ.get("PISCAN_ENABLE_ENCRYPT") == "1"
+
+
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
                   progress=None, cancel=None, enter_wipe=None, leave_wipe=None) -> list:
     """AES-256 암호 zip으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
@@ -672,6 +683,8 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     cancel(): True를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
     반환: [{"path", "ok", "zip"|"error", "cancelled"?}]"""
+    if not encrypt_enabled():
+        raise ActionError(ENCRYPT_OFF_MSG)
     import pyzipper
     msg = check_password(password)
     if msg:
