@@ -424,8 +424,31 @@ def _same_mark(a: dict, b: dict) -> bool:
     return True
 
 
+WIPE_PATTERNS = (b"\x00", b"\xff", b"\x00")   # 0·1·0 으로 3회 (국가용 보안요구사항 13장 1.1.3 '0 또는 1로 3회 이상', D-175)
+
+
+def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
+    """파일 처음부터 size 바이트를 WIPE_PATTERNS 차례로 덮어쓰고, 한 번 덮어쓸 때마다 디스크에 반영(sync)한다.
+    진행 알림(on_bytes)은 세 번을 합쳐 size 만큼 — 진행 막대의 전체 크기는 그대로."""
+    chunk = 1024 * 1024
+    k = len(WIPE_PATTERNS)
+    for i, pat in enumerate(WIPE_PATTERNS):
+        fh.seek(0)
+        block = pat * chunk
+        left = size
+        while left > 0:
+            n = min(left, chunk)
+            fh.write(block[:n])
+            left -= n
+            if on_bytes:
+                on_bytes(n // k if i < k - 1 else n - (k - 1) * (n // k))
+        fh.flush()
+        if sync:
+            sync()
+
+
 def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> dict:
-    """완전 삭제: 무작위 값으로 덮어쓰고 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제.
+    """완전 삭제: 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제 (D-175).
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
     expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
     내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123)."""
@@ -450,15 +473,7 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> d
                     raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
                 size = now["size"]
                 fh.seek(0)
-            left = size
-            while left > 0:
-                n = min(left, 1024 * 1024)
-                fh.write(secrets.token_bytes(n))
-                left -= n
-                if on_bytes:
-                    on_bytes(n)
-            fh.flush()
-            os.fsync(fh.fileno())
+            overwrite_passes(fh, size, on_bytes, lambda: os.fsync(fh.fileno()))
             fh.seek(0)
             fh.truncate(0)
             os.fsync(fh.fileno())
@@ -480,7 +495,7 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> d
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
     if os.path.exists(lp):
         raise ActionError("삭제 후에도 파일이 남아 있습니다")
-    log_action("wipe", path, "완료", f"{size:,}바이트 덮어쓴 뒤 삭제"
+    log_action("wipe", path, "완료", f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제"
                + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(os.path.dirname(path) or path) else ""))
     return {"ok": True}
 
