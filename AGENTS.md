@@ -33,7 +33,7 @@
 | `pii/scanner.py` | 검사 엔진(파일 목록, 여러 작업자, 일시 중지·이어서 검사, 결과 조회·요약·지난 검사와 비교) |
 | `pii/detectors.py` · `pii/context.py` | 탐지 규칙·등급·결합 판단 |
 | `pii/extractors/` | 파일 형식별 글자 꺼내기(문서·표·PDF·이미지 글자 인식·동영상·압축·메일). 내용으로 실제 형식 판별은 `sniff.py`, 글자 인식 보정·다시 읽기는 `binary.py` |
-| `pii/actions.py` | 조치(암호화 보관·완전 삭제·휴지통·예외·오탐·검토 기록) |
+| `pii/actions.py` | 조치(완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록, 암호화 보관은 기본 꺼짐 — `PISCAN_ENABLE_ENCRYPT=1` 일 때만, D-176) |
 | `pii/exporter.py` · `pii/report.py` | 결과 저장(엑셀·CSV·JSON)·한 장 요약 보고서(PDF) |
 | `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |
@@ -60,8 +60,8 @@
 | 탐지 규칙을 바꿨을 때만 | 정확도·외부 시료(`tools/qa/external_bench.py`)·BMT 재검사·법령 전문 오탐 | 필요할 때 |
 | 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 5분 |
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-07 기준 570개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (540개, 약 2분)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-11 기준 580개, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (550개, 약 2분)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```

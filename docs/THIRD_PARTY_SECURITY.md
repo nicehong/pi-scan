@@ -18,10 +18,11 @@
 | pi-heif (libheif·libde265 포함) | 1.4.0 | 아이폰 사진(HEIC) 읽기 | **높음** | PyPI |
 | openpyxl / xlrd / olefile | 3.1.5 / 2.0.2 / 0.47 | 엑셀·옛 오피스 읽기 | 중간(순수 Python) | PyPI |
 | charset-normalizer | 3.5.1 | 글자 인코딩 판별 | 낮음 | PyPI |
-| pyzipper / pycryptodomex | 0.4.0 / 3.24.2 | 암호화 보관(AES-256 zip) — **KCMVP 검증필 아님**(보안성 검토 1-①, 결정 대기) | 낮음 | PyPI |
 | pywebview | 6.2.1 | 프로그램 창(WebView2 연결) | 낮음 | PyPI |
 | Microsoft Edge WebView2 런타임 | PC 에 설치된 판(자동 업데이트) | 화면 표시 | 낮음(PI-Scan 자체 화면만 표시) | Microsoft — 설치 파일에 오프라인 설치본 동봉 |
 | PyInstaller / Inno Setup | 6.22.3 / 6 | 빌드 도구(실행 파일에 일부 포함) | 없음 | PyPI / jrsoftware.org |
+
+배포본에 **넣지 않는** 것: pyzipper·pycryptodomex(암호화 보관 — KCMVP 검증필 아님, 0.5.40 부터 기능을 끄고 실행 파일에서 뺌 `--exclude-module`, D-176. 시험용 requirements-dev.txt 에만).
 
 ## 2. 취약점 대응 기록
 | 날짜 | 구성요소 | 내용 | 조치 |
