@@ -13,7 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import Detector, TYPE_NAMES, lot_header_line
+from .detectors import Detector, TYPE_NAMES, lot_header_line, example_heading
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
@@ -35,6 +35,23 @@ STATUS_LABEL = {"detected": "검출", "need_check": "확인 필요", "clean": "�
 
 # ------------------------------------------------------------------ 작업자(프로세스)에서 실행
 _cache: dict = {}
+
+
+
+EXAMPLE_SPAN = 3      # 예시 제목 줄 뒤로 예시로 보는 줄 수 (빈 줄은 세지 않음) — D-179
+
+
+def _example_step(ex_left: list, text: str) -> bool:
+    """이 줄이 예시 문맥인지 돌려주고 상태를 넘긴다. 짧은 '〈예시〉' 줄 자체는 예시 문맥 시작, 그 뒤 빈 줄이 아닌 3줄까지 (D-179)"""
+    if not text or not text.strip():
+        return False
+    if example_heading(text):
+        ex_left[0] = EXAMPLE_SPAN
+        return True
+    if ex_left[0] > 0:
+        ex_left[0] -= 1
+        return True
+    return False
 
 
 def _detector(settings: dict):
@@ -206,6 +223,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sens_tags: set = set()
         segs = 0
         recent: list[str] = []
+        ex_left = [0]                                # '〈예시〉' 같은 짧은 제목 줄 뒤 몇 줄은 예시 문맥 (D-179)
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
         zip_report: list = []
@@ -279,6 +297,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     resume_sink(ck)
                 continue
             if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
+                _example_step(ex_left, seg.text)
                 if not seg.cells:
                     recent.append(seg.text[-80:])
                     del recent[:-2]
@@ -290,11 +309,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
                 member = getattr(seg, "member", None)
                 recent = []
+                ex_left[0] = 0
                 lot_hdr[:] = ["", 0]
             if getattr(seg, "zidx", -1) != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
                 lot_hdr_z[0] = getattr(seg, "zidx", -1)
                 lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
+                _example_step(ex_left, seg.text)
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
                     recent.append(seg.text[-80:])
                     del recent[:-2]
@@ -309,6 +330,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     break
             found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
                              lot_hdr=lot_hdr[0] if not seg.cells else "")
+            in_example = _example_step(ex_left, seg.text)
+            if found and in_example:
+                n_ex = sum(1 for f in found if f.type_id != "masked")
+                if n_ex and det.dropped is not None:
+                    det.dropped["예시 문맥(작성 예로 든 값)"] += n_ex
+                found = [f for f in found if f.type_id == "masked"]
             if not seg.cells:
                 recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36)
                 del recent[:-2]
