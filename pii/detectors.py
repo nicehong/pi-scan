@@ -862,17 +862,27 @@ def _dept_before(text: str, s: int) -> Optional[str]:
     return w
 
 
+_TEL_PRIVATE_IN = None
+
+
 def _tel_office_label(ctx, m) -> Optional[str]:
+    """값이 기관 공용 번호인가 — ① 값의 열 제목이 기관 표지('대표전화' 열)면 앞 칸의 '담당' 같은 일반 표지보다 먼저 따른다
+    (같은 칸 바로 앞에 자택·신청인 같은 사적 표지가 있으면 예외) ② 아니면 값에 가장 가까운 전화 표지가 기관 표지인가 (D-180·D-182)"""
+    global _TEL_PRIVATE_IN
+    if _TEL_PRIVATE_IN is None:
+        _TEL_PRIVATE_IN = re.compile("|".join(re.escape(k) for k in sorted(TEL_PRIVATE_KW, key=len, reverse=True)))
     win = ctx.text[max(0, m.start() - 25): m.start()].lower()
-    hits = list(_TEL_ANY_LABEL.finditer(win))
-    if hits:
-        k = hits[-1].group(0)
-        return k if k in TEL_OFFICE_KW else None
     hdr = (ctx.header(m.start()) or "").lower()
     if hdr:
         hh = list(_TEL_ANY_LABEL.finditer(hdr))
         if hh and hh[-1].group(0) in TEL_OFFICE_KW:
-            return hh[-1].group(0)
+            cell = re.split(r"[,\t|;]", win)[-1]          # 같은 칸 안(구분자 뒤)의 사적 표지만 예외로
+            if not _TEL_PRIVATE_IN.search(cell):
+                return hh[-1].group(0)
+    hits = list(_TEL_ANY_LABEL.finditer(win))
+    if hits:
+        k = hits[-1].group(0)
+        return k if k in TEL_OFFICE_KW else None
     return None
 
 

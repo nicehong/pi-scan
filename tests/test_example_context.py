@@ -100,3 +100,46 @@ class HeadingLines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExampleStateBoundaries(unittest.TestCase):
+    """GPT 검토 2번: 예시 제목 줄 상태가 압축 안 다른 파일로 넘어가지 않고, 작업자 분할과 결과가 같으며,
+    D-36 이름 규칙은 여전히 앞 두 줄만 본다"""
+    def _settings(self, **kw):
+        from pii.settings import defaults
+        return dict(defaults(), reuse_unchanged=False, **kw)
+
+    def test_zip_member_resets_example_state(self):
+        import zipfile
+        from pii.scanner import scan_file
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "묶음.zip")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("a.txt", "안내\n〈예시〉\n")
+                z.writestr("b.txt", f"신청인 주민등록번호 {RRN}\n")
+            res = scan_file(p, self._settings())
+        self.assertEqual(res["counts"].get("rrn"), 1, "앞 파일의 예시 제목이 다음 파일 첫 줄을 가리면 안 됨")
+
+    def test_blocks_same_as_whole(self):
+        from pii.scanner import scan_file
+        lines = []
+        for i in range(6):
+            lines += [f"본문 {i}", "〈예시〉", f"공소외 김가상({RRN})", "", f"신청인 연락처 010-2345-67{i:02d}", f"기타 {i}"]
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "긴문서.txt")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            whole = scan_file(p, self._settings())
+            n, size = 3, 2
+            parts = [scan_file(p, self._settings(_seg_blocks=(k, n, size))) for k in range(n)]
+        key = lambda f: (f["type_id"], f["location"])  # noqa: E731
+        got = sorted(key(f) for r in parts for f in r["findings"])
+        self.assertEqual(got, sorted(key(f) for f in whole["findings"]))
+        self.assertNotIn("rrn", whole["counts"])
+
+    def test_d36_name_rule_still_two_lines(self):
+        det = Detector()
+        near2 = [f.type_id for f in det.scan("홍길동", near=["담당자", "본문"])]
+        near3 = [f.type_id for f in det.scan("홍길동", near=["담당자", "본문", "다른 줄"])]
+        self.assertIn("name", near2)
+        self.assertNotIn("name", near3)
