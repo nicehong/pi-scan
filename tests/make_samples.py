@@ -450,9 +450,9 @@ def make_edge():
     RAW.update({n1, n2, tel1, tel2})
     add(p, sensitive=[], expect=[
         {"type": "name", "loc": "1쪽 7번째 줄", "grade": "likely"},
-        {"type": "tel", "loc": "1쪽 8번째 줄", "grade": "likely"},
+        {"type": "tel", "loc": "1쪽 8번째 줄", "grade": "suspect"},   # 담당 공무원 업무 연락처: 이름이 있어도 의심 (D-180)
         {"type": "name", "loc": "1쪽 11번째 줄", "grade": "likely"},
-        {"type": "tel", "loc": "1쪽 12번째 줄", "grade": "likely"},
+        {"type": "tel", "loc": "1쪽 12번째 줄", "grade": "suspect"},   # D-180
         {"type": "email", "loc": "1쪽 13번째 줄", "grade": "sure"},
         {"type": "mobile", "loc": "1쪽 14번째 줄", "grade": "sure"}])
     # 자막·동영상 (PLAN 2-A)

@@ -300,7 +300,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 _example_step(ex_left, seg.text)
                 if not seg.cells:
                     recent.append(seg.text[-80:])
-                    del recent[:-2]
+                    del recent[:-6]
                     _track_lot(lot_hdr, seg.text)
                 continue
             segs += 1
@@ -318,7 +318,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 _example_step(ex_left, seg.text)
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
                     recent.append(seg.text[-80:])
-                    del recent[:-2]
+                    del recent[:-6]
                     _track_lot(lot_hdr, seg.text)
                 continue
             if control is None and chk is not None:
@@ -337,8 +337,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     det.dropped["예시 문맥(작성 예로 든 값)"] += n_ex
                 found = [f for f in found if f.type_id == "masked"]
             if not seg.cells:
-                recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36)
-                del recent[:-2]
+                recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36), 일반전화의 이름 확인은 여섯 줄 (D-180)
+                del recent[:-6]
                 _track_lot(lot_hdr, seg.text)
             if not found:
                 continue

@@ -91,7 +91,7 @@ class LotContext(unittest.TestCase):
 
     def test_t09_before_1920_downgraded(self):
         r = self._ids(_rrn("150101123456"))
-        self.assertEqual([x[:2] for x in r], [("rrn", "likely")])
+        self.assertEqual([x[:2] for x in r], [("rrn", "suspect")])        # '주민' 표지가 없으면 '의심'까지 (D-180)
         self.assertIn("1920년 이전 출생 번호", r[0][2])
         self.assertEqual([x[:2] for x in self._ids(_rrn("200101123456"))], [("rrn", "sure")])
 

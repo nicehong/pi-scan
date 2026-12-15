@@ -37,9 +37,9 @@ class AccountNoHyphen(unittest.TestCase):      # ②
 
 class IntlTel(unittest.TestCase):              # ③
     def test_same_grade_as_domestic(self):
-        for intl, dom in (("대표전화 +82-2-2345-6789", "대표전화 02-2345-6789"),
-                          ("사무실 +82-31-234-5678", "사무실 031-234-5678"),
-                          ("+82 (0)2 2345 6789", "02 2345 6789")):
+        for intl, dom in (("자택 +82-2-2345-6789", "자택 02-2345-6789"),       # 기관·이름 없는 번호는 D-180 에서 제외되므로 개인 표지로
+                          ("홍길동 +82-31-234-5678", "홍길동 031-234-5678"),
+                          ("보호자 +82 (0)2 2345 6789", "보호자 02 2345 6789")):
             self.assertEqual(got(intl, "tel"), got(dom, "tel"), intl)
             self.assertTrue(got(intl, "tel"), intl)
 
