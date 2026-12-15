@@ -103,3 +103,25 @@ class ScanFileDropped(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeaderOfficeLabel(unittest.TestCase):
+    """D-182 (GPT 검토 1번): 값의 열 제목이 '대표전화' 같은 기관 표지면 앞 칸의 '담당' 표지보다 먼저 따른다"""
+    def _csv(self, body):
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "표.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            r = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        return [(x["grade"], x["evidence"][-1]) for x in r["findings"] if x["type_id"] == "tel"]
+
+    def test_office_header_wins(self):
+        self.assertEqual(self._csv("담당자,대표전화\n담당 홍길동,02-2345-6789\n"), [])
+        self.assertEqual(self._csv("성명,부서 대표번호\n홍길동,044-215-2345\n"), [])
+
+    def test_linked_and_private_kept(self):
+        self.assertEqual([g for g, _ in self._csv("성명,담당자 직통\n홍길동,044-215-3456\n")], ["likely"])
+        self.assertEqual([g for g, _ in self._csv("성명,자택 전화\n홍길동,02-2345-6789\n")], ["likely"])
+        self.assertEqual([g for g, _ in self._csv("성명,대표전화\n홍길동,자택 02-2345-6789\n")], ["likely"])   # 같은 칸의 사적 표지
