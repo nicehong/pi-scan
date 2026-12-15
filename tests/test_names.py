@@ -123,7 +123,8 @@ class TelVsAccountTest(unittest.TestCase):
 
     def test_tel_shape_is_not_account(self):
         for t in ["계좌 043-931-5499", "국민은행 043-931-5499", "환불 계좌 02-523-4567", "입금 031-2345-5678"]:
-            self.assertEqual(self.types(t), ["tel"], t)
+            self.assertNotIn("account", self.types(t), t)                 # 전화 모양은 계좌가 아님 (전화 자체는 D-180 이름 규칙)
+            self.assertEqual(self.types("홍길동 " + t), ["tel"], t)
 
     def test_real_accounts_still_found(self):
         for t in ["계좌 110-123-456789", "국민은행 123456-01-234567", "농협 302-1234-5678-91"]:
@@ -140,7 +141,7 @@ class TelVsAccountTest(unittest.TestCase):
     def test_exchange_first_digit(self):
         self.assertEqual(self.types("전화 043-031-5499"), [])          # 국번 첫 자리 0 → 전화번호 아님
         self.assertEqual(self.types("전화 02-123-4567"), [])           # 국번 첫 자리 1 → 특수번호(112·119 등)와 겹쳐 쓰지 않음
-        self.assertEqual(self.types("전화 02-523-4567"), ["tel"])
+        self.assertEqual(self.types("자택 전화 02-523-4567"), ["tel"])
 
 
 class CardBrandTest(unittest.TestCase):

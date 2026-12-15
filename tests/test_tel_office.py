@@ -1,0 +1,94 @@
+"""D-180: 일반전화 개인정보 판단 (사용자 기준표 2026-12-15, 수행사 실제 공공데이터 결과 — 일반전화가 검출의 92%).
+- 기관 대표전화·부서 대표번호·민원실·팩스 번호: 제외
+- 담당자 이름 + 전화번호: 포함 — 담당자·주무관 같은 업무 표지가 있으면 '의심'(공무원 업무 연락처)
+- 이름 없는 일반전화(담당자 직통만, 표지 없음): 제외 / 자택·신청인·보호자 등 사적 표지: 포함
+- 같은 행에 휴대전화·카드·주민번호 등이 있으면 개인 연락처 행으로 보고 포함
+- 1920년 이전 출생 주민번호 모양: '주민' 표지가 없으면 '의심'
+값은 모두 합성 값."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pii.detectors import Detector, rrn_checksum  # noqa: E402
+
+
+def tels(text, near=None):
+    return [(f.grade, f.evidence) for f in Detector().scan(text, near=near) if f.type_id == "tel"]
+
+
+class OfficeNumbers(unittest.TestCase):
+    def test_office_labels_excluded(self):
+        for t in ("대표전화 02-2345-6789", "부서 대표번호 044-215-2345", "민원실 044-215-3000", "콜센터 02-2345-6789",
+                  "팩스 02-2345-6790", "TEL 02-2345-6789 FAX 02-2345-6790", "고객센터 031-234-5678"):
+            self.assertEqual(tels(t), [], t)
+
+    def test_unnamed_work_numbers_excluded(self):
+        for t in ("02-2345-6789", "연락처 02-2345-6789", "담당 기획팀 044-215-3456", "기획재정부 정책조정과 044-215-2345 문의"):
+            self.assertEqual(tels(t), [], t)
+
+
+class NamedNumbers(unittest.TestCase):
+    def test_name_with_tel(self):
+        g = tels("김민수 02-2345-6789 서울시")
+        self.assertEqual(len(g), 1)
+        self.assertEqual(g[0][0], "likely")
+
+    def test_staff_name_is_suspect(self):
+        for t in ("담당자 주무관 홍길동 (044-215-3456)", "담당자 홍길동 주무관 044-215-3456"):
+            g = tels(t)
+            self.assertEqual(len(g), 1, t)
+            self.assertEqual(g[0][0], "suspect", t)
+            self.assertTrue(any("업무 연락처" in e for e in g[0][1]), t)
+
+    def test_name_on_lines_before(self):
+        # 표 칸이 한 줄씩 풀린 문서: 성명 · 면허번호 · 차종 · 연락처
+        self.assertEqual(len(tels("031-265-6421", near=["홍채윤", "경기 31-519669-68", "2종 보통"])), 1)
+        self.assertEqual(tels("031-265-6421", near=["경기도청", "2종 보통"]), [])
+
+    def test_private_labels(self):
+        for t in ("자택 02-2345-6789", "신청인 연락처 031-234-5678", "보호자 전화 02-2345-6789"):
+            g = tels(t)
+            self.assertEqual(len(g), 1, t)
+            self.assertEqual(g[0][0], "likely", t)
+
+    def test_same_row_personal_id(self):
+        self.assertEqual(len(tels("GEA 3712-355977-09909 051-985-8617 010-8345-7790")), 1)    # 같은 행 휴대전화
+        self.assertEqual(len(tels("사용자 5409-0226-9311-2591 02-8783-6375")), 1)               # 같은 행 카드번호
+
+
+class OldBirthRrn(unittest.TestCase):
+    def _rrn(self, front):
+        for c in "0123456789":
+            d = front + "123456" + c
+            if rrn_checksum(d):
+                return f"{front}-123456{c}"
+        raise AssertionError
+
+    def test_before_1920_is_suspect_without_label(self):
+        v = self._rrn("150301")          # 1915년 3월 1일 (뒷자리 1 → 1900년대)
+        g = [f.grade for f in Detector().scan(f"번호 {v}") if f.type_id == "rrn"]
+        self.assertEqual(g, ["suspect"])
+        g = [f.grade for f in Detector().scan(f"주민등록번호 {v}") if f.type_id == "rrn"]
+        self.assertEqual(g, ["likely"])
+
+
+class ScanFileDropped(unittest.TestCase):
+    def test_dropped_reasons_counted(self):
+        from pii.scanner import scan_file
+        from pii.settings import defaults
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "공문.txt")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("대표전화 02-2345-6789\n문의 044-215-3456\n담당자 주무관 홍길동 (044-215-3457)\n")
+            res = scan_file(p, dict(defaults(), reuse_unchanged=False))
+        self.assertEqual(res["counts"].get("tel"), 1)
+        dr = res.get("dropped") or {}
+        self.assertGreaterEqual(sum(v for k, v in dr.items() if "기관 번호" in k), 1)
+        self.assertGreaterEqual(dr.get("이름 없는 일반전화(기관·업무 번호로 봄)", 0), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
