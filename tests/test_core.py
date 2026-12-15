@@ -443,7 +443,7 @@ class HtmlAndNearContext(unittest.TestCase):
         r = self._html('<div class="pf w0">' + "".join(f"<div>{t}</div>" for t in
                        ["담당자", "사무관", "홍길동", "(02-5234-5678)", "배포"]) + "</div>")
         got = {(x["type_id"], x["location"], x["grade"]) for x in r["findings"]}
-        self.assertEqual(got, {("name", "1쪽 3번째 줄", "likely"), ("tel", "1쪽 4번째 줄", "suspect")})   # 담당 공무원 업무 연락처 (D-180)
+        self.assertEqual(got, {("name", "1쪽 3번째 줄", "likely"), ("tel", "1쪽 4번째 줄", "likely")})   # 이름과 이어진 업무 전화 (D-181)
 
     def test_role_words_not_names(self):
         for w in ("사무관", "주무관", "국장", "배포"):
