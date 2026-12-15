@@ -261,6 +261,43 @@ def _in_url(ctx, m) -> bool:
     return "://" in tok or tok.lower().startswith("www.")
 
 
+# 예시 문맥 (D-179, 2026-12-15 수행사 실제 공공데이터 결과): 지침·설명서의 '〈예시〉 공소외 김OO(9xxxxx-…)'처럼
+# 작성 예로 든 값은 개인정보가 아니다. '공예시장' 같은 낱말 속 '예시'·'(예산'·이메일 도메인 'example.com' 은 빼고, '작성예시'·'기재예시' 는 넣음
+EXAMPLE_WORD = re.compile(
+    r"(?:(?<![가-힣])|(?<=작성)|(?<=기재)|(?<=입력)|(?<=표기)|(?<=활용)|(?<=적용)|(?<=부여)|(?<=작성\s))예시"
+    r"|(?<![가-힣])예제|(?<![가-힣])샘플|(?<![\w@./-])(?:sample|example)(?![\w@./-])|(?<![\w@./-])e\.g\.|\(\s*예\s*[:)．.]|(?<![가-힣(])예\s*[):]",
+    re.I)
+EXAMPLE_HEAD_MAX = 30          # 이 길이 이하의 줄에 예시 표지가 있으면 제목 줄로 보고 다음 몇 줄에도 적용 (scanner)
+_EXAMPLE_AFTER = re.compile(r"\s*[(\[〈<]\s*(?:예시|예)\s*[)\]〉>]")
+
+
+def example_heading(line: str) -> bool:
+    """'〈예시〉'·'<작성 예시>'·'[예시 1]' 처럼 짧은 줄에 예시 표지가 있는가 (D-179)"""
+    s = line.strip()
+    return 0 < len(s) <= EXAMPLE_HEAD_MAX and EXAMPLE_WORD.search(s) is not None
+
+
+def example_context(text: str, s: int, e: int, before: int = 40) -> bool:
+    """값 바로 앞(같은 줄 40자)에 예시 표지가 있거나 바로 뒤에 '(예시)' 가 붙었는가 (D-179)"""
+    a = max(0, s - before)
+    nl = text.rfind("\n", a, s)
+    if nl >= 0:
+        a = nl + 1
+    return EXAMPLE_WORD.search(text, a, s) is not None or _EXAMPLE_AFTER.match(text, e) is not None
+
+
+# URN·MRN 처럼 쌍점으로 이은 영문 식별자 안의 번호 ('urn:mrn:iala:aton:kr:000306-…') — 사람에게 붙는 번호가 아님 (D-179)
+_IDENT_PREFIX = re.compile(r"(?:^|[^A-Za-z0-9])(?:urn|mrn|oid|did):|[A-Za-z]*[G-Zg-z][A-Za-z0-9]*:[^:\s]*:", re.I)
+
+
+def identifier_token(text: str, s: int) -> bool:
+    a = s
+    while a > 0 and text[a - 1] not in _TOKEN_STOP:
+        a -= 1
+    tok = text[a:s]
+    return ":" in tok and _IDENT_PREFIX.search(tok) is not None
+
+
 def _code_like(ctx, m) -> Optional[str]:
     s = ctx.text
     a, b = m.start(), m.end()
@@ -2084,6 +2121,15 @@ class Detector:
                 out.append(Finding("masked", TYPE_NAMES["masked"], "", None, masked, ev, s, e))
             else:
                 if self._user_neg(text, s, header_at):
+                    continue
+                why = None
+                if tid not in ("ip", "mac", "email") and identifier_token(text, s):
+                    why = "URN 등 영문 식별자 안의 번호"
+                elif example_context(text, s, e) or (header_at(s) and EXAMPLE_WORD.search(header_at(s))):
+                    why = "예시 문맥(작성 예로 든 값)"
+                if why:
+                    if self.dropped is not None:
+                        self.dropped[why] += 1
                     continue
                 t = TYPE_MAP[tid]
                 f = Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank)

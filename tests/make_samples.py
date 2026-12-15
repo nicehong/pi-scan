@@ -464,7 +464,7 @@ def make_edge():
     p = os.path.join(OUT, "12_교육영상.smi")
     with open(p, "w", encoding="cp949") as fh:
         fh.write("<SAMI><BODY>\n<SYNC Start=1000><P Class=KRCC>안내\n"
-                 f"<SYNC Start=125000><P Class=KRCC>예시 주민번호<br>{r}\n<SYNC Start=130000><P Class=KRCC>&nbsp;\n</BODY></SAMI>\n")
+                 f"<SYNC Start=125000><P Class=KRCC>수강생 주민번호<br>{r}\n<SYNC Start=130000><P Class=KRCC>&nbsp;\n</BODY></SAMI>\n")
     add(p, expect=[{"type": "rrn", "loc": "자막 00:02:05 (3번째 줄)", "grade": "sure"}])
     p = os.path.join(OUT, "12_교육영상.mp4")
     with open(p, "wb") as fh:
