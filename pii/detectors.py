@@ -805,6 +805,8 @@ def check_tel(m, ctx):
     if office:
         return _drop(ctx, f"기관 번호 표지 '{office}' 뒤의 일반전화")
     personal = ctx.keyword("tel", TEL_PRIVATE_KW, m.start(), m.end())
+    if not personal and _dept_before(ctx.text, m.start()):    # '정책과 044-…' — 부서 공용번호 (D-181, 사적 표지가 없을 때)
+        return _drop(ctx, "부서·기관 이름 바로 뒤의 공용번호")
     if not personal and ctx.near:
         compact = ctx.near.replace(" ", "")              # PDF 변환에서 '과 장'처럼 띄어진 글자도 인정
         hit = next((k for k in TEL_PRIVATE_NEAR if k in compact), None)
@@ -838,9 +840,26 @@ TEL_WORK_WORDS = ("담당자", "담당", "주무관", "사무관", "서기관", 
                   "부서", "문의", "업무")
 # 기관 번호 표지 — 값에 가장 가까운 전화 표지가 이것이면 개인정보 아님 (사용자 기준표 2026-12-15)
 TEL_OFFICE_KW = ("대표전화", "대표 전화", "대표번호", "대표 번호", "민원실", "민원콜", "민원 전화", "민원전화", "콜센터", "고객센터",
-                 "상담센터", "안내전화", "교환", "ars", "팩스", "fax", "전송")
+                 "상담센터", "상담실", "안내전화", "안내데스크", "안내 데스크", "안내실", "종합상황실", "상황실", "당직실",
+                 "교환", "ars", "팩스", "fax", "전송")
 _TEL_ANY_LABEL = re.compile("|".join(re.escape(k) for k in sorted(
     TEL_OFFICE_KW + ("전화", "tel", "연락처", "phone", "휴대", "핸드폰", "자택", "직통", "담당"), key=len, reverse=True)))
+
+
+# 부서·기관 이름 꼬리 — 번호 바로 앞 낱말이 이것으로 끝나면 부서·기관 공용번호 (D-181). '사무실'은 개인의 사무실 번호로도 흔해 뺌
+_DEPT_WORD = re.compile(r"((?<![가-힣])[가-힣]{2,14}(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|위원회|공단|공사|재단|협회|학교|병원|주민센터))"
+                        r"[\s:：()\[\]|·,]*$")
+_DEPT_NOT = {"사무실", "자택", "본부장", "연락처", "근무처", "거래처", "소속처", "직장처", "휴대폰", "핸드폰"}
+
+
+def _dept_before(text: str, s: int) -> Optional[str]:
+    m = _DEPT_WORD.search(text[max(0, s - 24): s])
+    if not m:
+        return None
+    w = m.group(1)
+    if w in _DEPT_NOT or w.endswith(tuple(_DEPT_NOT)) or w.endswith(PERSON_TITLES) or near_name_ok(w):
+        return None
+    return w
 
 
 def _tel_office_label(ctx, m) -> Optional[str]:
@@ -1969,20 +1988,69 @@ _PERSON_ID_TYPES = ("mobile", "rrn", "frn", "card", "account", "passport", "driv
 _HANGUL_WORD = re.compile(r"(?<![가-힣])[가-힣]{2,4}(?![가-힣])")
 
 
-def _name_around(text: str, s: int, e: int) -> bool:
-    """전화번호 앞(같은 줄 80자)·뒤 20자 안에 사람 이름 모양 낱말(성씨 + 이름 글자, 흔한 낱말 아님)이 있는가 —
-    '주무관 홍길동(044-…)'처럼 이름 탐지기가 일부러 잡지 않는 꼴도 전화번호 판단에는 쓴다 (D-180, 결과에 이름으로 넣지 않음)"""
-    a = max(0, s - 80)                                   # 같은 줄 앞쪽(표 행의 첫 칸 이름 — '신지호 카드번호 02-…') 80자까지
+_PHONE_LIKE = re.compile(r"\d{2,4}[-.)\s]\s?\d{3,4}[-.\s]\d{4}|\d{9,}")
+
+
+def _name_linked(text: str, s: int, e: int, name_spans) -> bool:
+    """같은 줄에서 이름(이름 모양 낱말·이름 검출)과 번호가 이어지는가 — 앞 80자(줄 안)·뒤 20자, 사이에 다른 번호·기관 표지가 없음 (D-181)
+    '주무관 홍길동(044-…)'처럼 이름 탐지기가 일부러 잡지 않는 꼴도 쓴다(결과에 이름으로 넣지 않음)."""
+    a = max(0, s - 80)
     nl = text.rfind("\n", a, s)
     a = nl + 1 if nl >= 0 else a
-    for w in _HANGUL_WORD.finditer(text[a: s] + " " + text[e: e + 20]):
+    b = min(len(text), e + 20)
+    nl = text.find("\n", e, b)
+    b = nl if nl >= 0 else b
+    spans = [(x, y) for x, y in name_spans if a <= x and y <= b]
+    for w in _HANGUL_WORD.finditer(text[a:s]):
         if near_name_ok(w.group(0)):
+            spans.append((a + w.start(), a + w.end()))
+    for w in _HANGUL_WORD.finditer(text[e:b]):
+        if near_name_ok(w.group(0)):
+            spans.append((e + w.start(), e + w.end()))
+    for x, y in spans:
+        between = text[y:s] if y <= s else text[e:x]
+        if _PHONE_LIKE.search(between) or _TEL_OFFICE_IN.search(between.lower()):
+            continue
+        return True
+    return False
+
+
+_TEL_OFFICE_IN = re.compile("|".join(re.escape(k) for k in sorted(TEL_OFFICE_KW, key=len, reverse=True)))
+_CELL_MAX = 30          # 표 칸이 한 줄씩 풀린 문서로 보는 줄 길이
+_TEL_SHAPE = re.compile(r"(?<!\d)0\d{1,2}[-.)\s]\s?\d{3,4}[-.\s]\d{4}(?!\d)")
+_LABELED_NAME = re.compile(r"(?:성명|이름|고객명|성함|신청인|예금주|수령인|담당자명|사용자명)[\"'\s]*[:：=]")
+
+
+def _name_line_before(text: str, near) -> bool:
+    """ⓑ 바로 앞 줄이 이름 한 줄·'직위+이름' 줄(앞 줄이 '전화'·'연락처' 같은 짧은 칸 이름이면 그 앞 줄)
+    ⓔ 앞 네 줄 안의 '성명: 홍길동' 같은 이름 칸(한 기록이 여러 줄인 JSON·양식 — 앞 기록의 전화가 나오면 멈춤)
+    ⓓ 지금 줄과 앞 줄들이 모두 짧은 칸(표가 한 줄씩 풀림)이면 앞 여섯 줄 안의 이름 한 줄 (D-181)"""
+    lines = [x for x in near if x is not None]
+    if not lines:
+        return False
+    prev = lines[-1].strip()
+    if _line_has_person(prev):
+        return True
+    if len(lines) >= 2 and len(prev) <= 6 and not re.search(r"\d", prev) and _line_has_person(lines[-2].strip()):
+        return True
+    for x in reversed(lines[-4:]):              # ⓔ 한 기록이 여러 줄인 자료('"성명": "홍길동",' … '"연락처": "02-…"') — 앞 기록의 전화가 나오면 멈춤
+        if _TEL_SHAPE.search(x):
+            break
+        if _LABELED_NAME.search(x) and any(near_name_ok(w.group(0)) for w in _HANGUL_WORD.finditer(x[_LABELED_NAME.search(x).end():][:20])):
+            return True
+    if len(text.strip()) > _CELL_MAX:
+        return False
+    for x in reversed(lines[-6:]):
+        t = x.strip()
+        if len(t) > _CELL_MAX:
+            return False
+        if near_name_ok(t):
             return True
     return False
 
 
 def _line_has_person(line: str) -> bool:
-    """근처 줄이 이름 한 낱말이거나, 이름 모양 낱말 바로 앞뒤에 직위·역할어가 있는가 (D-180)"""
+    """줄이 이름 한 낱말이거나, 이름 모양 낱말 바로 앞뒤에 직위·역할어가 있는가 (D-180)"""
     t = line.strip()
     if near_name_ok(t):
         return True
@@ -1994,7 +2062,6 @@ def _line_has_person(line: str) -> bool:
             if any(k in around for k in PERSON_TITLES + ROLE_BEFORE + ("담당자", "성명", "이름")):
                 return True
     return False
-
 
 
 class Detector:
@@ -2221,33 +2288,38 @@ class Detector:
         return out
 
     def _tel_with_name(self, cands: list, text: str, cells, near) -> list:
-        """개인 표지 없는 일반전화는 같은 줄(행)·바로 앞 여섯 줄(표 칸이 한 줄씩 풀린 문서 — 성명·면허·차종·연락처, 옛 ppt 는 칸 순서가 섞임)에 사람 이름이 있을 때만 남긴다 (D-180, 사용자 기준표 2026-12-15:
-        기관 대표·부서·민원실·팩스 번호는 제외, '담당자 이름 + 전화번호'는 포함). 이름이 있어도 담당자·주무관 같은 업무 표지가
-        있으면 공무원·직원 업무 연락처로 보고 '의심'(정보공개법 제9조제1항제6호 라목 — 직무를 수행한 공무원의 성명·직위는 비공개 대상 아님)."""
-        rec_name = any(c[3] == "name" for c in cands) or (cells is not None and "name" not in self.enabled and any(
-            t == "name" for t, *_ in header_cells(text, cells)))
-        near_name = bool(near) and any(_line_has_person(x) for x in near[-6:])
+        """개인 표지 없는 일반전화는 특정 사람과 '명시적으로 연결'될 때만 남긴다 (D-180·D-181, 사용자 판정 기준 2026-12-15).
+        연결: ⓐ 같은 줄에서 이름과 번호 사이에 다른 번호가 없음(이름이 앞 80자 또는 뒤 20자 안) ⓑ 바로 앞 줄이 이름 한 줄이나
+        '직위+이름' 줄 ⓒ 표의 같은 행(칸 정보가 있는 행에 이름, 또는 같은 줄에 휴대전화·주민·카드 같은 개인 번호)
+        ⓓ 짧은 칸이 이어지는 표 모양(표 칸이 한 줄씩 풀린 문서)에서 앞 여섯 줄 안의 이름 한 줄.
+        연결되면 '가능성 높음' — 담당자·주무관 같은 업무 표지가 있으면 근거에 '담당자 업무 연락처'를 적는다."""
+        row_name = cells is not None and (any(c[3] == "name" for c in cands) or ("name" not in self.enabled and any(
+            t == "name" for t, *_ in header_cells(text, cells))))
+        name_spans = [(c[4], c[5]) for c in cands if c[3] == "name"]
         out = []
         for c in cands:
             if c[3] != "tel" or TEL_NEED_NAME not in c[7]:
                 out.append(c)
                 continue
             ev = [x for x in c[7] if x != TEL_NEED_NAME]
-            pid = next((n[3] for n in cands if n[3] in _PERSON_ID_TYPES and abs(n[4] - c[4]) <= 150), None)
-            where = ("같은 줄에 이름" if (rec_name and not cells is None) or _name_around(text, c[4], c[5]) or
-                     (rec_name and any(n[3] == "name" and abs(n[4] - c[4]) <= 150 for n in cands)) else
-                     f"같은 줄에 {TYPE_MAP[pid].name}" if pid else
-                     "근처 줄에 이름" if near_name else None)
+            s0, e0 = c[4], c[5]
+            pid = next((n[3] for n in cands if n[3] in _PERSON_ID_TYPES and abs(n[4] - s0) <= 150), None)
+            if row_name or _name_linked(text, s0, e0, name_spans):
+                where = "같은 줄에 이름(번호와 이어짐)"
+            elif pid:
+                where = f"같은 행·기록에 {TYPE_MAP[pid].name}"
+            elif near and not cells and _name_line_before(text, near):
+                where = "바로 앞 줄에 이름"
+            else:
+                where = None
             if where is None:
                 if self.dropped is not None:
-                    self.dropped["이름 없는 일반전화(기관·업무 번호로 봄)"] += 1
+                    self.dropped["이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)"] += 1
                 continue
-            work = any(x.startswith("업무 표지") for x in ev)
-            grade = "suspect" if work else "likely"
             ev.append(where)
-            if work:
-                ev.append("담당자 업무 연락처일 수 있음(공무원 성명·직위는 정보공개법상 비공개 대상 아님)")
-            out.append((GRADE_ORDER[grade], c[1], c[2], c[3], c[4], c[5], grade, ev, c[8]))
+            if any(x.startswith("업무 표지") for x in ev):
+                ev.append("담당자 업무 연락처(이름과 이어진 업무 전화)")
+            out.append((GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", ev, c[8]))
         return out
 
     def _masked_rrn_with_partner(self, out: list, mrrn: dict, text: str) -> list:

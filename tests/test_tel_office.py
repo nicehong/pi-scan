@@ -1,6 +1,7 @@
-"""D-180: 일반전화 개인정보 판단 (사용자 기준표 2026-12-15, 수행사 실제 공공데이터 결과 — 일반전화가 검출의 92%).
+"""D-180·D-181: 일반전화 개인정보 판단 (사용자 기준표 2026-12-15, 수행사 실제 공공데이터 결과 — 일반전화가 검출의 92%).
 - 기관 대표전화·부서 대표번호·민원실·팩스 번호: 제외
-- 담당자 이름 + 전화번호: 포함 — 담당자·주무관 같은 업무 표지가 있으면 '의심'(공무원 업무 연락처)
+- 담당자 이름과 명시적으로 이어진 업무 전화: 포함, '가능성 높음'(근거에 '담당자 업무 연락처') — D-181
+- 부서·기관 이름 바로 뒤의 번호(부서 공용번호), 이름이 몇 줄 위에만 있는 번호: 제외 — D-181
 - 이름 없는 일반전화(담당자 직통만, 표지 없음): 제외 / 자택·신청인·보호자 등 사적 표지: 포함
 - 같은 행에 휴대전화·카드·주민번호 등이 있으면 개인 연락처 행으로 보고 포함
 - 1920년 이전 출생 주민번호 모양: '주민' 표지가 없으면 '의심'
@@ -36,17 +37,27 @@ class NamedNumbers(unittest.TestCase):
         self.assertEqual(len(g), 1)
         self.assertEqual(g[0][0], "likely")
 
-    def test_staff_name_is_suspect(self):
+    def test_staff_name_linked_is_likely(self):
         for t in ("담당자 주무관 홍길동 (044-215-3456)", "담당자 홍길동 주무관 044-215-3456"):
             g = tels(t)
             self.assertEqual(len(g), 1, t)
-            self.assertEqual(g[0][0], "suspect", t)
+            self.assertEqual(g[0][0], "likely", t)
             self.assertTrue(any("업무 연락처" in e for e in g[0][1]), t)
 
     def test_name_on_lines_before(self):
         # 표 칸이 한 줄씩 풀린 문서: 성명 · 면허번호 · 차종 · 연락처
         self.assertEqual(len(tels("031-265-6421", near=["홍채윤", "경기 31-519669-68", "2종 보통"])), 1)
         self.assertEqual(tels("031-265-6421", near=["경기도청", "2종 보통"]), [])
+        # 문서 위쪽의 관련 없는 이름(이름 한 줄이 아님·긴 줄이 사이에 있음)은 연결이 아님
+        self.assertEqual(tels("044-215-3456", near=["작성자 홍길동", "1. 추진 배경", "2. 추진 내용", "3. 기대 효과", "문의처"]), [])
+        self.assertEqual(tels("044-215-3456", near=["홍길동", "이번 사업은 데이터 품질을 높이기 위해 여러 기관과 협업하여 추진한다", "문의"]), [])
+
+    def test_department_and_office_numbers_even_with_name(self):
+        for t in ("담당 홍길동, 정책과 044-215-2345", "담당자 홍길동 주무관, 대표번호 044-215-2000",
+                  "행정안전부 02-2100-3399", "상담실 044-215-3000", "안내데스크 044-215-3001", "당직실 044-215-3002",
+                  "홍길동 02-2345-6789, 02-2345-6790"):
+            got = tels(t)
+            self.assertLessEqual(len(got), 1 if t.startswith("홍길동 02") else 0, t)
 
     def test_private_labels(self):
         for t in ("자택 02-2345-6789", "신청인 연락처 031-234-5678", "보호자 전화 02-2345-6789"):
@@ -87,7 +98,7 @@ class ScanFileDropped(unittest.TestCase):
         self.assertEqual(res["counts"].get("tel"), 1)
         dr = res.get("dropped") or {}
         self.assertGreaterEqual(sum(v for k, v in dr.items() if "기관 번호" in k), 1)
-        self.assertGreaterEqual(dr.get("이름 없는 일반전화(기관·업무 번호로 봄)", 0), 1)
+        self.assertGreaterEqual(dr.get("이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)", 0), 1)
 
 
 if __name__ == "__main__":

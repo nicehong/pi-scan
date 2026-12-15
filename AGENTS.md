@@ -60,8 +60,8 @@
 | 탐지 규칙을 바꿨을 때만 | 정확도·외부 시료(`tools/qa/external_bench.py`)·BMT 재검사·법령 전문 오탐 | 필요할 때 |
 | 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 5분 |
 ```bash
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-15 기준 약 596개 — 리눅스 자동 시험으로 확인, 3개 건너뜀 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (569개, 약 2분)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-15 기준 600개 — 리눅스 자동 시험 599개(09ce623)에 1개 더함, 건너뜀은 환경에 따라 3~5개 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (570개, 약 2분)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
