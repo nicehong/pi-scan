@@ -34,7 +34,7 @@ class InlineExample(unittest.TestCase):
                   f"(예: 홍길동 {RRN})",
                   f"작성예시: 연락처 010-2345-6789",
                   f"<작성 예시> 이메일 hong@test.co.kr",
-                  f"sample 010-2345-6789",
+                  f"sample: 010-2345-6789",                  # 영문 표지는 쌍점과 함께만 (D-182 — '시료(sample) 채취자'는 예시 아님)
                   f"담당 홍길동 010-2345-6789 (예시)"):
             self.assertEqual([k for k in kinds(t) if k != "name"], [], t)
 

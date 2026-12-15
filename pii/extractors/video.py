@@ -368,7 +368,7 @@ def extract_video(path: str, settings: dict):
                         # 멈춘 화면: 비교용 축소 화면과 근처 줄 문맥·앞 화면 줄만 되살림 (탐지·집계는 이미 함)
                         last = prev_h = _thumb(frame)
                         fsegs = list(_frame_segments(frame, t, settings))
-                        for seg in fsegs[-2:]:
+                        for seg in fsegs[-6:]:   # D-182
                             yield context_only(seg)
                         resume_t = None
                         continue

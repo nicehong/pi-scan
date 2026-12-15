@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 import ipaddress
 import os
 from . import asciire as re      # 숫자 정규식은 아스키 숫자만 (D-163)
@@ -167,8 +168,14 @@ def _whole_word_re(k: str):
     if kl.isascii() and kl.isalpha() and len(kl) <= 3:
         return re.compile(r"(?<![a-z])" + re.escape(kl) + r"(?![a-z])")
     if len(kl) == 1 and "가" <= kl <= "힣":
-        return re.compile(r"(?<![가-힣])" + re.escape(kl))
+        # 오른쪽도 낱말 끝이거나 조사·'전화/번호'만 — '집행'·'집계'·'집합' 속 '집'은 아님 (D-182, 제미나이 검토 M-02)
+        return re.compile(r"(?<![가-힣])" + re.escape(kl) + r"(?:(?![가-힣])|(?=전화|번호|주소|에서|으로|에|은|는|이|도|의))")
+    if kl in _LEFT_BOUND_KW:
+        return re.compile(r"(?<![가-힣])" + re.escape(kl))       # '중증질환자' 속 '환자', '일본인' 속 '본인' (D-182)
     return None
+
+
+_LEFT_BOUND_KW = {"환자", "본인", "집전화"}
 
 
 # 한 글자씩 띄운 숫자 구간 — 숫자 8개 이상이 모두 빈칸(또는 ' - ')으로 떨어져 있을 때만 (보통 묶음 '010 1234 5678' 은 해당 없음)
@@ -265,37 +272,81 @@ def _in_url(ctx, m) -> bool:
 # 작성 예로 든 값은 개인정보가 아니다. '공예시장' 같은 낱말 속 '예시'·'(예산'·이메일 도메인 'example.com' 은 빼고, '작성예시'·'기재예시' 는 넣음
 EXAMPLE_WORD = re.compile(
     r"(?:(?<![가-힣])|(?<=작성)|(?<=기재)|(?<=입력)|(?<=표기)|(?<=활용)|(?<=적용)|(?<=부여)|(?<=작성\s))예시"
-    r"|(?<![가-힣])예제|(?<![가-힣])샘플|(?<![\w@./-])(?:sample|example)(?![\w@./-])|(?<![\w@./-])e\.g\.|\(\s*예\s*[:)．.]|(?<![가-힣(])예\s*[):]",
+    r"|(?<![가-힣])예제|(?<![가-힣])샘플"
+    r"|(?<![\w@./-])(?:example|sample)\s*[:：]|(?<![\w@./-])ex\s*\)|(?<![\w@./-])e\.g\.(?![A-Za-z0-9])"
+    r"|\(\s*예\s*[:：]|(?:^|(?<=\s))예\s*[):：](?=\s|$)",
     re.I)
+# '예시'·'예제'·'샘플' 바로 뒤 한글이 조사·'문/값/란' 이 아니면 다른 낱말 — 이름 '예시원'·'샘플링' (D-182, 제미나이 검토 H-03)
+_EX_QUICK = re.compile(r"예|샘|e\.g|ex|sample", re.I)
+_EXAMPLE_TAIL_OK = set("를는은와과로의에이가도만문값란입임처")
 EXAMPLE_HEAD_MAX = 30          # 이 길이 이하의 줄에 예시 표지가 있으면 제목 줄로 보고 다음 몇 줄에도 적용 (scanner)
 _EXAMPLE_AFTER = re.compile(r"\s*[(\[〈<]\s*(?:예시|예)\s*[)\]〉>]")
+_INLINE_VALUE = re.compile(r"\d{4}|@")
+
+
+def _example_word_in(text: str, a: int = 0, b: Optional[int] = None) -> bool:
+    b = len(text) if b is None else b
+    for m in EXAMPLE_WORD.finditer(text, a, b):
+        w = m.group(0)
+        if w[-1] in "시제플" and m.end() < len(text) and "가" <= text[m.end()] <= "힣" and text[m.end()] not in _EXAMPLE_TAIL_OK:
+            continue
+        return True
+    return False
 
 
 def example_heading(line: str) -> bool:
-    """'〈예시〉'·'<작성 예시>'·'[예시 1]' 처럼 짧은 줄에 예시 표지가 있는가 (D-179)"""
+    """'〈예시〉'·'<작성 예시>'·'[예시 1]' 처럼 짧은 줄에 예시 표지만 있는가 (D-179).
+    '작성예시: 010-0000-0000' 처럼 값이 함께 든 줄은 그 줄만 예시이고 제목이 아님 (D-182, H-04)"""
     s = line.strip()
-    return 0 < len(s) <= EXAMPLE_HEAD_MAX and EXAMPLE_WORD.search(s) is not None
+    return 0 < len(s) <= EXAMPLE_HEAD_MAX and _INLINE_VALUE.search(s) is None and _example_word_in(s)
 
 
 def example_context(text: str, s: int, e: int, before: int = 40) -> bool:
-    """값 바로 앞(같은 줄 40자)에 예시 표지가 있거나 바로 뒤에 '(예시)' 가 붙었는가 (D-179)"""
+    """값 바로 앞(같은 줄·같은 칸 40자)에 예시 표지가 있거나 바로 뒤에 '(예시)' 가 붙었는가 (D-179, 칸 경계 D-182)"""
     a = max(0, s - before)
-    nl = text.rfind("\n", a, s)
-    if nl >= 0:
-        a = nl + 1
-    return EXAMPLE_WORD.search(text, a, s) is not None or _EXAMPLE_AFTER.match(text, e) is not None
+    cut = max(text.rfind("\n", a, s), text.rfind("\t", a, s))
+    if cut >= 0:
+        a = cut + 1
+    return _example_word_in(text, a, s) or _EXAMPLE_AFTER.match(text, e) is not None
+
+
+def example_line_spans(text: str) -> list:
+    """여러 줄이 한 덩어리로 들어온 글(pptx 글상자·html 문단)에서 '〈예시〉' 제목 줄과 그 뒤 빈 줄이 아닌 3줄의 구간 (D-182, M-05)"""
+    out, left, pos = [], 0, 0
+    for ln in text.split("\n"):
+        end = pos + len(ln)
+        if ln.strip():
+            if example_heading(ln):
+                left = 3
+                out.append((pos, end))
+            elif left > 0:
+                left -= 1
+                out.append((pos, end))
+        pos = end + 1
+    return out
 
 
 # URN·MRN 처럼 쌍점으로 이은 영문 식별자 안의 번호 ('urn:mrn:iala:aton:kr:000306-…') — 사람에게 붙는 번호가 아님 (D-179)
-_IDENT_PREFIX = re.compile(r"(?:^|[^A-Za-z0-9])(?:urn|mrn|oid|did):|[A-Za-z]*[G-Zg-z][A-Za-z0-9]*:[^:\s]*:", re.I)
+# 마디는 영문·숫자만, 개인정보 표지어 마디가 없어야 함 — 'TEL:…/HP:…', 'Name:김민수/주민번호:…', 'user1:홍길동:…' 은 아님 (D-182, H-05)
+_IDENT_STOP = set(" \t\r\n\"'()<>[]{},;|/=&?")
+_IDENT_SEG = re.compile(r"[A-Za-z0-9._-]+")
+_IDENT_PII_WORDS = {"hp", "tel", "phone", "mobile", "cell", "fax", "pw", "pwd", "passwd", "password", "pass", "rrn", "ssn", "jumin",
+                    "card", "name", "id", "email", "mail", "addr", "address", "account", "acct", "birth", "dob", "user", "uid"}
 
 
 def identifier_token(text: str, s: int) -> bool:
     a = s
-    while a > 0 and text[a - 1] not in _TOKEN_STOP:
+    while a > 0 and text[a - 1] not in _IDENT_STOP:
         a -= 1
     tok = text[a:s]
-    return ":" in tok and _IDENT_PREFIX.search(tok) is not None
+    if not tok.endswith(":"):
+        return False
+    segs = tok[:-1].split(":")
+    if segs[0].lower() in ("urn", "mrn", "oid", "did"):
+        return True
+    return (len(segs) >= 2 and all(_IDENT_SEG.fullmatch(x) for x in segs)
+            and any(re.search(r"[G-Zg-z]", x) for x in segs)
+            and not any(x.lower().rstrip("0123456789_") in _IDENT_PII_WORDS for x in segs))
 
 
 def _code_like(ctx, m) -> Optional[str]:
@@ -822,11 +873,7 @@ def check_tel(m, ctx):
     # 이름이 없으면 기관·업무 번호로 보고 뺀다. 판단은 Detector._scan 이 이름 후보를 모은 뒤에 (D-180)
     if general:
         ev.append(general)
-    win = (ctx.near + " " + ctx.text[max(0, m.start() - 40): m.start()]).replace(" ", "")
-    work = next((k for k in TEL_WORK_WORDS if k in win), None)
-    if work:
-        ev.append(f"업무 표지 '{work}'")
-    ev.append(TEL_NEED_NAME)
+    ev.append(TEL_NEED_NAME)                          # 업무 표지는 이름과 이어진 번호에만 _tel_with_name 에서 (D-182 L-01)
     return "suspect", ev, mask_phone(d)
 
 
@@ -841,23 +888,33 @@ TEL_WORK_WORDS = ("담당자", "담당", "주무관", "사무관", "서기관", 
 # 기관 번호 표지 — 값에 가장 가까운 전화 표지가 이것이면 개인정보 아님 (사용자 기준표 2026-12-15)
 TEL_OFFICE_KW = ("대표전화", "대표 전화", "대표번호", "대표 번호", "민원실", "민원콜", "민원 전화", "민원전화", "콜센터", "고객센터",
                  "상담센터", "상담실", "안내전화", "안내데스크", "안내 데스크", "안내실", "종합상황실", "상황실", "당직실",
-                 "교환", "ars", "팩스", "fax", "전송")
+                 "교환대", "교환번호", "대표교환", "ars", "팩스", "fax", "팩스전송")    # '문자 전송'·'상품 교환'은 아님 (D-182, H-06)
+# 사적 표지(두 글자 이상)도 넣어 값에 가장 가까운 표지가 '보호자'면 앞의 '팩스'로 버리지 않음 — '팩스 없음, 보호자 031-…' (D-182, H-06)
 _TEL_ANY_LABEL = re.compile("|".join(re.escape(k) for k in sorted(
-    TEL_OFFICE_KW + ("전화", "tel", "연락처", "phone", "휴대", "핸드폰", "자택", "직통", "담당"), key=len, reverse=True)))
+    TEL_OFFICE_KW + ("전화", "tel", "연락처", "phone", "휴대", "핸드폰", "자택", "직통", "담당")
+    + tuple(k for k in TEL_PRIVATE_KW if len(k) >= 2), key=len, reverse=True)))
 
 
 # 부서·기관 이름 꼬리 — 번호 바로 앞 낱말이 이것으로 끝나면 부서·기관 공용번호 (D-181). '사무실'은 개인의 사무실 번호로도 흔해 뺌
-_DEPT_WORD = re.compile(r"((?<![가-힣])[가-힣]{2,14}(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|위원회|공단|공사|재단|협회|학교|병원|주민센터))"
-                        r"[\s:：()\[\]|·,]*$")
+_DEPT_WORD = re.compile(r"((?<![가-힣A-Za-z0-9])(?:[A-Za-z]{2,10}|제?\d{1,2}|[가-힣]{2,14}|[A-Za-z]{2,10}[가-힣]{0,8})"
+                        r"(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|위원회|공단|공사|재단|협회|학교|병원|주민센터))"
+                        r"[ :：()\[\]|·,]*$")      # 칸 구분자(탭)·줄바꿈은 넘지 않음 (D-182, H-02) · 'IT팀'·'1팀'·'제1과' (M-03)
+# 부서 꼬리 글자로 끝나는 일상 낱말 — 부서가 아님 (D-182, H-02)
+_DEPT_NOT_TAIL = ("결과", "효과", "성과", "통과", "경과", "초과", "사과", "요청", "신청", "경청", "수단", "여부", "산부", "학부",
+                  "내부", "외부", "전부", "일부", "세부", "간부", "확실", "사실", "현실", "진실", "분실", "손실", "충실", "판단",
+                  "일단", "계단", "결국", "전국", "출처", "대처", "조처", "진단", "명단", "청부", "포부", "여부")
 _DEPT_NOT = {"사무실", "자택", "본부장", "연락처", "근무처", "거래처", "소속처", "직장처", "휴대폰", "핸드폰"}
 
 
 def _dept_before(text: str, s: int) -> Optional[str]:
-    m = _DEPT_WORD.search(text[max(0, s - 24): s])
+    win = text[max(0, s - 24): s]
+    win = win[max(win.rfind("\t"), win.rfind("\n")) + 1:]
+    m = _DEPT_WORD.search(win)
     if not m:
         return None
     w = m.group(1)
-    if w in _DEPT_NOT or w.endswith(tuple(_DEPT_NOT)) or w.endswith(PERSON_TITLES) or near_name_ok(w):
+    if (w in _DEPT_NOT or w.endswith(tuple(_DEPT_NOT)) or w.endswith(_DEPT_NOT_TAIL) or w.endswith(PERSON_TITLES)
+            or near_name_ok(w) or (w.endswith("과") and near_name_ok(w[:-1]))):      # '홍길동과' — 이름 + 조사
         return None
     return w
 
@@ -872,11 +929,12 @@ def _tel_office_label(ctx, m) -> Optional[str]:
     if _TEL_PRIVATE_IN is None:
         _TEL_PRIVATE_IN = re.compile("|".join(re.escape(k) for k in sorted(TEL_PRIVATE_KW, key=len, reverse=True)))
     win = ctx.text[max(0, m.start() - 25): m.start()].lower()
+    win = win[max(win.rfind("\t"), win.rfind("\n")) + 1:]          # 같은 칸·줄 안만 (D-182, H-06·M-04)
     hdr = (ctx.header(m.start()) or "").lower()
     if hdr:
         hh = list(_TEL_ANY_LABEL.finditer(hdr))
         if hh and hh[-1].group(0) in TEL_OFFICE_KW:
-            cell = re.split(r"[,\t|;]", win)[-1]          # 같은 칸 안(구분자 뒤)의 사적 표지만 예외로
+            cell = re.split(r"[,|;]", win)[-1]             # 같은 칸 안(구분자 뒤)의 사적 표지만 예외로
             if not _TEL_PRIVATE_IN.search(cell):
                 return hh[-1].group(0)
     hits = list(_TEL_ANY_LABEL.finditer(win))
@@ -1998,10 +2056,24 @@ _PERSON_ID_TYPES = ("mobile", "rrn", "frn", "card", "account", "passport", "driv
 _HANGUL_WORD = re.compile(r"(?<![가-힣])[가-힣]{2,4}(?![가-힣])")
 
 
-_PHONE_LIKE = re.compile(r"\d{2,4}[-.)\s]\s?\d{3,4}[-.\s]\d{4}|\d{9,}")
+# 이름과 번호 사이의 '다른 전화번호' — 0으로 시작하는 전화 모양만 (학번·사번 '2024123456' 은 연결을 끊지 않음, D-182 H-07)
+_PHONE_LIKE = re.compile(r"(?<!\d)0\d{1,2}[-.)\s]?\s?\d{3,4}[-.\s]?\d{4}(?!\d)")
 
 
-def _name_linked(text: str, s: int, e: int, name_spans) -> bool:
+def _name_word_spans(text: str) -> list:
+    """글 안의 이름 모양 낱말·'성명:' 칸 값 구간 — 글 하나에 한 번만 구해 전화 후보마다 다시 쓴다 (D-182 L-01)"""
+    spans = [w.span() for w in _HANGUL_WORD.finditer(text) if text[w.start()] in SURNAMES and _name_word_ok(text, w)]
+    if _LABELED_NAME.search(text):
+        for lm in _LABELED_NAME.finditer(text):      # '성명: 홍 길 동', '성명: 홍길둥'(글자 인식 오류)·로마자 — 이름 칸 표지가 있으면 글자 검사 없이 (D-182 H-07)
+            if _ORG_NAME_LABEL.search(text, max(0, lm.start() - 6), lm.start() + 2):
+                continue                                   # '기관 이름'·'회사명'·'부서 이름' 은 사람 이름 칸이 아님
+            v = _LABEL_VALUE.match(text, lm.end())
+            if v and v.group(1).replace(" ", "") not in NAME_STOP_ROLE:
+                spans.append((v.start(1), v.end(1)))
+    return spans
+
+
+def _name_linked(text: str, s: int, e: int, name_spans, word_spans=None) -> bool:
     """같은 줄에서 이름(이름 모양 낱말·이름 검출)과 번호가 이어지는가 — 앞 80자(줄 안)·뒤 20자, 사이에 다른 번호·기관 표지가 없음 (D-181)
     '주무관 홍길동(044-…)'처럼 이름 탐지기가 일부러 잡지 않는 꼴도 쓴다(결과에 이름으로 넣지 않음)."""
     a = max(0, s - 80)
@@ -2010,14 +2082,11 @@ def _name_linked(text: str, s: int, e: int, name_spans) -> bool:
     b = min(len(text), e + 20)
     nl = text.find("\n", e, b)
     b = nl if nl >= 0 else b
-    spans = [(x, y) for x, y in name_spans if a <= x and y <= b]
-    for w in _HANGUL_WORD.finditer(text[a:s]):
-        if near_name_ok(w.group(0)):
-            spans.append((a + w.start(), a + w.end()))
-    for w in _HANGUL_WORD.finditer(text[e:b]):
-        if near_name_ok(w.group(0)):
-            spans.append((e + w.start(), e + w.end()))
-    for x, y in spans:
+    if word_spans is None:
+        word_spans = _name_word_spans(text)
+    for x, y in list(name_spans) + word_spans:
+        if not (a <= x and y <= b) or (s <= x < e):
+            continue
         between = text[y:s] if y <= s else text[e:x]
         if _PHONE_LIKE.search(between) or _TEL_OFFICE_IN.search(between.lower()):
             continue
@@ -2025,10 +2094,44 @@ def _name_linked(text: str, s: int, e: int, name_spans) -> bool:
     return False
 
 
+_NAME_MARK_NEAR = PERSON_TITLES + ROLE_BEFORE + ("담당자", "성명", "이름", "성함", "고객명")
+
+
+def _name_word_ok(seg: str, w) -> bool:
+    """이름 모양 낱말인가 — 두 글자는 바로 앞뒤(4자)에 직위·역할·성명 표지가 붙을 때만 ('원주 033-…' 같은 지명 제외, D-182 M-03)"""
+    v = w.group(0)
+    if not near_name_ok(v):
+        if len(v) >= 3 and v[-1] in "과와님씨은는이가" and near_name_ok(v[:-1]):     # '홍길동과 02-…' (D-182 H-02)
+            v = v[:-1]
+        else:
+            return False
+    if len(v) >= 3:
+        return True
+    around = (seg[max(0, w.start() - 5): w.start()] + seg[w.end(): w.end() + 5]).replace(" ", "")
+    return any(k in around for k in _NAME_MARK_NEAR)
+
+
+_NAME_HDR = re.compile(r"성명|이름|성함|고객명|신청인|담당자명|사용자명|(?<![A-Za-z])name(?![A-Za-z])", re.I)
+
+
+def _row_name_cell(text: str, cells) -> bool:
+    """표 행에 '성명' 열이 있고 그 칸에 글자(띄어 쓴 한글·로마자 포함)가 있는가 (D-182 H-07)"""
+    for c in cells or ():
+        h = c[-1]
+        if h and _NAME_HDR.search(h):
+            v = text[c[0]:c[1]].strip()
+            if v and re.search(r"[가-힣A-Za-z]", v) and v.replace(" ", "") not in NAME_STOP_ROLE:
+                return True
+    return False
+
+
 _TEL_OFFICE_IN = re.compile("|".join(re.escape(k) for k in sorted(TEL_OFFICE_KW, key=len, reverse=True)))
 _CELL_MAX = 30          # 표 칸이 한 줄씩 풀린 문서로 보는 줄 길이
-_TEL_SHAPE = re.compile(r"(?<!\d)0\d{1,2}[-.)\s]\s?\d{3,4}[-.\s]\d{4}(?!\d)")
-_LABELED_NAME = re.compile(r"(?:성명|이름|고객명|성함|신청인|예금주|수령인|담당자명|사용자명)[\"'\s]*[:：=]")
+_ANY_PHONE_SHAPE = re.compile(r"(?<!\d)0\d{1,2}[-.)\s]\s?\d{3,4}[-.\s]\d{4}(?!\d)")   # D-182: 921줄 _TEL_SHAPE(계좌 판정용)와 이름을 나눔
+_LABELED_NAME = re.compile(r"(?:성명|이름|고객명|성함|신청인|예금주|수령인|담당자명|사용자명|(?<![A-Za-z])(?:full_?|user_?|customer_?)?name|applicant)"
+                           r"[\"'\s]*[:：=>]", re.I)          # 영문 키(JSON)·XML 태그 '<고객명>' (D-182 H-07)
+_ORG_NAME_LABEL = re.compile(r"(?:기관|부서|단체|회사|업체|시설|사업|과제|학교|병원|센터|상품|제품|파일|기업)\s*(?:이름|name)", re.I)
+_LABEL_VALUE = re.compile(r"[\"'\s]*([가-힣](?: ?[가-힣]){1,3}|[A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+){1,3})(?![가-힣A-Za-z])")
 
 
 def _name_line_before(text: str, near) -> bool:
@@ -2043,26 +2146,43 @@ def _name_line_before(text: str, near) -> bool:
         return True
     if len(lines) >= 2 and len(prev) <= 6 and not re.search(r"\d", prev) and _line_has_person(lines[-2].strip()):
         return True
-    for x in reversed(lines[-4:]):              # ⓔ 한 기록이 여러 줄인 자료('"성명": "홍길동",' … '"연락처": "02-…"') — 앞 기록의 전화가 나오면 멈춤
-        if _TEL_SHAPE.search(x):
+    for x in reversed(lines[-4:]):              # ⓔ 한 기록이 여러 줄인 자료('"성명": "홍길동",' … '"연락처": "02-…"') — 기록 경계에서 멈춤
+        t = x.strip()
+        if t[:1] in "{}[]" or t.startswith(("<record", "</record", "<row", "</row", "<item", "</item")) or t.startswith("},"):
             break
-        if _LABELED_NAME.search(x) and any(near_name_ok(w.group(0)) for w in _HANGUL_WORD.finditer(x[_LABELED_NAME.search(x).end():][:20])):
-            return True
+        lm = _LABELED_NAME.search(x)
+        if lm and not _ORG_NAME_LABEL.search(x, max(0, lm.start() - 6), lm.start() + 2):
+            v = _LABEL_VALUE.match(x, lm.end())
+            if v and v.group(1).replace(" ", "") not in NAME_STOP_ROLE:
+                return True
     if len(text.strip()) > _CELL_MAX:
         return False
     for x in reversed(lines[-6:]):
         t = x.strip()
         if len(t) > _CELL_MAX:
+            if _REGION_ANY.search(t) and len(t) <= 60 and not _ANY_PHONE_SHAPE.search(t):
+                continue                       # 줄 풀린 표의 주소 칸 하나로 끊기지 않게 (D-182 H-07)
             return False
-        if near_name_ok(t):
+        if len(t) >= 3 and near_name_ok(t):
             return True
     return False
 
 
+@functools.lru_cache(maxsize=8192)
 def _line_has_person(line: str) -> bool:
+    return _line_has_person_raw(line)
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_line_before_cached(short: bool, lines: tuple) -> bool:
+    """앞 줄 판단 — 같은 앞 줄들이면 다시 계산하지 않음 (D-182 L-01). 지금 줄은 길이(짧은 칸인가)만 쓴다"""
+    return _name_line_before("x" if short else "x" * (_CELL_MAX + 1), list(lines))
+
+
+def _line_has_person_raw(line: str) -> bool:
     """줄이 이름 한 낱말이거나, 이름 모양 낱말 바로 앞뒤에 직위·역할어가 있는가 (D-180)"""
     t = line.strip()
-    if near_name_ok(t):
+    if len(t) >= 3 and near_name_ok(t):            # 두 글자 한 줄('원주')은 지명일 수 있어 뺌 (D-182)
         return True
     if sentence_names(t):
         return True
@@ -2245,20 +2365,39 @@ class Detector:
                                       mask_name(val)))
                         break
         # 문장 속 이름 (D-61): 같은 줄에 연락처(휴대전화·전화·이메일)가 있으면 '가능성 높음'
+        sn_up = []
         if "name" in self.enabled:
-            sn = sentence_names(text)
-            if sn:
-                contact = any(c[3] in ("mobile", "tel", "email") for c in cands)
-                for s, e, grade, ev, masked in sn:
-                    if contact and grade == "suspect":
-                        grade, ev = "likely", ev[:-1] + ["같은 줄에 연락처"]
-                    cands.append((GRADE_ORDER[grade], -TYPE_MAP["name"].rank, -(e - s), "name", s, e, grade, ev, masked))
+            for s, e, grade, ev, masked in sentence_names(text):
+                if grade == "suspect":
+                    sn_up.append(len(cands))           # 연락처가 남으면 '가능성 높음'으로 — 판단은 거르기·일반전화 정리 뒤 (D-182)
+                cands.append((GRADE_ORDER[grade], -TYPE_MAP["name"].rank, -(e - s), "name", s, e, grade, ev, masked))
         if cells:
             for tid, s, e, grade, ev, masked in header_cells(text, cells):
                 if tid in self.enabled:
                     cands.append((GRADE_ORDER[grade], -TYPE_MAP[tid].rank, -(e - s), tid, s, e, grade, ev, masked))
+        # 예시 문맥·영문 식별자 안의 값은 이름 연결·연락처 판단에 쓰기 전에 뺀다 — 뺀 값이 같은 줄 기관 번호를 살리지 않게 (D-182)
+        blocked = []
+        if cands:
+            ex_maybe = _EX_QUICK.search(text) is not None          # 예시 표지 글자가 아예 없으면 정규식을 돌리지 않음 (L-01)
+            ex_spans = example_line_spans(text) if ex_maybe and "\n" in text and _example_word_in(text) else None
+            keep, up2 = [], []
+            for i, c in enumerate(cands):
+                why = None if c[3] == "masked" else self._ctx_why(text, c[4], c[5], c[3], header_at, ex_spans, ex_maybe)
+                if why:
+                    blocked.append((c[4], c[5], c[0], c[1]))
+                    if self.dropped is not None:
+                        self.dropped[why] += 1
+                    continue
+                if i in sn_up:
+                    up2.append(len(keep))
+                keep.append(c)
+            cands, sn_up = keep, up2
         if any(c[3] == "tel" and TEL_NEED_NAME in c[7] for c in cands):
             cands = self._tel_with_name(cands, text, cells, near)
+        if sn_up and any(c[3] in ("mobile", "tel", "email") for c in cands):
+            ids = {id(cands[i]) for i in sn_up if i < len(cands)}
+            cands = [(GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", c[7][:-1] + ["같은 줄에 연락처"], c[8])
+                     if id(c) in ids else c for c in cands]
         # 겹치면 등급 높은 것 → 순위 높은 것 → 긴 것 하나만 (3.1)
         cands.sort(key=lambda c: (-c[0], -c[1], c[2]))
         taken: list[tuple[int, int]] = []
@@ -2268,23 +2407,16 @@ class Detector:
             from .actions import value_hash as _fn
             _vh_fn = _fn
         vkey = self.value_key
-        for _, _, _, tid, s, e, grade, ev, masked in cands:
+        for o0, o1, _, tid, s, e, grade, ev, masked in cands:
             if any(s < te and ts < e for ts, te in taken):
                 continue
+            if blocked and any(s < be and bs < e and (bo, br) >= (o0, o1) for bs, be, bo, br in blocked):
+                continue                                # 뺀 예시·식별자 값보다 낮은 순위의 겹친 후보도 내지 않음 (전과 같게)
             taken.append((s, e))
             if tid == "masked":
                 out.append(Finding("masked", TYPE_NAMES["masked"], "", None, masked, ev, s, e))
             else:
                 if self._user_neg(text, s, header_at):
-                    continue
-                why = None
-                if tid not in ("ip", "mac", "email") and identifier_token(text, s):
-                    why = "URN 등 영문 식별자 안의 번호"
-                elif example_context(text, s, e) or (header_at(s) and EXAMPLE_WORD.search(header_at(s))):
-                    why = "예시 문맥(작성 예로 든 값)"
-                if why:
-                    if self.dropped is not None:
-                        self.dropped[why] += 1
                     continue
                 t = TYPE_MAP[tid]
                 f = Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank)
@@ -2297,6 +2429,17 @@ class Detector:
             out = self._masked_rrn_with_partner(out, mrrn, text)
         return out
 
+    def _ctx_why(self, text: str, s: int, e: int, tid: str, header_at, ex_spans=None, ex_maybe=True) -> Optional[str]:
+        """예시 문맥·영문 식별자 안이면 뺀 사유 (D-179, D-182)"""
+        if tid not in ("ip", "mac", "email") and ":" in text and identifier_token(text, s):
+            return "URN 등 영문 식별자 안의 번호"
+        if ex_maybe and (example_context(text, s, e) or (ex_spans and any(a <= s < b for a, b in ex_spans))):
+            return "예시 문맥(작성 예로 든 값)"
+        h = header_at(s)
+        if h and _example_word_in(h):
+            return "예시 문맥(작성 예로 든 값)"
+        return None
+
     def _tel_with_name(self, cands: list, text: str, cells, near) -> list:
         """개인 표지 없는 일반전화는 특정 사람과 '명시적으로 연결'될 때만 남긴다 (D-180·D-181, 사용자 판정 기준 2026-12-15).
         연결: ⓐ 같은 줄에서 이름과 번호 사이에 다른 번호가 없음(이름이 앞 80자 또는 뒤 20자 안) ⓑ 바로 앞 줄이 이름 한 줄이나
@@ -2304,8 +2447,10 @@ class Detector:
         ⓓ 짧은 칸이 이어지는 표 모양(표 칸이 한 줄씩 풀린 문서)에서 앞 여섯 줄 안의 이름 한 줄.
         연결되면 '가능성 높음' — 담당자·주무관 같은 업무 표지가 있으면 근거에 '담당자 업무 연락처'를 적는다."""
         row_name = cells is not None and (any(c[3] == "name" for c in cands) or ("name" not in self.enabled and any(
-            t == "name" for t, *_ in header_cells(text, cells))))
+            t == "name" for t, *_ in header_cells(text, cells))) or _row_name_cell(text, cells))
         name_spans = [(c[4], c[5]) for c in cands if c[3] == "name"]
+        line_before = None                              # 앞 줄 판단은 글 하나에 한 번만 (D-182 L-01)
+        word_spans = None
         out = []
         for c in cands:
             if c[3] != "tel" or TEL_NEED_NAME not in c[7]:
@@ -2314,20 +2459,27 @@ class Detector:
             ev = [x for x in c[7] if x != TEL_NEED_NAME]
             s0, e0 = c[4], c[5]
             pid = next((n[3] for n in cands if n[3] in _PERSON_ID_TYPES and abs(n[4] - s0) <= 150), None)
-            if row_name or _name_linked(text, s0, e0, name_spans):
+            if word_spans is None:
+                word_spans = _name_word_spans(text)
+            if row_name or _name_linked(text, s0, e0, name_spans, word_spans):
                 where = "같은 줄에 이름(번호와 이어짐)"
             elif pid:
                 where = f"같은 행·기록에 {TYPE_MAP[pid].name}"
-            elif near and not cells and _name_line_before(text, near):
+            elif near and not cells and (line_before if line_before is not None else
+                                         (line_before := _name_line_before_cached(len(text.strip()) <= _CELL_MAX, tuple(near[-6:])))):
                 where = "바로 앞 줄에 이름"
             else:
                 where = None
             if where is None:
-                if self.dropped is not None:
-                    self.dropped["이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)"] += 1
+                if self.dropped is not None and not any(n[3] != "tel" and n[4] < e0 and s0 < n[5] for n in cands):
+                    self.dropped["이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)"] += 1     # 다른 항목으로 잡힌 자리는 세지 않음 (D-182)
                 continue
             ev.append(where)
-            if any(x.startswith("업무 표지") for x in ev):
+            win = (" ".join(near[-2:]) if near else "") + " " + text[max(0, s0 - 40): s0]
+            work = next((k for k in TEL_WORK_WORDS if k in win.replace(" ", "")), None)
+            if work:
+                ev.insert(len(ev) - 1, f"업무 표지 '{work}'")
+            if work:
                 ev.append("담당자 업무 연락처(이름과 이어진 업무 전화)")
             out.append((GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", ev, c[8]))
         return out
