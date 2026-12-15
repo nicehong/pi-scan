@@ -12,11 +12,11 @@
    "IPADDRESS": 11,
    "PASSPORT": 15,
    "PERSON": 21,
-   "PHONE": 63,
+   "PHONE": 60,
    "RRN": 18,
    "VEHICLE_PLATE": 49
   },
-  "hits": 379
+  "hits": 376
  },
  "stress_fullwidth": {
   "fp": 0,
@@ -31,11 +31,11 @@
    "IPADDRESS": 11,
    "PASSPORT": 15,
    "PERSON": 9,
-   "PHONE": 63,
+   "PHONE": 60,
    "RRN": 18,
    "VEHICLE_PLATE": 49
   },
-  "hits": 367
+  "hits": 364
  },
  "stress_nospace": {
   "fp": 0,
@@ -63,11 +63,11 @@
    "EMAIL": 2,
    "FRN": 1,
    "PERSON": 4,
-   "PHONE": 30,
+   "PHONE": 27,
    "RRN": 1,
    "VEHICLE_PLATE": 1
   },
-  "hits": 92
+  "hits": 89
  },
  "stress_sep_none": {
   "fp": 0,
@@ -79,11 +79,11 @@
    "EMAIL": 2,
    "FRN": 9,
    "PERSON": 4,
-   "PHONE": 22,
+   "PHONE": 21,
    "RRN": 18,
    "VEHICLE_PLATE": 1
   },
-  "hits": 108
+  "hits": 107
  },
  "stress_sep_space": {
   "fp": 0,
@@ -95,11 +95,11 @@
    "EMAIL": 2,
    "FRN": 9,
    "PERSON": 4,
-   "PHONE": 30,
+   "PHONE": 27,
    "RRN": 18,
    "VEHICLE_PLATE": 1
   },
-  "hits": 117
+  "hits": 114
  },
  "stress_spaced": {
   "fp": 0,
@@ -109,9 +109,9 @@
    "DRIVER_LICENSE": 1,
    "FRN": 1,
    "PERSON": 1,
-   "PHONE": 32,
+   "PHONE": 31,
    "RRN": 1
   },
-  "hits": 78
+  "hits": 77
  }
 }

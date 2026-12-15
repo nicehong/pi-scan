@@ -41,11 +41,17 @@ _cache: dict = {}
 EXAMPLE_SPAN = 3      # 예시 제목 줄 뒤로 예시로 보는 줄 수 (빈 줄은 세지 않음) — D-179
 
 
-def _example_step(ex_left: list, text: str) -> bool:
-    """이 줄이 예시 문맥인지 돌려주고 상태를 넘긴다. 짧은 '〈예시〉' 줄 자체는 예시 문맥 시작, 그 뒤 빈 줄이 아닌 3줄까지 (D-179)"""
+def _ctx_line(text: str) -> str:
+    """근처 줄로 기억할 글: 짧으면 그대로, 길면 앞 30자 + 끝 60자 — 줄 앞의 '성명: 홍길동' 이 잘리지 않게 (D-182, H-07)"""
+    return text if len(text) <= 90 else text[:30] + " … " + text[-60:]
+
+
+def _example_step(ex_left: list, text: str, can_start: bool = True) -> bool:
+    """이 줄이 예시 문맥인지 돌려주고 상태를 넘긴다. 짧은 '〈예시〉' 줄 자체는 예시 문맥 시작, 그 뒤 빈 줄이 아닌 3줄까지 (D-179).
+    표 행(칸 정보가 있는 행)은 제목을 시작하지 않음 — '예시 | 010-0000-0000' 행 뒤 실제 행을 지우지 않게 (D-182, H-04)"""
     if not text or not text.strip():
         return False
-    if example_heading(text):
+    if can_start and example_heading(text):
         ex_left[0] = EXAMPLE_SPAN
         return True
     if ex_left[0] > 0:
@@ -224,6 +230,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         segs = 0
         recent: list[str] = []
         ex_left = [0]                                # '〈예시〉' 같은 짧은 제목 줄 뒤 몇 줄은 예시 문맥 (D-179)
+        ctx_z = [None]                               # 앞 줄 문맥이 속한 쪽 (D-182)
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
         zip_report: list = []
@@ -297,27 +304,37 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     resume_sink(ck)
                 continue
             if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
-                _example_step(ex_left, seg.text)
+                if getattr(seg, "zidx", -1) != ctx_z[0]:
+                    recent = []
+                    ex_left[0] = 0
+                    ctx_z[0] = getattr(seg, "zidx", -1)
+                skip_ex = _example_step(ex_left, seg.text, not seg.cells)
                 if not seg.cells:
-                    recent.append(seg.text[-80:])
+                    recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
                     _track_lot(lot_hdr, seg.text)
                 continue
             segs += 1
             if segs % 50 == 0:
                 progress(segs=segs)
-            if getattr(seg, "member", None) != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다
-                member = getattr(seg, "member", None)
+            mkey = getattr(seg, "ctx_key", None) or getattr(seg, "member", None)
+            if mkey != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
+                member = mkey
                 recent = []
                 ex_left[0] = 0
                 lot_hdr[:] = ["", 0]
+            if getattr(seg, "zidx", -1) != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
+                if ctx_z[0] is not None:
+                    recent = []
+                    ex_left[0] = 0
+                ctx_z[0] = getattr(seg, "zidx", -1)
             if getattr(seg, "zidx", -1) != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
                 lot_hdr_z[0] = getattr(seg, "zidx", -1)
                 lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
-                _example_step(ex_left, seg.text)
+                skip_ex = _example_step(ex_left, seg.text, not seg.cells)
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
-                    recent.append(seg.text[-80:])
+                    recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
                     _track_lot(lot_hdr, seg.text)
                 continue
@@ -330,14 +347,16 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     break
             found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
                              lot_hdr=lot_hdr[0] if not seg.cells else "")
-            in_example = _example_step(ex_left, seg.text)
+            in_example = _example_step(ex_left, seg.text, not seg.cells)
             if found and in_example:
                 n_ex = sum(1 for f in found if f.type_id != "masked")
                 if n_ex and det.dropped is not None:
                     det.dropped["예시 문맥(작성 예로 든 값)"] += n_ex
                 found = [f for f in found if f.type_id == "masked"]
             if not seg.cells:
-                recent.append(seg.text[-80:])     # 근처 줄 문맥: 바로 앞 두 줄 (D-36), 일반전화의 이름 확인은 여섯 줄 (D-180)
+                # 근처 줄 문맥: 바로 앞 두 줄 (D-36), 일반전화의 이름 확인은 여섯 줄 (D-180). 예시 줄은 빈 줄로 — 예시 속 이름이
+                # 예시 밖 번호와 이어지지 않게 (D-182, M-05)
+                recent.append("" if in_example else _ctx_line(seg.text))
                 del recent[:-6]
                 _track_lot(lot_hdr, seg.text)
             if not found:

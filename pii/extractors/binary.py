@@ -721,7 +721,7 @@ def extract_pdf(path: str, settings: dict):
             if rck and pno == int(rck["page"]):
                 # 멈춘 쪽: 근처 줄 문맥만 되살림 (이 쪽의 탐지·집계는 이미 함)
                 lines, ocr = read_page(pno)
-                for seg in list(page_segments(pno, lines, ocr))[-2:]:
+                for seg in list(page_segments(pno, lines, ocr))[-6:]:   # 근처 줄 6줄·예시 상태 (D-182, M-06)
                     yield context_only(seg)
                 continue
             lines, ocr = read_page(pno)
