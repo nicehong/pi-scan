@@ -558,6 +558,11 @@ def _id13(foreign: bool):
         if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
             return _drop(ctx, f"{code}의 13자리 숫자")          # D-161 ④
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        if not foreign and d[6] in "90":
+            # 일곱째 자리 9·0 은 1800~1899년 출생 — 살아 있는 사람의 번호가 아니라 개인정보가 아니다(개인정보 보호법 제2조제1호).
+            # 실제로는 '110111-0…' 같은 법인등록번호(등기소 4자리 + 법인 종류 2자리 + 일련번호)가 대부분 (D-184, 수행사 결과 주민번호 443건 중 259건)
+            # 전에는 '주민' 표지가 있거나 검증번호가 맞으면 '의심'으로 남겼음(D-81)
+            return _drop(ctx, "일곱째 자리 9·0(1800년대 출생 모양) — 살아 있는 사람 번호 아님, 법인등록번호 등")
         # 붙임표가 있어도 바로 앞이 주문·문서번호 등 번호 문맥이면 로트 문맥과 같게 다룬다 (D-161 ⑤ — 전에는 검증번호가 맞으면 '확실')
         negc = _neg_hit(ctx, m) if "-" in raw else None
         corp_near = False
@@ -612,9 +617,6 @@ def _id13(foreign: bool):
         if ok:
             grade = "sure"
             ev.append("검증번호 일치")
-        elif not foreign and d[6] in "90":
-            ev.append("1800년대 출생 번호 — 주민등록번호 문맥이라 남김")
-            grade = "suspect"
         elif foreign:
             ev.append("검증번호 불일치")
             grade = "likely" if (hyphen or kw) else "suspect"
