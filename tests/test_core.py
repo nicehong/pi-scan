@@ -61,7 +61,7 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("99900101-12345680"), [])                      # 긴 숫자열 일부
 
     def test_rrn_1800s_gender(self):
-        self.assertEqual(kinds("주민 990101-9234567"), [("rrn", "suspect")])   # 주민번호 문맥이면 남김
+        self.assertEqual(kinds("주민 990101-9234567"), [])                     # 일곱째 자리 9·0 은 표지가 있어도 제외 (D-184)
         self.assertEqual(kinds("990101-9234567"), [])                          # 1800년대 출생 — 살아 있는 사람 아님 (D-81)
 
     def test_corporate_registration_number(self):
@@ -577,6 +577,28 @@ class Integration(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+
+class Rrn1800sShape(unittest.TestCase):
+    """D-184: 일곱째 자리 9·0(1800년대 출생 모양)은 '주민' 표지가 있거나 검증번호가 맞아도 주민번호로 보지 않음 —
+    수행사 재검사 결과 주민번호 443건 중 259건이 '110111-0…' 같은 법인등록번호 모양이었음. 값은 합성 값."""
+    def _mk(self, front, g):
+        from pii.detectors import rrn_checksum
+        for c in "0123456789":
+            d = front + g + "23456" + c
+            if rrn_checksum(d):
+                return f"{front}-{g}23456{c}"
+        raise AssertionError
+
+    def test_dropped_with_reason(self):
+        from pii.detectors import Detector
+        for t in (self._mk("110111", "0"), "주민등록번호 " + self._mk("110111", "0"), "주민 " + self._mk("900101", "9")):
+            det = Detector()
+            self.assertEqual([f.type_id for f in det.scan(t) if f.type_id == "rrn"], [], t)
+            self.assertTrue(any("1800년대" in k for k in det.dropped), t)
+
+    def test_other_genders_kept(self):
+        from pii.detectors import Detector
+        self.assertEqual([f.grade for f in Detector().scan("주민등록번호 " + self._mk("820301", "1")) if f.type_id == "rrn"], ["sure"])
 
 if __name__ == "__main__":
     unittest.main()
