@@ -204,7 +204,7 @@ NEG_CTX = (
     "사건번호", "계약번호", "과제번호", "사업번호", "관리번호", "승인번호", "허가번호", "인가번호",
     "결재번호", "시행번호", "발급번호", "증서번호", "특허번호", "출원번호", "등록공고",
     "예산과목", "계정과목", "품목번호", "품목코드", "분류번호", "표준번호", "대표번호", "내선번호",
-    "단가", "수량", "isbn", "issn", "doi", "uuid",
+    "단가", "수량", "isbn", "issn", "isni", "doi", "uuid",
 )
 _NEG_RE = re.compile("|".join(re.escape(k.lower()) for k in sorted(NEG_CTX, key=len, reverse=True)))
 
@@ -537,6 +537,11 @@ def _ean13_kr(d: str) -> bool:
     return (10 - s % 10) % 10 == int(d[12])
 
 
+_HYPHEN_BEFORE = re.compile(r"\d-$")
+_HYPHEN_AFTER = re.compile(r"-\d")
+_STD_CODE_BEFORE = re.compile(r"(?<![A-Za-z])(?:isbn|issn|isni|doi|e-?isbn)(?:-1[03])?(?![A-Za-z])[^\n]{0,6}$", re.I)
+
+
 def _id13(foreign: bool):
     genders = "5678" if foreign else "123490"
     tid = "frn" if foreign else "rrn"
@@ -554,6 +559,13 @@ def _id13(foreign: bool):
             return None                          # 900101.1234567 — 소수와 구분되지 않아 '주민·외국인' 표지가 있을 때만 (D-164, KDPII 표기 변형)
         if "-" not in raw and "." not in raw and _neg(ctx, m):     # 바코드·주문번호 등 문맥의 13자리 숫자 (DECISIONS D-04)
             return None
+        # 붙임표로 앞뒤 숫자 묶음과 이어진 긴 코드의 일부 ('20-820301-1234565-628' 같은 ISBN·관리번호) — 주민·외국인번호가 아님 (D-185)
+        if ("-" in raw and (_HYPHEN_BEFORE.search(ctx.text, max(0, m.start() - 2), m.start()) or _HYPHEN_AFTER.match(ctx.text, m.end()))
+                and not _PERSON_ID_RE.search(_scope_before(ctx, m))):      # '주민번호 …' 처럼 표지가 바로 앞에 있으면 놓치지 않게 그대로 판정
+            return _drop(ctx, "붙임표로 앞뒤 숫자와 이어진 긴 코드의 일부")
+        # 국제 표준 도서·연속간행물·저작자 번호 표지 바로 뒤 — 붙임표가 있어도 뺌 (전에는 '의심', D-185)
+        if _STD_CODE_BEFORE.search(_scope_before(ctx, m)):
+            return _drop(ctx, "ISBN·ISSN·ISNI·DOI 표지 뒤의 번호")
         code = _code_like(ctx, m) if raw.isdigit() else None      # 붙임표를 쓴 번호는 코드·경로 값이 아님(D-167 — '홍길동/900101-…', 'ID-900101-…')
         if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
             return _drop(ctx, f"{code}의 13자리 숫자")          # D-161 ④
