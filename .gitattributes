@@ -15,3 +15,27 @@
 *.png binary
 *.ico binary
 *.exe binary
+# 문서·압축·그림·영상 시험 자료도 바이너리 — Windows 줄바꿈 자동 변환(core.autocrlf)이 건드리지 않게 (D-187, GPT 검토에서 시험 자료 3개가 바뀐 것으로 보였음)
+*.doc binary
+*.ppt binary
+*.xls binary
+*.hwp binary
+*.hwpx binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.odt binary
+*.ods binary
+*.odp binary
+*.pdf binary
+*.zip binary
+*.7z binary
+*.gz binary
+*.tar binary
+*.jpg binary
+*.jpeg binary
+*.bmp binary
+*.tif binary
+*.webp binary
+*.heic binary
+*.mp4 binary

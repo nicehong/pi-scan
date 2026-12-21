@@ -337,6 +337,9 @@ _IDENT_PII_WORDS = {"hp", "tel", "phone", "mobile", "cell", "fax", "pw", "pwd", 
 _URL_TOKEN_END = re.compile(r"(?:https?://|www\.)[^\s<>\"'()\[\]{}|]*[A-Za-z0-9/=_\-]$", re.I)
 
 
+_URL_RIGHT = re.compile(r"[>)\]/?&#=]|\.(?:s?html?|php|jsp|aspx?|do)\b|[A-Za-z_]", re.I)
+
+
 def url_continuation(text: str, s: int, e: int, prev_line: str) -> bool:
     """줄의 맨 앞에서 시작하는 숫자만으로 된 값이, 앞 줄 끝의 웹 주소(빈칸 없이 끝남)에서 줄이 바뀌어 이어진 것인가 —
     PDF·한글에서 '…/article/20' ⏎ '2204262206015>' 처럼 끊긴 웹 주소 속 숫자를 주민번호 등으로 잡던 오탐 (D-186, 2026-12-21 사용자 제보)"""
@@ -352,6 +355,10 @@ def url_continuation(text: str, s: int, e: int, prev_line: str) -> bool:
     else:
         return False
     if text[a:s] and not re.fullmatch(r"[A-Za-z0-9/=_\-.]*", text[a:s]):
+        return False
+    # 값 바로 뒤가 웹 주소의 끝·이어짐(>·)·/·?·&·#·=·.html 등)이어야 함 — 줄 끝에 홀로 있는 13자리는 진짜 값일 수 있어 그대로 판정
+    # (D-187, GPT 검토: 'https://…/board/20' ⏎ '8203011234565' 를 놓치던 것)
+    if _URL_RIGHT.match(text, e) is None:
         return False
     return _URL_TOKEN_END.search(before) is not None
 
@@ -924,7 +931,8 @@ TEL_WORK_WORDS = ("담당자", "담당", "주무관", "사무관", "서기관", 
 # 기관 번호 표지 — 값에 가장 가까운 전화 표지가 이것이면 개인정보 아님 (사용자 기준표 2026-12-15)
 TEL_OFFICE_KW = ("대표전화", "대표 전화", "대표번호", "대표 번호", "민원실", "민원콜", "민원 전화", "민원전화", "콜센터", "고객센터",
                  "상담센터", "상담실", "안내전화", "안내데스크", "안내 데스크", "안내실", "종합상황실", "상황실", "당직실",
-                 "교환대", "교환번호", "대표교환", "ars", "팩스", "fax", "팩스전송")    # '문자 전송'·'상품 교환'은 아님 (D-182, H-06)
+                 "교환대", "교환번호", "대표교환", "ars", "팩스", "fax", "팩스전송",
+                 "기관 문의 전화", "기관문의전화", "기관 문의", "기관문의", "기관 전화", "문의처", "공용 전화", "공용전화")   # D-187    # '문자 전송'·'상품 교환'은 아님 (D-182, H-06)
 # 사적 표지(두 글자 이상)도 넣어 값에 가장 가까운 표지가 '보호자'면 앞의 '팩스'로 버리지 않음 — '팩스 없음, 보호자 031-…' (D-182, H-06)
 _TEL_ANY_LABEL = re.compile("|".join(re.escape(k) for k in sorted(
     TEL_OFFICE_KW + ("전화", "tel", "연락처", "phone", "휴대", "핸드폰", "자택", "직통", "담당")
@@ -976,7 +984,13 @@ def _tel_office_label(ctx, m) -> Optional[str]:
     hits = list(_TEL_ANY_LABEL.finditer(win))
     if hits:
         k = hits[-1].group(0)
-        return k if k in TEL_OFFICE_KW else None
+        if k not in TEL_OFFICE_KW:
+            return None
+        # '문의처: 담당 홍길동 02-…' 처럼 '문의처' 와 번호 사이에 사람 이름이 있으면 그 사람의 번호 (D-187).
+        # 대표전화·민원실·팩스 등은 이름이 있어도 공용번호(사용자 판정 기준)라 이 예외를 두지 않음
+        if k == "문의처" and _name_word_spans(win[hits[-1].end():]):
+            return None
+        return k
     return None
 
 
@@ -2498,7 +2512,7 @@ class Detector:
             ev = [x for x in c[7] if x != TEL_NEED_NAME]
             s0, e0 = c[4], c[5]
             pid = next((n[3] for n in cands if n[3] in _PERSON_ID_TYPES and abs(n[4] - s0) <= 150), None)
-            if word_spans is None:
+            if not row_name and word_spans is None:     # 표 행에 이미 이름이 있으면 이름 모양 낱말을 찾지 않음 (D-187, GPT 검토 성능 제안)
                 word_spans = _name_word_spans(text)
             if row_name or _name_linked(text, s0, e0, name_spans, word_spans):
                 where = "같은 줄에 이름(번호와 이어짐)"
