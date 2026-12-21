@@ -1198,16 +1198,52 @@ ROLE_ACCOUNTS = {"info", "admin", "help", "webmaster", "noreply", "no-reply", "s
                  "sales", "root", "postmaster", "office", "service", "cs", "hr", "privacy"}
 
 
+# 로마자 성씨 — 주소의 앞부분('hong.gildong', 'gildong.hong')에 사람 이름이 드러나는지 (D-188)
+_ROMAN_SURNAMES = {
+    "kim", "gim", "lee", "yi", "rhee", "park", "pak", "bak", "choi", "choe", "jung", "jeong", "chung", "kang", "cho", "jo", "yoon",
+    "yun", "jang", "chang", "lim", "im", "han", "oh", "seo", "suh", "shin", "sin", "kwon", "gwon", "hwang", "ahn", "an", "song",
+    "jeon", "jun", "chun", "hong", "yu", "yoo", "ryu", "ko", "go", "moon", "mun", "yang", "son", "sohn", "bae", "baek", "paik",
+    "heo", "huh", "nam", "sim", "shim", "noh", "roh", "ha", "kwak", "sung", "seong", "cha", "joo", "ju", "woo", "koo", "ku",
+    "min", "na", "jin", "ji", "eom", "um", "chae", "won", "cheon", "bang", "gong", "kong", "hyun", "ham", "byun", "byeon",
+    "yeom", "yeo", "chu", "choo", "seok", "suk", "seol", "sul", "ma", "gil", "kil", "yeon", "wi", "pyo", "myung", "ban",
+    "ra", "wang", "geum", "ok", "yook", "maeng", "je", "mo", "tak", "kook", "guk", "kye", "gye", "nah", "lyu", "doh"}
+_NAME_LOCAL_SPLIT = re.compile(r"[._-]")
+
+
+def email_local_has_name(local: str) -> bool:
+    """주소 앞부분이 '성씨 + 이름' 꼴인가 — 'hong.gildong', 'gildong_hong', 'kim-minsu' (구분자로 나뉜 영문 낱말 둘 이상 중 하나가 성씨)"""
+    parts = [p for p in _NAME_LOCAL_SPLIT.split(local.lower()) if p]
+    if len(parts) < 2 or not all(p.isalpha() and 2 <= len(p) <= 10 for p in parts[:3]):
+        return False
+    if any(p in _NOT_GIVEN_WORDS for p in parts[:3]):
+        return False                                   # 'kim.data', 'lee.team' — 이름이 아닌 흔한 영어 낱말
+    return any(p in _ROMAN_SURNAMES for p in parts[:3]) and any(p not in _ROMAN_SURNAMES and len(p) >= 2 for p in parts[:3])
+
+
+_NOT_GIVEN_WORDS = {"data", "team", "test", "dev", "web", "mail", "info", "help", "office", "admin", "news", "sales", "work",
+                    "biz", "lab", "center", "dept", "staff", "user", "group", "kr", "korea", "official", "public", "service"}
+
+
+EMAIL_NEED_LINK = "\x00결합 확인"     # 내부 표시 — 결과에는 남지 않음 (D-188)
+_ROLE_PREFIX = re.compile(r"^(?:" + "|".join(sorted(map(re.escape, ROLE_ACCOUNTS), key=len, reverse=True)) + r")(?:[._-]?\d*|[._-][a-z]+)?$")
+
+
 def check_email(m, ctx):
+    """이메일 (D-188, 사용자 원칙 2026-12-21 '특정인을 유추할 수 있으면 개인정보 — 이메일 하나만으로는 어렵지만 다른 정보와 조합해
+    특정인을 알 수 있으면 개인정보'): 공유 역할 주소는 뺌, 주소에 이름이 드러나면 '가능성 높음', 그 밖에는 같은 줄·행·기록·앞 줄의
+    이름·개인 번호와 이어질 때만 올리고 혼자면 '의심' — 판단은 Detector._email_with_link"""
     v = m.group(0)
     local, _, dom = v.lower().partition("@")
     if re.search(r"\.(png|jpe?g|gif|svg|js|css|webp)$", dom):
         return None
     ev = [f"이메일 형식 (@{dom})"]
-    if local in ROLE_ACCOUNTS:
-        ev.append(f"대표 계정 '{local}'")
+    if local in ROLE_ACCOUNTS or _ROLE_PREFIX.match(local):
+        return _drop(ctx, "공유 역할 주소(info@·webmaster@ 등) — 특정인을 가리키지 않음")
+    if email_local_has_name(local):
+        ev.append("주소에 이름이 드러남")
         return "likely", ev, mask_email(v)
-    return "sure", ev, mask_email(v)
+    ev.append(EMAIL_NEED_LINK)
+    return "suspect", ev, mask_email(v)
 
 
 BIRTH_KW = ("생년월일", "생일", "출생", "생년", "DOB", "birth")
@@ -2123,7 +2159,11 @@ def _name_word_spans(text: str) -> list:
     return spans
 
 
-def _name_linked(text: str, s: int, e: int, name_spans, word_spans=None) -> bool:
+_PERSON_NO_LINE = re.compile(r"(?<!\d)01[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
+_EMAIL_LIKE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+
+
+def _name_linked(text: str, s: int, e: int, name_spans, word_spans=None, between=None) -> bool:
     """같은 줄에서 이름(이름 모양 낱말·이름 검출)과 번호가 이어지는가 — 앞 80자(줄 안)·뒤 20자, 사이에 다른 번호·기관 표지가 없음 (D-181)
     '주무관 홍길동(044-…)'처럼 이름 탐지기가 일부러 잡지 않는 꼴도 쓴다(결과에 이름으로 넣지 않음)."""
     a = max(0, s - 80)
@@ -2137,8 +2177,8 @@ def _name_linked(text: str, s: int, e: int, name_spans, word_spans=None) -> bool
     for x, y in list(name_spans) + word_spans:
         if not (a <= x and y <= b) or (s <= x < e):
             continue
-        between = text[y:s] if y <= s else text[e:x]
-        if _PHONE_LIKE.search(between) or _TEL_OFFICE_IN.search(between.lower()):
+        gap = text[y:s] if y <= s else text[e:x]
+        if (between or _PHONE_LIKE).search(gap) or (between is None and _TEL_OFFICE_IN.search(gap.lower())):
             continue
         return True
     return False
@@ -2445,6 +2485,8 @@ class Detector:
             cands, sn_up = keep, up2
         if any(c[3] == "tel" and TEL_NEED_NAME in c[7] for c in cands):
             cands = self._tel_with_name(cands, text, cells, near)
+        if any(c[3] == "email" and EMAIL_NEED_LINK in c[7] for c in cands):
+            cands = self._email_with_link(cands, text, cells, near)
         if sn_up and any(c[3] in ("mobile", "tel", "email") for c in cands):
             ids = {id(cands[i]) for i in sn_up if i < len(cands)}
             cands = [(GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", c[7][:-1] + ["같은 줄에 연락처"], c[8])
@@ -2535,6 +2577,41 @@ class Detector:
             if work:
                 ev.append("담당자 업무 연락처(이름과 이어진 업무 전화)")
             out.append((GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", ev, c[8]))
+        return out
+
+    def _email_with_link(self, cands: list, text: str, cells, near) -> list:
+        """이메일은 특정인과 이어질 때 개인정보 (D-188): 같은 줄의 이름(사이에 다른 이메일이 없음)·표의 같은 행 이름 → '확실',
+        같은 행·기록의 휴대전화·주민번호 등 개인 번호나 남은 일반전화 → '가능성 높음', 바로 앞 줄의 이름 → '가능성 높음',
+        혼자면 '의심'(근거: 이메일만 있음). 일반전화 정리(_tel_with_name) 뒤에 부른다."""
+        row_name = cells is not None and (any(c[3] == "name" for c in cands) or _row_name_cell(text, cells))
+        name_spans = [(c[4], c[5]) for c in cands if c[3] == "name"]
+        word_spans = None
+        line_before = None
+        out = []
+        for c in cands:
+            if c[3] != "email" or EMAIL_NEED_LINK not in c[7]:
+                out.append(c)
+                continue
+            ev = [x for x in c[7] if x != EMAIL_NEED_LINK]
+            s0, e0 = c[4], c[5]
+            if not row_name and word_spans is None:
+                word_spans = _name_word_spans(text)
+            pid = next((n[3] for n in cands if n[3] in _PERSON_ID_TYPES + ("tel",) and abs(n[4] - s0) <= 150
+                        and TEL_NEED_NAME not in n[7]), None)
+            grade = "suspect"
+            if row_name or _name_linked(text, s0, e0, name_spans, word_spans, between=_EMAIL_LIKE):
+                grade, where = "sure", "같은 줄에 이름(이메일과 이어짐)"
+            elif pid:
+                grade, where = "likely", f"같은 행·기록에 {TYPE_MAP[pid].name}"
+            elif near and not cells and (line_before if line_before is not None else
+                                         (line_before := _name_line_before_cached(len(text.strip()) <= _CELL_MAX, tuple(near[-6:])))):
+                grade, where = "likely", "바로 앞 줄에 이름"
+            elif near and not cells and any(_PERSON_NO_LINE.search(x) for x in near[-2:]):
+                grade, where = "likely", "바로 앞 줄에 휴대전화·주민번호"       # 양식의 '연락처: 010-…' ⏎ '이메일: …'
+            else:
+                where = "이메일만 있음 — 다른 정보와 결합해 특정인을 알 수 있으면 개인정보"
+            ev.append(where)
+            out.append((GRADE_ORDER[grade], c[1], c[2], c[3], c[4], c[5], grade, ev, c[8]))
         return out
 
     def _masked_rrn_with_partner(self, out: list, mrrn: dict, text: str) -> list:

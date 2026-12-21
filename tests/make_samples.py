@@ -257,7 +257,7 @@ def make_pptx():
     s2.notes_slide.notes_text_frame.text = f"발표자 메모: 대상자 주민등록번호 {rrn()}"
     p.save(path)
     add(path, expect=[{"type": "mobile", "loc": "슬라이드 1", "grade": "sure"},
-                      {"type": "email", "loc": "슬라이드 1", "grade": "sure"},
+                      {"type": "email", "loc": "슬라이드 1", "grade": "likely"},   # 같은 줄 휴대전화와 결합 (D-188)
                       {"type": "rrn", "loc": "슬라이드 2 노트", "grade": "sure"}])
 
 
@@ -340,7 +340,7 @@ def make_png():
     # OCR 결과는 엔진 판·학습 데이터에 따라 줄 나눔이 달라질 수 있다 (DECISIONS D-25)
     #  → 항목 검출과 위치 형식은 필수, 줄 번호 차이는 참고로만 보고(ocr=True), 정답 외 추가 검출 허용(exact=False)
     add(path, exact=False, ocr=True, expect=[{"type": "mobile", "loc": "이미지 글자 2번째 줄", "grade": "sure"},
-                                   {"type": "email", "loc": "이미지 글자 3번째 줄", "grade": "sure"}])
+                                   {"type": "email", "loc": "이미지 글자 3번째 줄", "grade": "likely"}])   # 앞 줄 휴대전화와 결합 (D-188)
 
 
 # ------------------------------------------------------------------ 9. 오탐 방지·가려진 값
@@ -453,7 +453,7 @@ def make_edge():
         {"type": "tel", "loc": "1쪽 8번째 줄", "grade": "likely"},    # 이름과 이어진 업무 전화 (D-181)
         {"type": "name", "loc": "1쪽 11번째 줄", "grade": "likely"},
         {"type": "tel", "loc": "1쪽 12번째 줄", "grade": "likely"},    # D-181
-        {"type": "email", "loc": "1쪽 13번째 줄", "grade": "sure"},
+        {"type": "email", "loc": "1쪽 13번째 줄", "grade": "likely"},   # 앞 줄 이름과 결합 (D-188)
         {"type": "mobile", "loc": "1쪽 14번째 줄", "grade": "sure"}])
     # 자막·동영상 (PLAN 2-A)
     mob, r = mobile(), rrn()
