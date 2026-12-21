@@ -334,6 +334,28 @@ _IDENT_PII_WORDS = {"hp", "tel", "phone", "mobile", "cell", "fax", "pw", "pwd", 
                     "card", "name", "id", "email", "mail", "addr", "address", "account", "acct", "birth", "dob", "user", "uid"}
 
 
+_URL_TOKEN_END = re.compile(r"(?:https?://|www\.)[^\s<>\"'()\[\]{}|]*[A-Za-z0-9/=_\-]$", re.I)
+
+
+def url_continuation(text: str, s: int, e: int, prev_line: str) -> bool:
+    """줄의 맨 앞에서 시작하는 숫자만으로 된 값이, 앞 줄 끝의 웹 주소(빈칸 없이 끝남)에서 줄이 바뀌어 이어진 것인가 —
+    PDF·한글에서 '…/article/20' ⏎ '2204262206015>' 처럼 끊긴 웹 주소 속 숫자를 주민번호 등으로 잡던 오탐 (D-186, 2026-12-21 사용자 제보)"""
+    if not text[s:e].isdigit():
+        return False
+    a = s
+    while a > 0 and text[a - 1] not in " \t\r\n\"'()<>[]{}|,;":
+        a -= 1
+    if a == 0:
+        before = prev_line or ""
+    elif text[a - 1] == "\n":
+        before = text[:a - 1]
+    else:
+        return False
+    if text[a:s] and not re.fullmatch(r"[A-Za-z0-9/=_\-.]*", text[a:s]):
+        return False
+    return _URL_TOKEN_END.search(before) is not None
+
+
 def identifier_token(text: str, s: int) -> bool:
     a = s
     while a > 0 and text[a - 1] not in _IDENT_STOP:
@@ -2393,10 +2415,11 @@ class Detector:
         blocked = []
         if cands:
             ex_maybe = _EX_QUICK.search(text) is not None          # 예시 표지 글자가 아예 없으면 정규식을 돌리지 않음 (L-01)
+            url_tail = near[-1] if near and not cells else ""     # 바로 앞 줄 — 웹 주소가 줄바꿈으로 끊긴 경우 (D-186)
             ex_spans = example_line_spans(text) if ex_maybe and "\n" in text and _example_word_in(text) else None
             keep, up2 = [], []
             for i, c in enumerate(cands):
-                why = None if c[3] == "masked" else self._ctx_why(text, c[4], c[5], c[3], header_at, ex_spans, ex_maybe)
+                why = None if c[3] == "masked" else self._ctx_why(text, c[4], c[5], c[3], header_at, ex_spans, ex_maybe, url_tail)
                 if why:
                     blocked.append((c[4], c[5], c[0], c[1]))
                     if self.dropped is not None:
@@ -2443,7 +2466,7 @@ class Detector:
             out = self._masked_rrn_with_partner(out, mrrn, text)
         return out
 
-    def _ctx_why(self, text: str, s: int, e: int, tid: str, header_at, ex_spans=None, ex_maybe=True) -> Optional[str]:
+    def _ctx_why(self, text: str, s: int, e: int, tid: str, header_at, ex_spans=None, ex_maybe=True, url_tail=None) -> Optional[str]:
         """예시 문맥·영문 식별자 안이면 뺀 사유 (D-179, D-182)"""
         if tid not in ("ip", "mac", "email") and ":" in text and identifier_token(text, s):
             return "URN 등 영문 식별자 안의 번호"
@@ -2452,6 +2475,8 @@ class Detector:
         h = header_at(s)
         if h and _example_word_in(h):
             return "예시 문맥(작성 예로 든 값)"
+        if url_tail is not None and url_continuation(text, s, e, url_tail):
+            return "줄바꿈으로 이어진 웹 주소 안의 숫자"
         return None
 
     def _tel_with_name(self, cands: list, text: str, cells, near) -> list:
