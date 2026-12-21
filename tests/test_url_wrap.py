@@ -44,5 +44,15 @@ class UrlWrap(unittest.TestCase):
         self.assertIn("rrn", [f.type_id for f in Detector().scan("8203011234565", near=["안내문 끝"])])
 
 
+    def test_lone_number_after_url_line_kept(self):
+        # D-187 (GPT 검토): 줄 끝에 홀로 있는 13자리는 웹 주소의 이어짐이라는 표시(>·)·/ 등)가 없으면 진짜 값으로 판정
+        from pii.detectors import rrn_checksum
+        v = next("820301123456" + c for c in "0123456789" if rrn_checksum("820301123456" + c))
+        near = ["https://www.nia.or.kr/board/20"]
+        self.assertIn("rrn", [f.type_id for f in Detector().scan(v, near=near)])
+        self.assertIn("rrn", [f.type_id for f in Detector().scan(v + " 홍길동", near=near)])
+        self.assertEqual([f.type_id for f in Detector().scan(v + ">", near=near)], [])
+
+
 if __name__ == "__main__":
     unittest.main()

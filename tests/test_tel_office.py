@@ -101,9 +101,6 @@ class ScanFileDropped(unittest.TestCase):
         self.assertGreaterEqual(dr.get("이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)", 0), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class HeaderOfficeLabel(unittest.TestCase):
     """D-182 (GPT 검토 1번): 값의 열 제목이 '대표전화' 같은 기관 표지면 앞 칸의 '담당' 표지보다 먼저 따른다"""
@@ -125,3 +122,19 @@ class HeaderOfficeLabel(unittest.TestCase):
         self.assertEqual([g for g, _ in self._csv("성명,담당자 직통\n홍길동,044-215-3456\n")], ["likely"])
         self.assertEqual([g for g, _ in self._csv("성명,자택 전화\n홍길동,02-2345-6789\n")], ["likely"])
         self.assertEqual([g for g, _ in self._csv("성명,대표전화\n홍길동,자택 02-2345-6789\n")], ["likely"])   # 같은 칸의 사적 표지
+
+
+class OfficeInquiry(unittest.TestCase):
+    """D-187 (GPT 검토): '기관 문의 전화'·'문의처' 는 기관 공용번호 — 같은 줄의 무관한 이름과 이어지지 않음.
+    단 '문의처: 담당 홍길동 02-…' 처럼 표지와 번호 사이에 이름이 있으면 그 사람의 번호. 대표전화는 이름이 있어도 제외"""
+    def test_cases(self):
+        self.assertEqual(tels("참석자 홍길동, 기관 문의 전화 02-2345-6789"), [])
+        self.assertEqual(tels("기관 문의: 044-215-3000 (담당 박서연)"), [])
+        self.assertEqual(tels("문의처 02-2345-6789"), [])
+        self.assertEqual(tels("대표전화 홍길동 02-2345-6789"), [])
+        self.assertEqual([g for g, _ in tels("문의처: 담당 홍길동 02-2345-6789")], ["likely"])
+        self.assertEqual([g for g, _ in tels("담당 홍길동 직통 044-215-3456")], ["likely"])
+
+
+if __name__ == "__main__":
+    unittest.main()
