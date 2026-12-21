@@ -122,8 +122,9 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual([(f.type_id, f.grade) for f in fs], [("account", "sure"), ("name", "likely")])
 
     def test_email(self):
-        self.assertEqual(kinds("hong@example.com"), [("email", "sure")])
-        self.assertEqual(kinds("noreply@example.com"), [("email", "likely")])
+        self.assertEqual(kinds("hong@example.com"), [("email", "suspect")])        # 이메일만 있음 — 결합하면 개인정보 (D-188)
+        self.assertEqual(kinds("홍길동 hong@example.com")[-1], ("email", "sure"))  # 같은 줄에 이름
+        self.assertEqual(kinds("noreply@example.com"), [])                         # 공유 역할 주소 (D-188)
 
     def test_birth_requires_context(self):
         self.assertEqual(kinds("1990.01.01"), [])
