@@ -899,6 +899,8 @@ def check_tel(m, ctx):
     if office:
         return _drop(ctx, f"기관 번호 표지 '{office}' 뒤의 일반전화")
     personal = ctx.keyword("tel", TEL_PRIVATE_KW, m.start(), m.end())
+    if not personal and _biz_row(ctx, m):
+        return _drop(ctx, "사업자 정보 — 업체 목록의 사업장 전화")
     if not personal and _dept_before(ctx.text, m.start()):    # '정책과 044-…' — 부서 공용번호 (D-181, 사적 표지가 없을 때)
         return _drop(ctx, "부서·기관 이름 바로 뒤의 공용번호")
     if not personal and ctx.near:
@@ -964,6 +966,39 @@ def _dept_before(text: str, s: int) -> Optional[str]:
 
 
 _TEL_PRIVATE_IN = None
+
+
+# 업체(사업자) 목록 행 (D-189, 사용자 결정 2026-12-21 '안 A'): 개인사업자의 상호·사업장 주소·사업장 전화는 사업체 운영 정보라
+# 개인정보로 보지 않는다. 대표자 휴대전화는 그대로 개인정보(휴대전화는 이름 유무와 관계없이 검출).
+# 단서 ① 행이 영업 상태어로 끝남('… 02-123-4567 www.… 영업'·'휴업'·'폐업') ② 표의 열 제목에 상호·업체명·업소명·사업장명이 있고
+# 값의 열 제목이 담당자·개인·휴대가 아님
+_BIZ_STATUS_END = re.compile(r"(?<![가-힣])(?:영업|휴업|폐업|영업중|휴업중|폐업중|정상영업|휴·폐업|휴폐업)\s*(?:\([^)]{0,30}\))?\s*$")
+_BIZ_HDR = re.compile(r"상호|업체명|업소명|사업장명|사업체명|업체 명|상호명|시설명|가맹점명")
+_PERSON_HDR = re.compile(r"담당|개인|휴대|핸드폰|자택|보호자|신청인")
+
+
+_BIZ_STATUS_ANY = re.compile(r"(?<![가-힣])(?:영업|휴업|폐업|영업중|휴업중|폐업중|정상영업)(?![가-힣])")
+_BIZ_DATE = re.compile(r"(?<!\d)\d{2,4}\.\s?\d{1,2}\.\s?\d{1,2}|https?://|www\.")
+
+
+def _biz_row(ctx, m) -> bool:
+    t = ctx.text
+    a = t.rfind("\n", 0, m.start()) + 1
+    b = t.find("\n", m.end())
+    line = t[a: b if b >= 0 else len(t)]
+    if _BIZ_STATUS_END.search(line):
+        return True
+    # 상태어 뒤에 처분일자·처분 내용 칸이 더 붙은 행 — 상태어가 값 뒤에 있고 등록일(날짜)·홈페이지가 함께 있음
+    if _BIZ_STATUS_ANY.search(t, m.end(), b if b >= 0 else len(t)) and _BIZ_DATE.search(line):
+        return True
+    # 상태어가 다음 줄로 넘어간 표 — 바로 앞 줄들이 업체 행(상태어 + 날짜)이고 이 줄에도 날짜·홈페이지가 있음
+    if ctx.near and _BIZ_STATUS_ANY.search(ctx.near) and _BIZ_DATE.search(ctx.near) and _BIZ_DATE.search(line):
+        return True
+    hdr = ctx.header(m.start()) or ""
+    if hdr and _PERSON_HDR.search(hdr):
+        return False
+    hall = getattr(ctx, "hdr_all", "")
+    return bool(hall and _BIZ_HDR.search(hall))
 
 
 def _tel_office_label(ctx, m) -> Optional[str]:
@@ -1377,6 +1412,8 @@ _ADDR_LABEL_ANY = re.compile(r"주소|배송지|거주지|주거지|소재지")
 
 
 def check_address(m, ctx):
+    if _biz_row(ctx, m):
+        return _drop(ctx, "사업자 정보 — 업체 목록의 사업장 주소")
     road = m.group("road")
     jibun = m.group("jibun")
     sido, sgg = m.group("sido"), m.group("sgg")
@@ -2397,6 +2434,7 @@ class Detector:
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
         ctx.dropped = self.dropped
         ctx.lot_hdr = lot_hdr or ""
+        ctx.hdr_all = " ".join(c[-1] for c in cells if c[-1]) if cells else ""    # 행의 열 제목 전체 (D-189 업체 목록 판단)
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
         if has_star:
