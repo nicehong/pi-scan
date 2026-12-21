@@ -355,6 +355,10 @@ def run(out, exe):
             s = page.evaluate("S.summary")
             check("검사 완료", s["state"] == "done", f"파일 {s['files_total']}개, 검출 파일 {s['files_detected']}개")
             check("검출 파일 10개 이상", s["files_detected"] >= 10, s["files_detected"])
+            try:                                 # 검사가 끝난 직후 화면이 제목을 그리기 전에 읽던 경합 (0.5.43 게시 빌드 1회 실패)
+                wait_js(page, "(document.getElementById('sTitle')||{}).textContent", 15)
+            except TimeoutError:
+                pass
             check("요약 제목", "개인정보 발견" in (page.text_content("#sTitle") or ""), page.text_content("#sTitle"))
             # 저장 버튼: [결과 저장 ▾](엑셀·CSV·JSON) 옆에 [요약 보고서 (PDF 한 장)] (사용자 요청 2026-12-01)
             page.click("#btnSave")
