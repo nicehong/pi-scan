@@ -466,6 +466,19 @@ def corp_checksum(d: str) -> bool:
     return (10 - s % 10) % 10 == int(d[12])
 
 
+# 「법인 및 재외국민의 부동산등기용등록번호 부여에 관한 규칙」 별표 2(등기관서별 분류번호, 2025.10.31 개정)·별표 3(법인종류별 분류번호) — D-190
+CORP_OFFICE_CODES = frozenset("""
+1101 1103 2401 2501 2601 2701 2802 2841 2843 2844 2845 2846 2847 2849 2850 1201 1211 1244 1245 1301 1311 1312 1313 1314
+1341 1342 1343 1344 1345 1346 1349 1354 1355 1356 1357 1360 1401 1411 1412 1413 1414 1441 1442 1443 1444 1445 1446 1447
+1448 1449 1450 1451 1452 1501 1511 1512 1513 1541 1542 1543 1544 1545 1546 1601 1611 1612 1613 1614 1615 1642 1643 1644
+1645 1646 1647 1648 1649 1650 1651 1701 1711 1712 1713 1714 1715 1716 1717 1718 1743 1744 1745 1747 1748 1749 1750 1751
+1752 1754 1755 1756 1757 1758 1759 1760 1945 1946 1947 1948 1949 1950 1951 1952 1953 1954 1955 1801 1811 1849 1843 1844
+2001 2011 2012 2013 2014 2043 2044 2045 2301 2341 1942 1915 1911 1912 1913 1914 1941 1943 1944 2046 2047 2049 2050 2052
+2053 2054 2055 2056 2057 2058 2059 2060 2061 2101 2111 2112 2113 2141 2142 2143 2144 2145 2146 2147 2148 2149 2201 2241
+""".split())
+CORP_TYPE_CODES = frozenset("""
+11 12 13 14 15 21 22 31 32 33 34 35 36 38 39 40 41 43 44 46 47 48 49 51 52 53 54 55 61 71 81 82 83 84 85 86
+""".split())
 RRN_NEW_SCHEME = date(2020, 10, 1)     # 이 무렵부터 뒷자리 지역번호·검증번호 없이 임의번호 (주민등록법 시행규칙 제2조, 2020.10.5 개정)
 _CORP_KW = ("법인등록번호", "법인번호", "법인 등록번호", "등기번호", "법인등록")
 
@@ -637,6 +650,15 @@ def _id13(foreign: bool):
         if not ok and "-" not in raw and not kw and _ean13_kr(d):
             return _drop(ctx, "한국 상품 바코드(EAN-13) 모양 + 검증번호 불일치")
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
+        # 법인등록번호 모양 (D-190, 사용자 결정 2026-12-21 안 A): 앞 4자리가 등기관서별 분류번호(별표 2), 5~6자리가 법인종류별
+        # 분류번호(별표 3) — 「법인 및 재외국민의 부동산등기용등록번호 부여에 관한 규칙」 제2조. '110111-…' 은 생년월일 모양(1911·2011-01-11)과 겹친다.
+        # 주민 검증번호가 틀리거나 1920년 이전 출생 모양이면 법인번호로 보고 뺀다. 2020.10 이후 출생 모양(검증번호 없는 새 체계)은 빼지 않는다
+        corp_shape = not foreign and d[:4] in CORP_OFFICE_CODES and d[4:6] in CORP_TYPE_CODES
+        if corp_shape and not rrn_ctx and birth < RRN_NEW_SCHEME:
+            if not ok:
+                return _drop(ctx, "법인등록번호 모양(등기관서·법인 종류 번호) + 주민 검증번호 불일치")
+            if birth.year < 1920:
+                return _drop(ctx, "법인등록번호 모양(등기관서·법인 종류 번호) + 1920년 이전 출생 모양")
         # 법인등록번호 열의 값이 주민 검증식에도 맞음 (D-146): 1800년대 생 모양(일곱째 자리 9·0)은 살아 있는 사람의 번호가
         # 아니므로 뺀다. 그 밖에는 지우지 않고 '의심'으로 낮춰 사람이 보게 한다(D-81 — 주민번호는 놓치는 피해가 큼)
         corp_col = not foreign and ok and not rrn_ctx and _corp_header(ctx, m)
@@ -654,6 +676,8 @@ def _id13(foreign: bool):
         # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)
         corp_like = (not foreign and not ok and not rrn_ctx and birth < RRN_NEW_SCHEME and d[6] in "12" and corp_checksum(d))
         ev = ["생년월일 유효"]
+        if corp_shape and ok:
+            ev.append("법인등록번호 모양(등기관서·법인 종류 번호)과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리")   # D-190
         hyphen = "-" in raw
         if ok:
             grade = "sure"
@@ -2197,6 +2221,10 @@ def _name_word_spans(text: str) -> list:
 
 
 _PERSON_NO_LINE = re.compile(r"(?<!\d)01[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
+# 한 사람의 기록이 줄마다 이어지는 메모·양식 — 바로 앞 줄들의 개인 표지 (D-191)
+_PERSON_LABEL_LINE = re.compile(r"성명|이름\s*[:：]|주민|자택|여권|운전면허|외국인등록|예금주|계좌|카드번호|휴대전화|핸드폰|보호자|신청인")
+QUASI_TYPES = ("address", "birth", "vehicle")     # 결합 식별형 — 혼자면 '의심' (D-191)
+_NEVER = re.compile(r"(?!x)x")                     # 사이 글자 검사를 하지 않음(이름과 준식별자 사이의 다른 번호는 연결을 끊지 않음)
 _EMAIL_LIKE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 
 
@@ -2525,6 +2553,8 @@ class Detector:
             cands = self._tel_with_name(cands, text, cells, near)
         if any(c[3] == "email" and EMAIL_NEED_LINK in c[7] for c in cands):
             cands = self._email_with_link(cands, text, cells, near)
+        if any(c[3] in QUASI_TYPES for c in cands):
+            cands = self._quasi_with_link(cands, text, cells, near)
         if sn_up and any(c[3] in ("mobile", "tel", "email") for c in cands):
             ids = {id(cands[i]) for i in sn_up if i < len(cands)}
             cands = [(GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", c[7][:-1] + ["같은 줄에 연락처"], c[8])
@@ -2650,6 +2680,45 @@ class Detector:
                 where = "이메일만 있음 — 다른 정보와 결합해 특정인을 알 수 있으면 개인정보"
             ev.append(where)
             out.append((GRADE_ORDER[grade], c[1], c[2], c[3], c[4], c[5], grade, ev, c[8]))
+        return out
+
+    def _quasi_with_link(self, cands: list, text: str, cells, near) -> list:
+        """주소·생년월일·차량번호는 그것만으로 특정인을 알기 어려워, 다른 정보와 이어질 때만 원래 등급 — 혼자면 '의심' (D-191,
+        사용자 결정 2026-12-21, 개인정보 보호법 제2조제1호 나목). 이어짐: 표의 같은 행 이름·성명 열, 같은 줄의 이름(이름 모양 낱말·
+        '성명:' 칸), 같은 행·기록 150자 안의 휴대전화·주민번호·카드·계좌·여권·운전면허·이름과 이어진 일반전화·이메일, 다른 준식별자
+        (주소+생년월일처럼 둘 이상이 함께 있으면 결합해 알아볼 수 있음), 바로 앞 줄의 이름·휴대전화·주민번호."""
+        row_name = cells is not None and (any(c[3] == "name" for c in cands) or _row_name_cell(text, cells))
+        name_spans = [(c[4], c[5]) for c in cands if c[3] == "name"]
+        word_spans = None
+        near_person = None
+        out = []
+        for c in cands:
+            if c[3] not in QUASI_TYPES or c[6] == "suspect":
+                out.append(c)
+                continue
+            s0, e0 = c[4], c[5]
+            if not row_name and word_spans is None:
+                word_spans = _name_word_spans(text)
+            partner = next((n for n in cands if n is not c and abs(n[4] - s0) <= 150 and n[3] != "masked"
+                            and (n[3] in _PERSON_ID_TYPES or (n[3] in ("tel", "email") and n[6] != "suspect")
+                                 or (n[3] in QUASI_TYPES and n[3] != c[3]))), None)
+            if row_name or _name_linked(text, s0, e0, name_spans, word_spans, between=_NEVER):
+                where = None                                  # 이름과 이어짐 — 원래 등급
+            elif partner is not None:
+                where = None
+            else:
+                if near_person is None:
+                    near_person = bool(near) and not cells and (
+                        _name_line_before_cached(len(text.strip()) <= _CELL_MAX, tuple(near[-6:]))
+                        or any(_PERSON_NO_LINE.search(x) or _PERSON_LABEL_LINE.search(x) for x in near[-2:]))
+                if near_person:
+                    where = None
+                else:
+                    where = f"{TYPE_MAP[c[3]].name}만 있음 — 다른 정보와 결합해 특정인을 알 수 있으면 개인정보"
+            if where is None:
+                out.append(c)
+            else:
+                out.append((GRADE_ORDER["suspect"], c[1], c[2], c[3], c[4], c[5], "suspect", list(c[7]) + [where], c[8]))
         return out
 
     def _masked_rrn_with_partner(self, out: list, mrrn: dict, text: str) -> list:

@@ -84,10 +84,10 @@ class FalsePositiveReductionTest(unittest.TestCase):
             self.assertEqual(kinds(s), [], s)
 
         self.assertEqual(kinds("부산광역시 해운대구 센텀로 99"), [("address", "suspect")])
-        self.assertEqual(kinds("거주지: 부산광역시 해운대구 센텀로 99"), [("address", "likely")])
-        self.assertEqual(kinds("부산광역시 해운대구 센텀로 99, 101동 1202호"), [("address", "sure")])
+        self.assertEqual(kinds("거주지: 부산광역시 해운대구 센텀로 99"), [("address", "suspect")])   # 주소만 있음 (D-191)
+        self.assertEqual(kinds("홍길동 부산광역시 해운대구 센텀로 99, 101동 1202호"), [("address", "sure")])   # 이름과 이어진 상세 주소 (D-191 — 주소만 있으면 의심)
         self.assertEqual(kinds("경기도 안산시 상록구 이동 715-2"), [("address", "suspect")])
-        self.assertEqual(kinds("경기도 부천시 원미구 상동 541-1, 102동 304호"), [("address", "sure")])
+        self.assertEqual(kinds("홍길동 경기도 부천시 원미구 상동 541-1, 102동 304호"), [("address", "sure")])   # 이름과 이어진 상세 주소 (D-191 — 주소만 있으면 의심)
 
     def test_vehicle_false_positives(self):
         for s in [
@@ -101,7 +101,7 @@ class FalsePositiveReductionTest(unittest.TestCase):
             self.assertEqual(kinds(s), [], s)
 
         self.assertEqual(kinds("12가3456"), [("vehicle", "suspect")])
-        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "likely")])
+        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "suspect")])                        # 차량번호만 있음 (D-191)
         self.assertEqual(kinds("서울 12나 3456"), [("vehicle", "suspect")])
 
     def test_password_inline_false_positives(self):

@@ -39,8 +39,9 @@ class PasswordPrefix(unittest.TestCase):
 
 class VehicleSpaced(unittest.TestCase):
     def test_spaced_with_context(self):
-        self.assertEqual(kinds("차량 12 가 3456"), [("vehicle", "likely")])
-        self.assertEqual(kinds("차량번호: 123 가 4567"), [("vehicle", "likely")])
+        self.assertEqual(kinds("홍길동 차량 12 가 3456")[-1], ("vehicle", "likely"))      # 이름과 이어짐 (D-191)
+        self.assertEqual(kinds("홍길동 차량번호: 123 가 4567")[-1], ("vehicle", "likely"))
+        self.assertEqual(kinds("차량 12 가 3456"), [("vehicle", "suspect")])              # 차량번호만 있음
 
     def test_spaced_without_context(self):
         # D-165: 문맥 없는 띄어 쓴 꼴도 '의심'으로 남김(대화·녹취 글에 흔함, 법령·BMT·공개 저장소 약 7천만 자에서 이 모양 0건)
@@ -48,7 +49,7 @@ class VehicleSpaced(unittest.TestCase):
         self.assertEqual(kinds("101 호 1200만원"), [])        # 호실·금액 거름은 그대로
 
     def test_attached_unchanged(self):
-        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "likely")])
+        self.assertEqual(kinds("홍길동 차량 123가 4567")[-1], ("vehicle", "likely"))
         self.assertEqual(kinds("123가4567"), [("vehicle", "suspect")])
 
 

@@ -70,9 +70,9 @@ class DetectorRules(unittest.TestCase):
         self.assertEqual(kinds("법인등록번호 110111-1234565", DEFAULT), [])    # 법인 번호라고 적혀 있음
         self.assertEqual(kinds("140111-0049096"), [("corp", "suspect")])       # 법인 항목을 켜면 법인 번호로 (D-150)
         self.assertEqual(kinds("법인등록번호 110111-1234565"), [("corp", "suspect")])  # 법인 검증식 틀림 + 법인 문맥
-        self.assertEqual(kinds("110111-2345670"), [("rrn", "suspect")])        # 법인 검증식 맞음·주민 검증식 틀림 → 지우지 않고 '의심'
-        f = ALL.scan("110111-2345670")[0]
-        self.assertIn("법인등록번호 형식과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리", f.evidence)
+        # 등기관서(1101)·법인 종류(11) 번호 모양 + 주민 검증식 틀림 → 주민번호 아님, 법인 항목을 켜면 법인 번호로 (D-190, 전에는 주민 '의심')
+        self.assertEqual(kinds("110111-2345670"), [("corp", "suspect")])
+        self.assertEqual(kinds("110111-2345670", DEFAULT), [])
         self.assertEqual(kinds("주민등록번호 110111-2345670"), [("rrn", "likely")])   # 주민번호 문맥이면 남김
         self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
 
@@ -128,16 +128,19 @@ class DetectorRules(unittest.TestCase):
 
     def test_birth_requires_context(self):
         self.assertEqual(kinds("1990.01.01"), [])
-        self.assertEqual(kinds("생년월일 1990년 1월 1일"), [("birth", "likely")])
-        self.assertEqual(kinds("DOB 900101"), [("birth", "likely")])
+        self.assertEqual(kinds("생년월일 1990년 1월 1일"), [("birth", "suspect")])          # 생년월일만 있음 (D-191)
+        self.assertIn(("birth", "likely"), kinds("홍길동 생년월일 1990년 1월 1일"))         # 이름과 이어지면 표지 등급
+        self.assertIn(("birth", "likely"), kinds("홍길동 DOB 900101"))
 
     def test_vehicle_address_name(self):
         self.assertEqual(kinds("12가3456"), [("vehicle", "suspect")])
-        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "likely")])
+        self.assertEqual(kinds("차량 123가 4567"), [("vehicle", "suspect")])  # 차량번호만 있음 (D-191)
+        self.assertIn(("vehicle", "likely"), kinds("홍길동 차량 123가 4567"))
         self.assertEqual(kinds("12퍼3456"), [])                               # 허용 목록 밖 글자
         self.assertEqual(kinds("부산광역시 해운대구 센텀로 99"), [("address", "suspect")])
-        self.assertEqual(kinds("거주지: 부산광역시 해운대구 센텀로 99"), [("address", "likely")])
-        self.assertEqual(kinds("부산광역시 해운대구 센텀로 99, 101동 1202호"), [("address", "sure")])
+        self.assertEqual(kinds("거주지: 부산광역시 해운대구 센텀로 99"), [("address", "suspect")])   # 주소만 있음 (D-191)
+        self.assertIn(("address", "likely"), kinds("홍길동 거주지: 부산광역시 해운대구 센텀로 99"))
+        self.assertIn(("address", "sure"), kinds("홍길동 부산광역시 해운대구 센텀로 99, 101동 1202호"))
         self.assertEqual(kinds("성명: 홍길동"), [("name", "likely")])
         self.assertEqual(kinds("담당자 안내"), [])
         self.assertEqual(kinds("이름 표시"), [])
