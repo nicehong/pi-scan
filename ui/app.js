@@ -106,15 +106,29 @@ $("themeSel").onchange = async () => {
 };
 
 // ------------------------------------------------------------------ 화면 배치
+// 파일 번호 → 파일. 파일마다 목록을 처음부터 찾으면 개수의 제곱만큼 느려짐 (1만 5천 개에서 갱신 한 번 1~2초, D-200)
+let fileMap = null, fileMapOf = null;
+function fileOf(i) {
+  if (fileMapOf !== S.files) { fileMap = new Map(S.files.map((f) => [f.index, f])); fileMapOf = S.files; }
+  return fileMap.get(i);
+}
 function layout(view) {
+  if (view === "scan" || view === "start") S.showTargets = false;       // 결과 화면은 검사 대상 칸을 접은 채로 시작 (D-200)
   S.view = view;
   $("startView").hidden = view !== "start";
   $("splitView").hidden = view === "start";
-  $("targetBar").hidden = view !== "result";
+  syncTargetBar();
   $("progressBar").hidden = view !== "scan";
   $("summaryBar").hidden = view !== "result";
 }
 
+// 결과 화면의 검사 대상 칸: 결과 줄이 더 보이게 접어 두고 [검사 대상 ▾]로 폄. 파일을 끌어오거나 대상을 넣으면 저절로 펴짐 (D-200)
+function syncTargetBar() {
+  const on = S.view === "result" && !!S.showTargets;
+  $("targetBar").hidden = !on;
+  $("btnTargets").setAttribute("aria-expanded", String(on));
+  $("btnTargets").textContent = `검사 대상 ${fmt(S.targets.length)}곳 ${on ? "▴" : "▾"}`;
+}
 // ------------------------------------------------------------------ 초기화
 // ------------------------------------------------------------------ 파일 목록 너비 조절 (끌기·화살표·두 번 눌러 기본값)
 const LIST_W_DEFAULT = 360, LIST_W_MIN = 260, PANE_MIN = 560;
@@ -321,6 +335,7 @@ async function addTargets(paths) {
     if (S.targets.some((t) => normPath(t.path) === normPath(d.path))) continue;
     S.targets.push(d); added++;
   }
+  if (S.view === "result") S.showTargets = true;
   S.justAdded = new Set(desc.filter((d) => d.kind !== "없음").map((d) => normPath(d.path)));
   renderTargets();
   setTimeout(() => { S.justAdded = null; document.querySelectorAll(".flash").forEach((x) => x.classList.remove("flash")); }, 1800);
@@ -353,6 +368,7 @@ function renderTargets() {
   $("targetChips").innerHTML = S.targets.map((t) => `<span class="tchip${S.justAdded && S.justAdded.has(normPath(t.path)) ? " flash" : ""}" title="${esc(t.path)}"><span>${esc(t.path)}</span>
       <button data-remove="${esc(t.path)}" aria-label="${esc(t.path)} 대상에서 빼기">✕</button></span>`).join("");
   $("btnRescan").disabled = !S.targets.length;
+  syncTargetBar();
   $("driveMenu").innerHTML = S.drives.map((d) => `<button role="menuitemcheckbox" aria-checked="${has(d.path)}" data-drive="${esc(d.path)}" ${d.ready ? "" : "disabled"}>
       <span>${has(d.path) ? "☑" : "☐"}</span> ${esc(d.name)} ${esc(d.label || d.kind)}</button>`).join("");
 }
@@ -401,7 +417,7 @@ function hideDropOverlay() {
 function showDropOverlay() {
   $("dropOverlay").hidden = false;
   $("dropBusy").hidden = !S.scanning;
-  if (!S.scanning) { document.body.classList.add("filedrag"); $("dropSlotHint").textContent = "놓으면 검사 대상에 추가됩니다"; }
+  if (!S.scanning) { if (S.view === "result" && !S.showTargets) { S.showTargets = true; syncTargetBar(); } document.body.classList.add("filedrag"); $("dropSlotHint").textContent = "놓으면 검사 대상에 추가됩니다"; }
   armDropOverlay();
 }
 function armDropOverlay() { clearTimeout(dragTimer); dragTimer = setTimeout(hideDropOverlay, 400); }
@@ -507,6 +523,7 @@ window.addEventListener("beforeunload", (e) => {
 async function pollEvents() {
   try { for (const [name, payload] of await call("poll_events")) App[name](payload); } catch (_) { /* 다음 주기에 다시 */ }
 }
+$("btnTargets").onclick = () => { S.showTargets = !S.showTargets; syncTargetBar(); };
 $("btnStart").onclick = startScan;
 $("btnRescan").onclick = () => { $("btnRescan").classList.remove("pulse"); startScan(); };
 // 일시 중지·중지 알림 상자 (사용자 결정 2026-12-02, D-105). settling = 아직 읽던 자리에서 멈추지 않은 파일 수(엔진이 알려 줌, D-104)
@@ -608,7 +625,7 @@ const App = (window.App = {
     renderFileBars(p.state === "scanning" || p.state === "paused" ? p.current_files : [], p.state === "paused");
     if (p.unreadable_dirs) $("pNote").textContent += `${$("pNote").textContent ? " · " : ""}열지 못한 폴더 ${fmt(p.unreadable_dirs)}개`;
     $("pNote").hidden = !$("pNote").textContent;
-    if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > 1000) { S.lastDone = p.done; refreshFiles(); }
+    if (p.done !== S.lastDone && Date.now() - S.lastFilesAt > Math.max(1000, (S.filesCost || 0) * 5)) { S.lastDone = p.done; refreshFiles(); }
   },
   async onDone(summary) {
     clearInterval(S.poll); S.scanning = false; S.paused = false; S.stopping = false; renderNotice(0); $("ocrLine").hidden = true;
@@ -650,7 +667,7 @@ function partialLong(p) {
 function renderSummaryBar() {
   const s = S.summary, found = s.files_detected + s.files_need_check;
   $("sEyebrow").textContent = (s.restored_at ? `보관해 둔 지난 결과 (${fmtWhen(s.restored_at)} 저장)` + (s.state === "cancelled" ? " · 중지한 검사" : "")
-    : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료") + ` · ${secText(s.elapsed)}`) +
+    : (s.state === "cancelled" ? "검사 중지됨 — 멈춘 시점까지의 결과" : "검사 완료")) +
     (s.files_reused ? ` · 바뀌지 않은 파일 ${fmt(s.files_reused)}개는 지난 결과를 다시 씀` : "") +
     (s.files_partial ? ` · ⚠ 일부만 검사한 파일 ${fmt(s.files_partial)}개` : "");
   $("sEyebrow").title = $("sEyebrow").textContent;     // 좁은 화면에서 줄임표로 잘리면 마우스를 올려 전체를 봄
@@ -659,8 +676,8 @@ function renderSummaryBar() {
   const took = $("sTook");
   took.hidden = !!s.restored_at || !s.finished_at;
   if (!took.hidden) { took.textContent = `걸린 시간 ${secText(s.elapsed)}`; took.title = `${hm(s.started_at)} 시작 → ${hm(s.finished_at)} ${s.state === "cancelled" ? "중지" : "끝"} (일시 중지한 시간${s.slept ? `과 PC 절전 ${secText(s.slept)}` : ""}은 빼고 셈)`; }
-  $("sTitle").textContent = s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
-    : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`;
+  $("sTitle").textContent = (s.state === "cancelled" ? "중지한 검사: " : "") + (s.files_total === 0 ? "검사할 수 있는 파일이 없었습니다"
+    : found ? `${fmt(s.files_total)}개 파일 중 ${fmt(found)}개에서 개인정보 발견` : `${fmt(s.files_total)}개 파일에서 개인정보가 발견되지 않았습니다`);
   const k = [["detected", "검출 파일", s.files_detected, "danger"], ["need_check", "확인 필요", s.files_need_check, "warn"],
     ["cannot", "검사 못함", s.files_skipped, "info"]];
   // 칸을 누르면: 파일 상태 칸 → 왼쪽 파일 목록을 그 상태로, 건수 칸 → 전체 검출 목록을 그 조건으로 (사용자 요청 2026-12-01, D-86).
@@ -694,7 +711,9 @@ async function refreshFiles(force) {
   S.lastFilesAt = Date.now();
   try { S.files = await call("get_files"); } catch (_) { return; }
   renderFileList();
-  if (force || S.sel === "summary") renderPane();
+  if (force) renderPane();
+  else if (S.sel === "summary") renderScanPane();       // 검사 중 갱신: 보던 자리(스크롤)를 그대로 둠
+  S.filesCost = Date.now() - S.lastFilesAt; S.lastFilesAt = Date.now();   // 파일이 아주 많으면 갱신 간격을 늘려 화면이 멈추지 않게 (D-200)
 }
 const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"], ["done", "조치·예외"]];
 const inTab = (f, tab) => tab === "all" || f.status === tab || (tab === "done" && (f.status === "excepted" || f.status === "removed"));
@@ -747,8 +766,8 @@ function renderFileList() {
   renderSelBar();
 }
 function renderSelBar() {
-  for (const i of [...S.picked]) { const f = S.files.find((x) => x.index === i); if (!f || f.status === "removed") S.picked.delete(i); }
-  const vis = (S.visibleIdx || []).filter((i) => { const f = S.files.find((x) => x.index === i); return f && f.status !== "removed"; });
+  for (const i of [...S.picked]) { const f = fileOf(i); if (!f || f.status === "removed") S.picked.delete(i); }
+  const vis = (S.visibleIdx || []).filter((i) => { const f = fileOf(i); return f && f.status !== "removed"; });
   // 전체 선택은 늘 보이게 한다 (전에는 파일을 하나 골라야 나타남)
   $("selBar").hidden = S.scanning || !vis.length;
   $("selBar").classList.toggle("idle", !S.picked.size);
@@ -758,7 +777,7 @@ function renderSelBar() {
   $("selAll").indeterminate = !$("selAll").checked && vis.some((i) => S.picked.has(i));
 }
 $("selAll").onchange = () => {
-  const vis = (S.visibleIdx || []).filter((i) => { const f = S.files.find((x) => x.index === i); return f && f.status !== "removed"; });
+  const vis = (S.visibleIdx || []).filter((i) => { const f = fileOf(i); return f && f.status !== "removed"; });
   vis.forEach((i) => ($("selAll").checked ? S.picked.add(i) : S.picked.delete(i)));
   renderFileList();
 };
@@ -805,9 +824,26 @@ function renderScanPane() {
       <div class="kpi warn"><span>확인 필요</span><b>${fmt(c.need_check)}</b></div>
       <div class="kpi info"><span>검사 못함</span><b>${fmt(c.cannot)}</b></div>
       <div class="kpi"><span>검사한 파일</span><b>${fmt(S.files.length)}</b></div></div>
+    ${scanHits()}
     <div class="notice"><strong>검사 중에도 결과를 볼 수 있습니다</strong><br>
-      <span class="muted">왼쪽 목록에서 이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
+      <span class="muted">이미 끝난 파일을 누르면 발견 위치와 [파일 위치] 버튼이 바로 나옵니다. 일시 중지하면 PC를 다른 일에 쓰다가 [계속]으로 이어서 검사할 수 있습니다.</span></div>`;
+  bindPane();
 }
+// 검사 중: 위험도 높은 발견 파일부터 (D-200). S.files 는 엔진이 상태 → 위험도 → 건수 순으로 보냄. 가린 값도 싣지 않고 항목·건수만
+const SCAN_HITS = 8;
+function scanHits() {
+  const hits = S.files.filter((f) => f.status === "detected" || f.status === "need_check");
+  if (!hits.length) return "";
+  return `<div class="tbl hits"><div class="hits-head"><strong>지금까지 발견한 파일 ${fmt(hits.length)}개</strong> <span class="muted small">위험도 높은 순 ${fmt(Math.min(SCAN_HITS, hits.length))}개 · 검사가 진행되면 순서가 바뀔 수 있습니다</span></div>` +
+    hits.slice(0, SCAN_HITS).map((f) => {
+      const ts = topTypes(f), a = ts[0] ? typeCat(ts[0][0]) : "";
+      return `<button class="hit" data-gofile="${f.index}" title="${esc(f.path)}"><span class="riskpill ${a === "A" ? "risk-a" : a === "B" ? "risk-b" : "risk-c"}">${esc(typeName(ts[0] && ts[0][0]))}</span>
+        <span class="hn"><b>${esc(f.name)}</b> <span class="muted small">${esc(dirName(f.path))}</span></span>
+        <span class="muted small">${ts.slice(0, 3).map(([t, n]) => `${esc(typeName(t))} ${fmt(n)}`).join(" · ")}</span></button>`;
+    }).join("") + `</div>`;
+}
+const typeName = (id) => (S.info.catalog.find((t) => t.id === id) || {}).name || id || "";
+const topTypes = (f) => Object.entries(f.counts || {}).filter((e) => e[1] > 0).sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1]);
 
 // '다음에 할 일' 항목마다 할 수 있는 단추 (D-118 ②): 위치 보기·목록 보기·파일 선택(→ 조치 메뉴). 조치는 사람이 골라 실행
 const nsBtns = (list) => list.length ? `<span class="ns-btns">${list.map(([lab, act]) => `<button class="btn sm" data-ns="${act}">${lab}</button>`).join("")}</span>` : "";
@@ -840,10 +876,17 @@ function nextSteps(s) {
   if (other > 0) out.push(`<li><span class="lab info">검사 못함</span><span>손상·압축·크기 초과 등으로 검사하지 못한 파일 ${fmt(other)}개는 목록의 '검사 못함'에서 사유를 확인하세요.${nsBtns([["목록 보기", "tab:cannot"]])}</span></li>`);
   if (s.files_removed || s.files_excepted) out.push(`<li><span class="lab info">조치 현황</span><span>조치 완료 ${fmt(s.files_removed || 0)}개 · 예외 ${fmt(s.files_excepted || 0)}개${s.fp_total ? ` · 오탐 처리 ${fmt(s.fp_total)}건` : ""}${s.ok_total ? ` · 개인정보 맞음 확인 ${fmt(s.ok_total)}건` : ""} — 내용은 엑셀 '조치 이력' 시트에 남습니다.</span></li>`);
   if (s.masked_total) out.push(`<li><span class="lab info">가려진 값</span><span>이미 가려진 값 ${fmt(s.masked_total)}건은 조치 완료로 보고 검출 건수에서 뺐습니다.</span></li>`);
-  return out.join("");
+  // 급한 것(빨간 표지) 먼저 세 가지만 보이고 나머지는 접음 — 접힌 것의 이름은 보이게 해 놓치지 않게 (D-200)
+  const urgent = out.filter((h) => h.startsWith('<li><span class="lab">')), rest = out.filter((h) => !h.startsWith('<li><span class="lab">'));
+  const all = [...urgent, ...rest];
+  if (all.length <= NS_SHOW + 1) return `<ul>${all.join("")}</ul>`;
+  const labs = all.slice(NS_SHOW).map((h) => (/<span class="lab[^"]*">([^<]*)</.exec(h) || [])[1]).filter(Boolean);
+  return `<ul>${all.slice(0, NS_SHOW).join("")}</ul><details class="nsmore" ${S.nsOpen ? "open" : ""}><summary>그 밖의 안내 ${fmt(labs.length)}개 <span class="muted small">${labs.join(" · ")}</span></summary><ul>${all.slice(NS_SHOW).join("")}</ul></details>`;
 }
+const NS_SHOW = 3;
 function bindNextSteps() {
   document.querySelectorAll("[data-ns]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); runNextStep(b.dataset.ns); }));
+  const d = document.querySelector(".nsmore"); if (d) d.ontoggle = () => { S.nsOpen = d.open; };
 }
 function showOnly(label, files) {
   S.listOnly = { label, idx: new Set(files.map((f) => f.index)) };
@@ -891,7 +934,7 @@ async function renderSummaryPane() {
   const runKey = `${s.started_at}|${s.restored_at || ""}`;    // 같은 검사 결과면 조치 뒤 요약이 새로 와도 고른 위험도 유지
   if (S.sumRisk === undefined || S.sumRiskFor !== runKey) { S.sumRisk = lowN && hasABC ? "ABC" : ""; S.sumRiskFor = runKey; }
   S.pane.risk = S.sumRisk;
-  $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong><ul>${nextSteps(s)}</ul></div>
+  $("pane").innerHTML = `<div class="callout"><strong>다음에 할 일</strong>${nextSteps(s)}</div>
     ${s.by_type.length ? `<div><h2>항목별 건수 <span class="muted small">— 누르면 그 항목의 발견 위치만 봅니다</span></h2>${typeChips(s.by_type, "")}</div>` : ""}
     <div class="tbl all"><div class="row wrap" style="padding:10px 14px;border-bottom:1px solid var(--line);row-gap:6px"><strong class="grow" style="white-space:nowrap">위험도 높은 발견 위치</strong>
       <span class="muted small" id="sumNote"></span>
@@ -1017,7 +1060,7 @@ function riskName(x) {
 }
 // 발견 위치를 파일별로 묶어 그림 (D-118 ⑤): 파일마다 머리줄 하나 — [파일 위치]·[파일 열기]·[결과 상세]·[조치 ▾]는 여기에만 (D-119·D-120)
 function fileHeadHtml(fi, shown) {
-  const f = S.files.find((y) => y.index === fi) || {};
+  const f = fileOf(fi) || {};
   const types = Object.entries(f.counts || {}).filter((e) => e[1] > 0)
     .sort((a, b) => typeCat(a[0]).localeCompare(typeCat(b[0])) || b[1] - a[1]).slice(0, 3)     // 위험도 높은 항목 먼저 (D-119 A3)
     .map(([t, n]) => `${esc((S.info.catalog.find((c) => c.id === t) || {}).name || t)} ${fmt(n)}`).join(" · ");
@@ -1047,7 +1090,7 @@ function rowsHtml(items, all, byFile, st, perFile) {
   return html + (open ? moreNote(st.lastFi) + "</div>" : "");
   // 펼친 파일 맨 아래: 위험도 높은 몇 줄만 보였으면 나머지는 [결과 상세]로 (머리줄에서 옮김, 0.5.27)
   function moreNote(fi) {
-    const n = counts[fi] || 0, f = S.files.find((y) => y.index === fi) || {};
+    const n = counts[fi] || 0, f = fileOf(fi) || {};
     return perFile && f.total > n ? `<div class="fmore muted small">위험도 높은 ${fmt(n)}줄까지만 보임 — 나머지 ${fmt(f.total - n)}건은 <button class="link" data-gofile="${fi}">결과 상세</button>에서</div>` : "";
   }
 }
@@ -1055,7 +1098,7 @@ function rowHtml(x, all, inGroup) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
   // 이 파일의 같은 항목 수 (3차 검토 ①: 'IP 주소 모두 오탐'처럼 항목 단위로 한꺼번에) — 2건 이상일 때만 단추
-  const ff = S.files.find((y) => y.index === x.file_index), nType = ff ? (ff.counts || {})[x.type_id] || 0 : 0;
+  const ff = fileOf(x.file_index), nType = ff ? (ff.counts || {})[x.type_id] || 0 : 0;
   const nTypeAll = nType + (ff ? (ff.fp_types || {})[x.type_id] || 0 : 0);   // '맞음'은 오탐 처리한 것도 바꿈 (D-127 N-1)
   const tn = esc(x.type_name || "");
   const fpBtns = !x.fp && x.seq !== undefined ? `<div class="acts">
@@ -1281,7 +1324,7 @@ async function renderAllPane() {
 }
 
 async function renderFilePane(index) {
-  const f = S.files.find((x) => x.index === index);
+  const f = fileOf(index);
   if (!f) { S.sel = "summary"; return renderPane(); }
   const st = { detected: "검출", need_check: "확인 필요", cannot: "검사 못함", clean: "미검출", excepted: "예외", removed: "조치 완료" }[f.status] || "";   // 3차 검토 B-1
   const tags = (f.is_pii_file ? `<span class="tag warn" title="${esc(f.pii_file_reason || "")}">개인정보파일 가능성</span>` : "") +
@@ -1366,7 +1409,7 @@ function pickTargets(all, pii) {
   return c && c.checked ? pii : all;
 }
 async function confirmAction(action, indices) {
-  const files = indices.map((i) => S.files.find((f) => f.index === i)).filter(Boolean);
+  const files = indices.map((i) => fileOf(i)).filter(Boolean);
   if (!files.length) return;
   if (action === "encrypt") return confirmEncrypt(files);
   const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
@@ -1406,7 +1449,7 @@ async function confirmAction(action, indices) {
 }
 $("btnSelAct").onclick = (e) => {
   e.stopPropagation();
-  const anyExc = [...S.picked].some((i) => (S.files.find((f) => f.index === i) || {}).status === "excepted");
+  const anyExc = [...S.picked].some((i) => (fileOf(i) || {}).status === "excepted");
   $("selActMenu").innerHTML = actionMenu(false) + (anyExc ? `<button role="menuitem" data-act="unexcept">${ACT.unexcept[0]}</button>` : "");
   toggleMenu("btnSelAct", "selActMenu");
 };
@@ -1497,11 +1540,11 @@ function rowOf(fi, seq) { return (S.rows || []).concat(S.pageRows || []).find((r
 function typeName0(fi, seq) { const r = rowOf(fi, seq); return r ? r.type_name : "같은 항목"; }
 function typeCount0(fi, seq, withFp) {
   // 오탐: 아직 오탐이 아닌 검출 수, 맞음: 오탐 처리한 것까지 (D-127 N-1 — 오탐을 맞음으로 바꿀 때 '0건'으로 보이던 것)
-  const f = S.files.find((y) => y.index === fi), r = rowOf(fi, seq);
+  const f = fileOf(fi), r = rowOf(fi, seq);
   if (!f || !r) return 0;
   return ((f.counts || {})[r.type_id] || 0) + (withFp ? (f.fp_types || {})[r.type_id] || 0 : 0);
 }
-function fileName0(fi) { return (S.files.find((y) => y.index === fi) || {}).name || ""; }
+function fileName0(fi) { return (fileOf(fi) || {}).name || ""; }
 function confirmFp(scope, fi, seq) {
   const tname = typeName0(fi, seq);
   const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두"

@@ -152,12 +152,12 @@ code, .mono { font-family: Consolas, "D2Coding", var(--font); }
 @media (prefers-reduced-motion: reduce) { .pf-live { animation: none; } }
 .took { color: var(--accent); font-weight: 600; }
 
-.summarybar { flex: none; display: flex; align-items: center; gap: 22px; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.summarybar { flex: none; display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; padding: 7px 20px; border-bottom: 1px solid var(--line); }
 .save-group { display: flex; gap: 8px; align-items: center; flex: none; margin-left: auto; }   /* 결과 저장·요약 보고서는 늘 나란히 (2026-12-01) */
-.headline { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 240px;   /* 줄 바꿈 판단은 240px 기준 → 저장 버튼이 아래로 내려가지 않게 (2026-12-01) */ } .headline #sEyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .headline strong { font-size: 16px; }
+.headline { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 230px;   /* 줄 바꿈 판단은 230px 기준 → 저장 버튼이 아래로 내려가지 않게 (2026-12-01) */ } .headline #sEyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .headline strong { font-size: 16px; }
 .kpis { display: flex; gap: 8px; flex-wrap: wrap; }
-.kpi { min-width: 92px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; }
-.kpi span { display: block; font-size: 12px; color: var(--muted); } .kpi b { display: block; font-size: 18px; }
+.kpi { min-width: 0; padding: 3px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; }
+.kpi span { display: block; font-size: 12px; color: var(--muted); } .kpi b { display: block; font-size: 16px; }
 .kpi.danger b { color: var(--danger); } .kpi.warn b { color: var(--warn); } .kpi.info b { color: var(--info); } .kpi.muted b { color: var(--muted); }
 button.kpi:hover, .kpi.ksplit:hover { border-color: var(--accent); }
 .kpi.go, .kpi .kgo { cursor: pointer; }                                  /* 누르면 목록으로 (D-86) */
@@ -332,7 +332,8 @@ table.plain th { color: var(--muted); }
 /* 좁은 창: 요약 막대를 한 줄로 — 요약 칸은 작게, 저장 단추는 오른쪽 (D-119 A2) */
 @media (max-width: 1180px) {
   .summarybar { gap: 10px 14px; padding: 8px 14px; }
-  .headline { flex-basis: 180px; } .headline strong { font-size: 15px; }
+  .headline { flex-basis: 150px; } .kpi.static { display: none; }   /* 좁으면 누를 수 없는 '가려진 값' 칸은 숨김 — '다음에 할 일'에도 나옴 */
+  .headline strong { font-size: 15px; }
   .kpis { gap: 4px; }
   .kpi { min-width: 0; padding: 3px 7px; }
   .kpi span { font-size: 12px; white-space: nowrap; }
@@ -431,3 +432,21 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 @media (max-width: 1180px) { .fhead { flex-wrap: wrap; } .fhead .fh-name { max-width: none; } }
 .filters-wrap { padding: 8px 14px; }
 .filters-wrap.sticky { position: sticky; top: -16px; z-index: 6; background: var(--surface); border-bottom: 1px solid var(--line); }   /* 요약 거름 상자 고정 (D-123 ⑦) */
+
+/* 결과 줄이 더 보이게 (D-200) */
+.subline { display: flex; gap: 8px; min-width: 0; } .subline .took { flex: none; } .subline #sEyebrow { min-width: 0; }
+.kgrid .kpi { padding: 6px 12px; }
+.nsmore { margin-top: 8px; } .nsmore summary { cursor: pointer; font-weight: 600; }
+.hits-head { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.hit { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--line); background: var(--surface); text-align: left; }
+.hit:last-child { border-bottom: 0; } .hit:hover { background: var(--surface2); }
+.hit .hn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.riskpill.risk-c { background: var(--surface2); color: var(--muted); }
+/* 높이가 낮은 창: 위쪽 쪽 번호는 숨기고(아래쪽에 있음) 항목 단추는 한 줄로 밀어 봄 */
+@media (max-height: 780px) {
+  #pgTop { display: none; }
+  .pane { gap: 8px; padding-top: 10px; }
+  .pane .tchips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; } .pane .tchips button { flex: none; }
+  .updbar { flex-wrap: nowrap; padding-top: 4px; padding-bottom: 4px; }
+  .topbar { min-height: 0; padding-top: 4px; padding-bottom: 4px; }
+}
