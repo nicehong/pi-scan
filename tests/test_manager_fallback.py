@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -206,7 +207,29 @@ def _make_slow_zip(path: str, members: int = 75, lines_per_member: int = 420, ta
         fh.write(buf.getvalue())
 
 
-class ManagerFallbackTest(unittest.TestCase):
+class _ScanCleanup(unittest.TestCase):
+    """시험이 중간에 실패해도 시작한 검사를 모두 끝낸다. 일시 중지로 남은 작업자를 기다리느라 시험 프로그램이
+    끝나지 않아 자동 시험이 30분 제한까지 멈췄음 (PR #1)."""
+
+    def run(self, result=None):
+        started = []
+        real = Scanner.start
+
+        def start(sc, *a, **k):
+            started.append(sc)
+            return real(sc, *a, **k)
+
+        with mock.patch.object(Scanner, "start", start):
+            try:
+                return super().run(result)
+            finally:
+                for sc in started:
+                    if sc.running:
+                        sc.cancel()
+                        sc.wait(30)
+
+
+class ManagerFallbackTest(_ScanCleanup):
     def setUp(self):
         self.d = tempfile.mkdtemp()
 
@@ -310,6 +333,7 @@ class ManagerFallbackTest(unittest.TestCase):
         self.assertFalse(chk())
         self.assertIsNone(fp2.box)
 
+    @mock.patch("pii.partscan.plan", new=lambda *a, **k: None)      # 끝난 파일 수를 세므로 나눠 검사하지 않게
     def test_blocked_pause_finishes_only_active_files_and_matches_ui_states(self):
         """연결이 막힌 상태에서 일시 중지하면 읽던 파일만 끝까지 검사되고 새 파일은 시작되지 않으며,
         멈추는 중(pause_settling > 0) → 일시 중지됨(pause_settling == 0) 상태가 실제와 일치한다."""
@@ -401,7 +425,7 @@ class ManagerFallbackTest(unittest.TestCase):
         self.assertEqual(sc.state, "cancelled")
 
 
-class NormalModeRegressionTest(unittest.TestCase):
+class NormalModeRegressionTest(_ScanCleanup):
     """정상 환경에서 진행 막대·파일 중간 일시 중지·멈춘 자리 이어서 검사·큰 파일 분할·단일 작업자가 그대로 동작하는지 확인."""
 
     def setUp(self):
@@ -481,6 +505,9 @@ class NormalModeRegressionTest(unittest.TestCase):
 
         old_appdata = os.environ.get("APPDATA")
         os.environ["APPDATA"] = os.path.join(self.d, "appdata")
+        # 큰 압축은 부분으로 나눠 검사하고 그때는 '멈춘 자리'를 남기지 않으므로(원래 동작), 여기서는 나누지 않게 함
+        no_split = mock.patch("pii.partscan.plan", return_value=None)
+        no_split.start()
         try:
             opts = dict(cfg.defaults(), workers=2, keep_last_result=True, reuse_unchanged=True)
             cfg.save(opts)
@@ -513,11 +540,12 @@ class NormalModeRegressionTest(unittest.TestCase):
             self.assertTrue(any(f.get("resumed") for f in b._scanner.files))
             self.assertEqual(_finding_sig(b._scanner.files), want)
         finally:
+            no_split.stop()
             if old_appdata is not None:
                 os.environ["APPDATA"] = old_appdata
 
 
-class PauseAutosaveTest(unittest.TestCase):
+class PauseAutosaveTest(_ScanCleanup):
     """일시 중지 중 읽던 파일이 모두 멈춘 시점의 1회 추가 보관 및 대용량 반복 저장 방지 시험."""
 
     def setUp(self):
@@ -532,7 +560,6 @@ class PauseAutosaveTest(unittest.TestCase):
 
     def test_saves_once_when_all_workers_settle_without_repeating_per_file_and_keeps_periodic(self):
         import app
-        from unittest import mock
         from pii import session_store
 
         opts = dict(cfg.defaults(), workers=3, keep_last_result=True)
@@ -631,6 +658,7 @@ class PauseAutosaveTest(unittest.TestCase):
         finally:
             stop_ev.set()
 
+    @mock.patch("pii.partscan.plan", new=lambda *a, **k: None)      # 끝난 파일 수를 세므로 나눠 검사하지 않게
     def test_blocked_pause_and_crash_resume_reuses_all_settled_files(self):
         import app
         from pii import session_store
