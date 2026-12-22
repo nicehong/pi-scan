@@ -12,7 +12,7 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, build_row, has_pii_cells, is_ole, merge_header_rows, norm_header
+from .base import CannotScan, Segment, banner_header_rows, build_row, has_pii_cells, is_ole, merge_header_rows, norm_header
 
 PHONE_NUM = re.compile(r"1[016789]\d{8}")
 RESTORE_NOTE = "엑셀 숫자형에서 앞 0 복원"
@@ -71,7 +71,7 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
             header_row = rnum
             if _looks_header(strs):
                 headers = {i: norm_header(s) for i, s in enumerate(strs) if s.strip()}
-                top_strs = strs
+            top_strs = strs
             suf_cache.clear()
             hdr_cache.clear()
             hlow_cache.clear()
@@ -80,6 +80,15 @@ def _rows_to_segments(sheet: str, rows, rid_start: int):
             merged = merge_header_rows(top_strs, strs) if _looks_header(strs) else None
             if merged is not None:                 # 두 줄 머리 행 (D-146)
                 headers = {i: h for i, h in enumerate(merged) if h}
+                header_row = rnum
+                suf_cache.clear()
+                hdr_cache.clear()
+                hlow_cache.clear()
+        elif second is None:
+            second = rnum
+            top = top_strs + [""] * (len(strs) - len(top_strs))
+            if banner_header_rows(top, strs) and _looks_header(strs):     # 첫 줄은 표 제목, 둘째 줄이 열 제목 (D-194 보완)
+                headers = {i: norm_header(s) for i, s in enumerate(strs) if s.strip()}
                 header_row = rnum
                 suf_cache.clear()
                 hdr_cache.clear()
