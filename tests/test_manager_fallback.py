@@ -456,11 +456,170 @@ class NormalModeRegressionTest(unittest.TestCase):
             b = app.Api("browser")
             self.assertTrue(b.resume_last(False).get("ok"))
             b._scanner.wait(120)
+            b._flush_save()
             self.assertTrue(any(f.get("resumed") for f in b._scanner.files))
             self.assertEqual(_finding_sig(b._scanner.files), want)
         finally:
             if old_appdata is not None:
                 os.environ["APPDATA"] = old_appdata
+
+
+class PauseAutosaveTest(unittest.TestCase):
+    """일시 중지 중 읽던 파일이 모두 멈춘 시점의 1회 추가 보관 및 대용량 반복 저장 방지 시험."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self._old_appdata = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = os.path.join(self.d, "appdata")
+
+    def tearDown(self):
+        if self._old_appdata is not None:
+            os.environ["APPDATA"] = self._old_appdata
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_saves_once_when_all_workers_settle_without_repeating_per_file_and_keeps_periodic(self):
+        import app
+        from unittest import mock
+        from pii import session_store
+
+        opts = dict(cfg.defaults(), workers=3, keep_last_result=True)
+        cfg.save(opts)
+        a = app.Api("browser")
+        a.AUTOSAVE_EVERY = 30.0
+        sc = a._scanner
+        sc.options = opts
+        sc.targets = [self.d]
+        sc.state = "scanning"
+
+        def fake_item(idx: int) -> dict:
+            return {
+                "path": os.path.join(self.d, f"f{idx}.txt"),
+                "name": f"f{idx}.txt",
+                "status": "detected",
+                "counts": {"mobile": 1},
+                "grade_counts": {"sure": 1, "likely": 0, "suspect": 0},
+                "findings": [],
+                "total": 1,
+            }
+
+        sc.files = [fake_item(0)]
+        sc.cur_files = [
+            {"path": os.path.join(self.d, "f1.txt"), "held": False, "queued": False},
+            {"path": os.path.join(self.d, "f2.txt"), "held": False, "queued": False},
+            {"path": os.path.join(self.d, "f3.txt"), "held": False, "queued": False},
+        ]
+        stop_ev = threading.Event()
+        sc.thread = threading.Thread(target=lambda: stop_ev.wait(20), daemon=True)
+        sc.thread.start()
+
+        saves = []
+        real_save = session_store.save
+
+        def tracked_save(snap):
+            saves.append(len(snap["files"]))
+            return real_save(snap)
+
+        try:
+            with mock.patch.object(session_store, "save", side_effect=tracked_save):
+                a._start_autosave()
+                a.pause_scan()
+                self.assertTrue(wait_until(lambda: len(saves) == 1, 5))
+                self.assertEqual(saves, [1])
+
+                # 아직 다른 작업자가 멈추는 중(pause_settling > 0)일 때 파일이 하나씩 끝나도 매번 반복 저장하지 않음
+                sc.files.append(fake_item(1))
+                sc.cur_files = sc.cur_files[1:]
+                time.sleep(1.2)
+                self.assertEqual(saves, [1])
+
+                sc.files.append(fake_item(2))
+                sc.cur_files = sc.cur_files[1:]
+                time.sleep(1.2)
+                self.assertEqual(saves, [1])
+
+                # 마지막 작업자까지 멈춘 시점(pause_settling == 0)에 30초 주기를 기다리지 않고 정확히 한 번만 추가 저장
+                sc.files.append(fake_item(3))
+                sc.cur_files = []
+                self.assertTrue(wait_until(lambda: len(saves) == 2, 5))
+                self.assertEqual(saves, [1, 4])
+                self.assertEqual(session_store.info()["files_total"], 4)
+
+                # 멈춘 상태가 유지되는 동안 추가 반복 저장 없음
+                time.sleep(1.3)
+                self.assertEqual(saves, [1, 4])
+
+                # 정해진 주기(every) 저장도 그대로 유지되는지 확인 (멈추는 중이 길어질 때 주기 도달 시 저장)
+                a.AUTOSAVE_EVERY = 1.0
+            stop_ev.set()
+            sc.thread.join(2)
+
+            # 별도 실행으로 정해진 주기 저장 유지 확인
+            saves2 = []
+            b = app.Api("browser")
+            b.AUTOSAVE_EVERY = 1.1
+            sb = b._scanner
+            sb.options = opts
+            sb.targets = [self.d]
+            sb.state = "scanning"
+            sb.files = [fake_item(10)]
+            sb.cur_files = [{"path": os.path.join(self.d, "slow.txt"), "held": False, "queued": False}]
+            stop_ev2 = threading.Event()
+            sb.thread = threading.Thread(target=lambda: stop_ev2.wait(20), daemon=True)
+            sb.thread.start()
+            with mock.patch.object(session_store, "save", side_effect=lambda snap: (saves2.append(len(snap["files"])), real_save(snap))[1]):
+                b._start_autosave()
+                b.pause_scan()
+                self.assertTrue(wait_until(lambda: len(saves2) == 1, 5))
+                sb.files.append(fake_item(11))  # 아직 slow.txt가 멈추는 중(settling == 1)
+                self.assertTrue(wait_until(lambda: len(saves2) == 2, 5))
+                self.assertEqual(saves2, [1, 2])
+            stop_ev2.set()
+            sb.thread.join(2)
+        finally:
+            stop_ev.set()
+
+    def test_blocked_pause_and_crash_resume_reuses_all_settled_files(self):
+        import app
+        from pii import session_store
+
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        with open(os.path.join(src, "00_시작확인.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-2345-6797\n")
+        for i in range(1, 6):
+            _make_slow_zip(os.path.join(src, f"보관_{i:02d}.zip"), members=75, lines_per_member=420, tag=i + 20)
+
+        opts = dict(cfg.defaults(), workers=2, keep_last_result=True, reuse_unchanged=True)
+        cfg.save(opts)
+        base = Scanner()
+        base.start([src], dict(opts, workers=1, reuse_unchanged=False))
+        base.wait(120)
+        want = _finding_sig(base.files)
+
+        with simulate_worker_manager_block(fail_first=None):
+            a = app.Api("browser")
+            a.AUTOSAVE_EVERY = 30.0  # 기본 30초 주기 그대로 두어도 멈춤 완료 직후 바로 보관되어야 함
+            a.start_scan([src], opts)
+            self.assertTrue(wait_until(lambda: len(a._scanner.files) >= 1 and a._scanner.in_progress >= 1, 30))
+            a.pause_scan()
+            self.assertTrue(wait_until(lambda: a._scanner.progress()["pause_settling"] == 0, 60))
+            settled_n = len(a._scanner.files)
+            self.assertGreaterEqual(settled_n, 2)
+            self.assertLess(settled_n, 6)
+            self.assertTrue(wait_until(lambda: (session_store.info() or {}).get("files_total") == settled_n, 5))
+
+            a._persist = lambda *x, **k: None  # 강제 종료 흉내
+            a._scanner.cancel()
+            a._scanner.wait(30)
+
+            b = app.Api("browser")
+            self.assertTrue(b.resume_last(False).get("ok"))
+            b._scanner.wait(120)
+            b._flush_save()
+
+        reused = sum(1 for f in b._scanner.files if f.get("reused"))
+        self.assertEqual(reused, settled_n)
+        self.assertEqual(_finding_sig(b._scanner.files), want)
 
 
 if __name__ == "__main__":
