@@ -127,7 +127,7 @@ def _with_worker_meta(res: dict, settings: dict) -> dict:
 def scan_file(path: str, settings: dict, control=None) -> dict:
     """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다.
     control: 같은 프로세스에서 검사할 때 일시 중지·중지를 파일 도중에도 반영하기 위한 Scanner (작업자 프로세스는 None)"""
-    if settings.get("_progress_key") and _cache.get("pause_ev") is not None and _cache["pause_ev"].is_set():
+    if settings.get("_progress_key") and _cache.get("pause_ev") is not None and _cache["pause_ev"].value:
         return _with_worker_meta({"_requeue": True, "path": path}, settings)
     t0 = time.time()
     name = os.path.basename(path)
@@ -882,10 +882,7 @@ class Scanner:
             self.pause_started = time.time()
             self.pause_event.set()
             if self._pause_ev is not None:
-                try:
-                    self._pause_ev.set()
-                except Exception:
-                    pass
+                self._pause_ev.value = 1
 
     def resume(self):
         if self.pause_event.is_set():
@@ -895,10 +892,7 @@ class Scanner:
             self.pause_started = 0.0
             self.pause_event.clear()
         if self._pause_ev is not None:
-            try:
-                self._pause_ev.clear()
-            except Exception:
-                pass
+            self._pause_ev.value = 0
 
     @property
     def paused(self) -> bool:
@@ -1163,9 +1157,8 @@ class Scanner:
                     log.warning("진행 공유 사전을 만들지 못함", exc_info=True)
                     mgr = box = box_bytes = None
                 try:
-                    pause_ev = ctx.Event()
-                    if self.pause_event.is_set() and not self.cancel_event.is_set():
-                        pause_ev.set()
+                    # 잠금 없는 공유 값: Event 는 작업자가 확인하는 순간 [중지]로 끝내지면 잠금이 남아 주 프로세스가 멈춤
+                    pause_ev = ctx.RawValue("b", int(self.pause_event.is_set() and not self.cancel_event.is_set()))
                     self._pause_ev = pause_ev
                 except Exception:
                     pause_ev = None
@@ -1300,13 +1293,7 @@ class Scanner:
             while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
                 want = bool(self.paused) and not self.cancel_event.is_set()
                 if pause_ev is not None:
-                    try:
-                        if want:
-                            pause_ev.set()
-                        else:
-                            pause_ev.clear()
-                    except Exception:
-                        pass
+                    pause_ev.value = int(want)
                 if box is not None and want != sent_pause:
                     try:
                         box[PAUSE_KEY] = want            # 작업자에게 일시 중지·계속 알림 → 읽던 자리에서 기다림 (D-104)
