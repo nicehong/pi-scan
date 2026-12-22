@@ -171,6 +171,8 @@ def _whole_word_re(k: str):
     if len(kl) == 1 and "가" <= kl <= "힣":
         # 오른쪽도 낱말 끝이거나 조사·'전화/번호'만 — '집행'·'집계'·'집합' 속 '집'은 아님 (D-182, 제미나이 검토 M-02)
         return re.compile(r"(?<![가-힣])" + re.escape(kl) + r"(?:(?![가-힣])|(?=전화|번호|주소|에서|으로|에|은|는|이|도|의))")
+    if kl in ("생년", "생일", "생년월일"):
+        return re.compile(r"(?<![발재학])" + kl)                  # '발생년월' 속 '생년' (D-194)
     if kl in _LEFT_BOUND_KW:
         return re.compile(r"(?<![가-힣])" + re.escape(kl))       # '중증질환자' 속 '환자', '일본인' 속 '본인' (D-182)
     return None
@@ -759,6 +761,92 @@ def _id13(foreign: bool):
             ev.append(kw)
         return grade, ev, mask_rrn(raw)
     return check
+
+
+# ------------------------------------------------------------------ 표의 칸·열 이름으로 거르기 (D-194, 수행사 정형데이터 결과)
+_CELL_LABEL = {
+    "rrn": re.compile(r"주민|외국인|(?<![발재학])생년|실명|개인\s*(?:식별\s*)?번호|신분|jumin|rrn|ssn|resident|reg(?:ist\w*)?_?no", re.I),
+    "card": re.compile(r"카드|결제|신용|card", re.I),
+    "driver": re.compile(r"면허|driver|licen[cs]e", re.I),
+    "passport": re.compile(r"여권|신분|passport", re.I),
+    "mobile": re.compile(r"전화|휴대|핸드폰|연락|폰|문의|팩스|국번|지역\s*번호|phone|(?<![a-z])(?:tel|hp|mobile|cell|fax)", re.I),
+    "vehicle": re.compile(r"차량|자동차|번호판|등록번호|car|vehicle", re.I),
+    "birth": re.compile(r"(?<![발재학])생(?:년|일)|출생|birth", re.I),
+    "account": re.compile(r"계좌|통장|입금|예금|환급|환불|이체|account", re.I),
+}
+_CELL_LABEL["frn"] = _CELL_LABEL["rrn"]
+_CELL_LABEL["tel"] = _CELL_LABEL["mobile"]
+_PLAIN_REG_NO = re.compile(r"^\W*등록\s*번호\W*$")          # 앞에 '사업자'·'차량' 같은 말이 없는 '등록번호' 열은 주민·외국인 번호일 수 있음
+_BARE_NO = re.compile(r"^\W*(?:식별\s*)?번호\W*$")           # 무슨 번호인지 알 수 없는 열 — 코드 열로 단정하지 않음
+_SPLIT_PART = re.compile(r"^\s*(?:(?:앞|뒤|뒷|중간|가운데|끝|국번)\s*(?:자리|번호)?|번호|년|월|일)\s*\d?\s*$")
+_GEO_HDR = re.compile(r"위도|경도|좌표|지오메트리|^\W*(?:형상|도형)\W*$|공간\s*정보|(?<![a-z])(?:lat|lon|lng|latitude|longitude|geom|geometry|wkt)(?![a-z])", re.I)
+_CODE_HDR = re.compile(r"아이디|코드|번호|순번|식별자|년월|연월|일자|일시|날짜|년도|연도|금액|수량|면적|길이|너비|높이|중량|건수|합계|"
+                       r"(?-i:I[Dd](?![a-z]))|(?<![A-Za-z])(?:id|key|seq|code|cd|no|sn|idx)(?![A-Za-z])", re.I)
+_ACCT_CODE_HDR = re.compile(r"사업자|등록\s*번호|코드|고유\s*번호|(?<![A-Za-z])ID(?![A-Za-z])", re.I)
+_CELL_TYPES = frozenset(("rrn", "frn", "card", "driver", "mobile", "tel", "vehicle", "birth"))
+_FRACTION_TYPES = frozenset(("rrn", "frn", "card", "driver", "mobile", "account"))
+_CODE_TYPES = frozenset(("rrn", "frn", "card", "passport"))
+_COLUMN_TYPES = _CELL_TYPES | _FRACTION_TYPES | _CODE_TYPES
+
+def _labeled_hdr(tid: str, h: str) -> bool:
+    return (bool(_CELL_LABEL[tid].search(h)) or (tid in ("rrn", "frn") and _PLAIN_REG_NO.match(h) is not None)
+            or (tid in _CODE_TYPES and _BARE_NO.match(h) is not None))
+
+
+def _column_why(ctx, tid: str, m, has_cells: bool):
+    """(뺀 사유, '의심'으로 낮추는 사유). 여러 칸에 걸친 번호, 소수점 아래 숫자, 좌표·코드·ID 열의 붙임 숫자를 가려낸다."""
+    raw, s = m.group(0), m.start()
+    tab, plain = "\t" in raw, raw.isdigit()
+    if not tab and not plain and tid not in ("passport", "account"):
+        return None, None
+    hdr = ctx.header(s)
+    if tab and tid in _CELL_TYPES:
+        # 서로 다른 칸의 숫자를 이어 붙인 것 — '차체길이·너비·높이·중량' 4칸이 카드번호, '경기'+숫자 칸이 면허번호가 됐음
+        # 번호를 나눠 적은 열('휴대전화1·2·3', '주민번호 앞·뒤')은 열 이름이 맞으므로 그대로 찾는다
+        if has_cells and hdr:
+            parts, at = [], s
+            for piece in raw.split("\t")[:-1]:
+                at += len(piece) + 1
+                parts.append(ctx.header(at))
+            if _labeled_hdr(tid, hdr) and all(not h or _SPLIT_PART.match(h) or _labeled_hdr(tid, h) for h in parts):
+                return None, None
+            if not (_SPLIT_PART.match(hdr) and all(not h or _SPLIT_PART.match(h) for h in parts)):
+                return "서로 다른 칸의 숫자를 이어 붙인 것", None
+        before = ctx.text[max(0, s - 25):s] + " " + ctx.near
+        if _labeled_hdr(tid, before):
+            return None, None
+        d = digits(raw)
+        if (tid == "mobile" and d.startswith("010")) or (tid == "rrn" and rrn_checksum(d)) or (tid == "frn" and frn_checksum(d)):
+            return None, "여러 칸에 나뉜 숫자"
+        return "서로 다른 칸의 숫자를 이어 붙인 것", None
+    if not plain:
+        if tid == "passport" and hdr and not _labeled_hdr(tid, hdr) and _CODE_HDR.search(hdr):
+            return "코드·ID 열의 값", None
+        if tid == "account" and hdr and _ACCT_CODE_HDR.search(hdr) and not _labeled_hdr(tid, hdr):
+            return "사업자번호·코드 열의 값", None
+        return None, None
+    if tid in _FRACTION_TYPES and s >= 2 and ctx.text[s - 1] == "." and ctx.text[s - 2].isdigit():
+        # 소수점 아래 숫자 — 위도 '37.8801011234567'. '1.01023456789'처럼 줄 앞 차례 번호는 그대로
+        a = s - 2
+        while a > 0 and ctx.text[a - 1].isdigit():
+            a -= 1
+        head = ctx.text[a:s - 1]
+        listed = not hdr and not ctx.text[:a].strip() and len(head) <= 2 and not (len(head) == 2 and "33" <= head <= "39")
+        if not listed and not _CELL_LABEL[tid].search(hdr or ctx.text[max(0, a - 15):a]):
+            return "소수점 아래 숫자", None
+    if hdr and tid in _FRACTION_TYPES and _GEO_HDR.search(hdr) and not _labeled_hdr(tid, hdr):
+        return "좌표 열의 숫자", None
+    if hdr and tid == "account" and _ACCT_CODE_HDR.search(hdr) and not _labeled_hdr(tid, hdr):
+        return "사업자번호·코드 열의 값", None
+    if hdr and tid in _CODE_TYPES and _CODE_HDR.search(hdr) and not _labeled_hdr(tid, hdr):
+        if tid in ("rrn", "frn"):
+            # 검증번호가 맞거나 검증번호가 없는 새 체계(2020.10 이후 출생)는 지우지 않고 '의심'으로 (사용자 승인 2026-12-22, D-157)
+            d = digits(raw)
+            birth = _birth_from_rrn(d)
+            if (frn_checksum(d) if tid == "frn" else rrn_checksum(d)) or (birth and birth >= RRN_NEW_SCHEME):
+                return None, "코드·ID 열의 값 — 우연히 맞은 번호일 수 있음"
+        return "코드·ID 열의 값", None
+    return None, None
 
 
 def _luhn(d: str) -> bool:
@@ -1393,7 +1481,8 @@ BIRTH_KW = ("생년월일", "생일", "출생", "생년", "DOB", "birth")
 # 생일이 아닌 날짜 표지 — 값에 생년월일 표지보다 더 가까우면 그 날짜는 생년월일이 아님 (D-163, 공개 엔진 2곳)
 _NOT_BIRTH = re.compile(r"발급일|발행일|입사일|퇴사일|가입일|접수일|시행일|등록일|작성일|신청일|계약일|만료일|유효기간|제조일|처리일|방문일|결제일|"
                         r"납부일|변경일|수정일|발령일|입학일|졸업일|기준일|issue|expir|join", re.I)
-_BIRTH_KW_RE = re.compile(r"생년월일|생일|출생|생년|(?<![a-z])dob(?![a-z])|birth", re.I)
+# '발생일자'·'발생년월일'·'재생일시' 속 '생일'·'생년'은 생일이 아님 (D-194, 수행사 정형데이터 생년월일 142,369건 중 106,235건)
+_BIRTH_KW_RE = re.compile(r"(?<![발재학])(?:생년월일|생일|생년)|출생|(?<![a-z])dob(?![a-z])|birth", re.I)
 
 
 _CUTOFF_AFTER = re.compile(r"\s?(?:이전|이후|전에|전까지|후에|전부터|부터|까지|현재|당시|기준|전\s?(?:출생|태어))")
@@ -2213,6 +2302,10 @@ _PW_CELL = re.compile(r"\S{4,64}")
 _MASK_DOTS = re.compile(r"[*●•]+")
 _OTHER_ID_CELL = re.compile(r"[A-Za-z0-9-]{6,14}")
 OTHER_ID_HEADER = re.compile("|".join(OTHER_ID_KW))
+# '시군구이름'·'정류장이름'처럼 곳의 이름 열 — '고양시'·'남양주'를 사람 이름으로 봤음 (D-194). '시설이름 및 담당자명'처럼 사람 낱말이 함께 있으면 그대로
+_PLACE_HEADER = re.compile(r"(?:시도|시군구|시군|구군|자치구|읍면동|읍면|행정동|법정동|행정구역|관할구역|정류장|정류소|노선|도로|시설|장소|건물|공원|"
+                           r"지사|하천|항만|(?:지하철|전철|철도)\s*역)\s*이름$|^(?:시|군|구|동|읍|면|리|산|강|역)\s*이름$")
+_PERSON_IN_HEADER = re.compile(r"성명|담당자|대표자|보호자|신청인|고객|예금주|수령인|환자")
 _HDR_KIND: dict[str, str] = {}
 
 
@@ -2220,7 +2313,8 @@ def _header_kind(hdr: str) -> str:
     """열 제목 종류 캐시(D-132): 같은 열 제목이 수십만 행 이어질 때 정규식 3개를 매 칸마다 돌리지 않는다."""
     kind = _HDR_KIND.get(hdr)
     if kind is None:
-        if NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr):
+        if (NAME_HEADER.search(hdr) and not NOT_PERSON_HEADER.search(hdr)
+                and not (_PLACE_HEADER.search(hdr.strip()) and not _PERSON_IN_HEADER.search(hdr))):
             kind = "name"
         elif PASSWORD_HEADER.search(hdr) and not NOT_PASSWORD_HEADER.search(hdr):
             kind = "password"
@@ -2668,6 +2762,14 @@ class Detector:
                         rej[0] = True
                         continue
                     grade, ev, masked = r
+                    if t.id in _COLUMN_TYPES:                # 형식·검증까지 맞은 후보만 (속도)
+                        why, low_why = _column_why(ctx, t.id, m, bool(cells))
+                        if why:
+                            rej[0] = True
+                            _drop(ctx, why)
+                            continue
+                        if low_why:
+                            grade, ev = "suspect", list(ev) + [low_why]
                     s, e = m.span(t.group)
                     cands.append((GRADE_ORDER[grade], -t.rank, -(e - s), t.id, s, e, grade, ev, masked))
         # 줄 전체가 이름이고 바로 앞 줄(두 글자 이름) 또는 앞 두 줄 안(세·네 글자)에 직위어가 있으면 성명 (D-36)
