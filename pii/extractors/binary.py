@@ -816,7 +816,8 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
     page, seen, paged = 1, False, False
     decided = False             # 문서 첫 줄에 '쪽의 첫 줄' 표시가 있어야 쪽 정보가 있는 파일 (실제 한글 2005 등은 없음)
     top_page = 1
-    pending = None              # [문단 번호, 글자, 칸 번호 표, 쪽 표시, 본문 문단인지]
+    host = 0
+    pending = None              # [문단 번호, 글자, 칸 번호 표, 쪽 표시, 본문 문단인지, 든 표(본문 문단이면 -1)]
 
     from .pages import PageEstimator
     est = PageEstimator("hwp")      # 줄 배치 정보가 없는 파일용 '약 N쪽' (D-55) — 있는 파일은 정확한 쪽을 쓴다
@@ -825,14 +826,14 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
         nonlocal rid
         if pending is None:
             return None
-        n, t, _idx, marks, _top = pending
+        n, t, _idx, marks, _top, tbl = pending
         approx = est.paragraph(t) if t.strip() else (est.empty() or None)
         if not t.strip():
             return None
         rid += 1
         if paged:
-            return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks)
-        return Segment(f"{n}번째 문단", t, rid, "문단", pages=approx, pages_approx=True)
+            return Segment(f"{n}번째 문단", t, rid, "문단", pages=marks, tbl=tbl)
+        return Segment(f"{n}번째 문단", t, rid, "문단", pages=approx, pages_approx=True, tbl=tbl)
 
     total = sum(len(x) for x in sections)
     for raw in sections:
@@ -856,7 +857,8 @@ def hwp_segments_from_sections(sections: list[bytes], compressed: bool):
                 top = level == 0
                 if top:
                     top_page = page
-                pending = [pno, "", [], [(0, page if top else top_page)], top]
+                    host = pno                       # 표가 든 본문 문단 — 한 문단에 나란히 놓인 표들은 한 묶음 (D-207)
+                pending = [pno, "", [], [(0, page if top else top_page)], top, -1 if top else host]
             elif tag == HWPTAG_PARA_TEXT and pending is not None:
                 pending[1], pending[2] = hwp_para_text_map(body)
             elif tag == HWPTAG_PARA_LINE_SEG and pending is not None and pending[4]:

@@ -46,7 +46,7 @@ _FW = {ord("０") + i: ord("0") + i for i in range(10)}
 _FW.update({ord("Ａ") + i: ord("A") + i for i in range(26)})
 _FW.update({ord("ａ") + i: ord("a") + i for i in range(26)})
 _FW.update({ord(c): ord("-") for c in "－‐‑‒–—―\u2212\ufe63\u00ad"})     # 빼기 기호·작은 붙임표·소프트 하이픈 (D-163)
-_FW.update({ord(c): ord(" ") for c in "\u200b\u200c\u2060\ufeff"})        # 보이지 않는 글자는 빈칸으로 — 길이 유지 (D-163)
+_FW.update({ord(c): ord(" ") for c in "\u200b\u200c\u200e\u200f\u2060\ufeff\ufffe\uffff"})   # 보이지 않는 글자는 빈칸으로 — 길이 유지 (D-163, PDF 의 U+FFFE 는 D-207)
 _FW.update({ord("＠"): ord("@"), ord("．"): ord("."), ord("："): ord(":"), ord("（"): ord("("), ord("）"): ord(")"),
             ord("　"): ord(" "), ord("\xa0"): ord(" ")})
 
@@ -57,10 +57,15 @@ _FW_ANY = re.compile("[" + "".join(re.escape(chr(k)) for k in sorted(_FW)) + "]"
 _MIDDOT_IN_NUM = re.compile(r"(?<=\d)[·ㆍ・∙•‧](?=\d)")
 
 
+_PDF_EOL_HYPHEN = re.compile(r"(?<=\d)\ufffe(?=[ \t\r]*(?:\n|$))")
+
+
 def normalize(text: str) -> str:
     """전각 숫자·영문·기호를 반각으로. 바꿀 글자가 없으면 그대로(대부분의 줄 — 행마다 5µs → 0.4µs, 11번 속도).
     숫자 사이 가운뎃점(010·2345·6789)은 붙임표로 — 글자 수는 그대로 (D-163)."""
     if _FW_ANY.search(text):
+        if "\ufffe" in text:                       # PDF 읽기 도구는 줄 끝 붙임표를 U+FFFE 로 줌 — 숫자 뒤 줄 끝이면 붙임표로, 나머지는 빈칸
+            text = _PDF_EOL_HYPHEN.sub("-", text)
         text = text.translate(_FW)
     if "·" in text or "ㆍ" in text or "・" in text or "∙" in text or "•" in text or "‧" in text:
         text = _MIDDOT_IN_NUM.sub("-", text)
@@ -293,12 +298,12 @@ def _url_path(ctx, m) -> Optional[str]:
 # 작성 예로 든 값은 개인정보가 아니다. '공예시장' 같은 낱말 속 '예시'·'(예산'·이메일 도메인 'example.com' 은 빼고, '작성예시'·'기재예시' 는 넣음
 EXAMPLE_WORD = re.compile(
     r"(?:(?<![가-힣])|(?<=작성)|(?<=기재)|(?<=입력)|(?<=표기)|(?<=활용)|(?<=적용)|(?<=부여)|(?<=작성\s))예시"
-    r"|(?<![가-힣])예제|(?<![가-힣])샘플"
+    r"|(?<![가-힣])예제|(?<![가-힣])샘플|(?<![가-힣])(?:작성|기재|입력)례(?=\s*[:：)\]〉>])|\(\s*ex\s*[.:：]"
     r"|(?<![\w@./-])(?:example|sample)\s*[:：]|(?<![\w@./-])ex\s*\)|(?<![\w@./-])e\.g\.(?![A-Za-z0-9])"
     r"|\(\s*예\s*[:：]|(?:^|(?<=\s))예\s*(?:\)|[:：](?=\s|$))",      # '예)홍길동(…)' 처럼 붙여 쓴 것도 (D-192)
     re.I)
 # '예시'·'예제'·'샘플' 바로 뒤 한글이 조사·'문/값/란' 이 아니면 다른 낱말 — 이름 '예시원'·'샘플링' (D-182, 제미나이 검토 H-03)
-_EX_QUICK = re.compile(r"예|샘|e\.g|ex|sample", re.I)
+_EX_QUICK = re.compile(r"예|샘|e\.g|ex|sample|[성재력]례", re.I)
 _EXAMPLE_TAIL_OK = set("를는은와과로의에이가도만문값란입임처")
 EXAMPLE_HEAD_MAX = 30          # 이 길이 이하의 줄에 예시 표지가 있으면 제목 줄로 보고 다음 몇 줄에도 적용 (scanner)
 _EXAMPLE_NOUN = re.compile(r"자료|표|안(?![가-힣])")          # '예시자료:'·'예시표'·'예시안' (D-192)
@@ -313,7 +318,18 @@ def _example_word_in(text: str, a: int = 0, b: Optional[int] = None) -> bool:
         if w[-1] in "시제플" and m.end() < len(text) and "가" <= text[m.end()] <= "힣" and text[m.end()] not in _EXAMPLE_TAIL_OK \
                 and _EXAMPLE_NOUN.match(text, m.end()) is None:
             continue
+        if w[0] == "(" and _paren_closed(text, m.end(), b):
+            continue                                  # '(예 : 2020-01-01), 주민번호 …' — 예시 괄호가 닫힌 뒤의 값은 예시가 아님 (D-207)
         return True
+    return False
+
+
+def _paren_closed(text: str, a: int, b: int) -> bool:
+    depth = 1
+    for c in text[a:b]:
+        depth += (c == "(") - (c == ")")
+        if depth == 0:
+            return True
     return False
 
 
@@ -322,6 +338,17 @@ def example_heading(line: str) -> bool:
     '작성예시: 010-0000-0000' 처럼 값이 함께 든 줄은 그 줄만 예시이고 제목이 아님 (D-182, H-04)"""
     s = line.strip()
     return 0 < len(s) <= EXAMPLE_HEAD_MAX and _INLINE_VALUE.search(s) is None and _example_word_in(s)
+
+
+# 표·그림 제목으로 쓴 예시: '< (예시) 개인식별정보 가명처리 방법 >'·'[작성 예시]'·'표 3. 가명처리 예시' (D-207).
+# '예시를 참고하여 작성하세요' 처럼 뒤에 실제로 채울 양식이 오는 안내는 아님
+_EX_TITLE = re.compile(r"[<〈《\[【(「『].*[>〉》\]】)」』]|[(\[<〈【]\s*예시\s*\d*\s*[)\]>〉】].*|.*예시(?:\s*\d+)?")
+_EX_NOT_TITLE = re.compile(r"참고|참조|따라|바랍|주세요|하세요|하십|보고\s|같이|처럼")
+
+
+def example_title(line: str) -> bool:
+    s = line.strip()
+    return example_heading(s) and _EX_TITLE.fullmatch(s) is not None and _EX_NOT_TITLE.search(s) is None
 
 
 def example_context(text: str, s: int, e: int, before: int = 40) -> bool:
@@ -517,6 +544,22 @@ CORP_TYPE_CODES = frozenset("""
 """.split())
 RRN_NEW_SCHEME = date(2020, 10, 1)     # 이 무렵부터 뒷자리 지역번호·검증번호 없이 임의번호 (주민등록법 시행규칙 제2조, 2020.10.5 개정)
 _CORP_KW = ("법인등록번호", "법인번호", "법인 등록번호", "등기번호", "법인등록")
+# 같은 표지를 글자 사이를 띄어 쓴 꼴까지('법 인 등록번호'·'법 인 등 록 번 호' — PDF 표의 양쪽 맞춤, 사용자 제보 2026-12-22, D-207)
+_CORP_LABEL = re.compile(r"법\s{0,3}인\s{0,3}(?:등\s{0,3}록(?:\s{0,3}번\s{0,3}호)?|번\s{0,3}호)|등\s{0,3}기\s{0,3}번\s{0,3}호")
+
+
+def _corp_label_end(text: str) -> int:
+    """마지막 법인 번호 표지가 끝나는 자리, 없으면 -1."""
+    if "인" not in text and "기" not in text:
+        return -1
+    end = -1
+    for x in _CORP_LABEL.finditer(text):
+        end = x.end()
+    return end
+
+
+def _has_corp_label(text: str) -> bool:
+    return _corp_label_end(text) >= 0
 
 
 def frn_checksum(d: str) -> bool:
@@ -572,7 +615,7 @@ def lot_header_line(text: str) -> bool:
     if len(text) > 160 or _LONG_NUM.search(text.replace("-", "")) or _PERSON_ID_RE.search(text):
         return False
     low = text.lower()
-    return bool(_LOT_RE.search(low) or _HDR_NEG_RE.search(low) or any(k in text for k in _CORP_KW))
+    return bool(_LOT_RE.search(low) or _HDR_NEG_RE.search(low) or _has_corp_label(text))
 
 
 def _hdr_conflict(ctx) -> bool:
@@ -596,11 +639,27 @@ def _org_record(ctx, d: str) -> bool:
     return corp_checksum(d) and bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
 
 
+def _surely_corp(ctx, m, d: str) -> bool:
+    """주민·외국인 검증식에 우연히 맞아도(법인번호 약 10개 중 1개) 법인등록번호로 보는 값 (D-207, 사용자 제보 2026-12-22).
+    넷 다 맞아야 한다: ① 앞 6자리가 등기관서·법인 종류 번호 ② 법인 검증식 맞음 ③ 법인등록번호 표지(바로 앞·열 제목·머리 줄)나
+    같은 줄·앞 줄의 법인 표기(㈜·주식회사) ④ 주민·외국인·생년 표지가 없음."""
+    if not (d[:4] in CORP_OFFICE_CODES and d[4:6] in CORP_TYPE_CODES and corp_checksum(d)):
+        return False
+    hdr = (ctx.header(m.start()) or "") + " " + (ctx.lot_hdr or "")
+    if _PERSON_NO.search(_scope_before(ctx, m)) or _PERSON_NO.search(hdr):
+        return False
+    near = ctx.text[max(0, m.start() - 20):m.start()] + " " + hdr
+    return _has_corp_label(near) or _corp_header(ctx, m) or _org_record(ctx, d)
+
+
+_PERSON_NO = re.compile(r"주민|외국인|생년|(?<![a-z])(?:rrn|frn|jumin)", re.I)
+
+
 def _frn_yields_to_corp(ctx, m) -> bool:
     """외국인 번호 모양 값을 법인등록번호로 넘기는 경우 (D-136·D-137·D-141): 값 바로 앞 20자 안에 법인 표지가 '외국인' 표지보다
     번호에 가깝게 있거나, 표의 열 제목이 '법인등록번호'. 외국인 탐지와 법인 탐지가 같은 규칙을 써야 둘 다 버리는 값이 없다 (D-150 보완)."""
     near_f = ctx.text[max(0, m.start() - 20):m.start()]
-    corp_end = max((near_f.rfind(k) + len(k) for k in _CORP_KW if k in near_f), default=-1)
+    corp_end = _corp_label_end(near_f)
     for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
     if corp_end >= 0 and corp_end > for_end:
         return True
@@ -618,6 +677,29 @@ def _ean13_kr(d: str) -> bool:
 _HYPHEN_BEFORE = re.compile(r"\d-$")
 _HYPHEN_AFTER = re.compile(r"-\d")
 _STD_CODE_BEFORE = re.compile(r"(?<![A-Za-z])(?:isbn|issn|isni|doi|e-?isbn)(?:-1[03])?(?![A-Za-z])[^\n]{0,6}$", re.I)
+
+
+# 붙여 쓴 특허·실용신안·디자인·상표 등록번호 '10-0512322-0000' → 1005123220000 (D-207, 사용자 제보 2026-12-22):
+# 권리 종류 10·20·30·40 + 7자리 + 0000. 2010년 5월 12일생 모양과 겹친다
+_IP_WORD = re.compile(r"특허|실용신안|디자인\s*등록|상표|발명|출원|patent", re.I)
+_NO_BEFORE = re.compile(r"(?<![A-Za-z])No\s*[.:]?\s*$|№\s*$", re.I)
+
+
+def _ip_right_no(ctx, m, d: str, ok: bool, birth) -> Optional[str]:
+    if not m.group(0).isdigit() or _PERSON_NO.search(_scope_before(ctx, m)) or _PERSON_NO.search(ctx.header(m.start()) or ""):
+        return None
+    before = ctx.text[max(0, m.start() - 40):m.start()]
+    word = _IP_WORD.search(before) or _IP_WORD.search(ctx.header(m.start()) or "")
+    old = birth < RRN_NEW_SCHEME
+    if d[:2] in ("10", "20", "30", "40") and d[9:12] == "000" and (word or (d[12] == "0" and not ok and old)):
+        return "특허·상표 등 등록번호(권리 종류 + 7자리 + 0000)"
+    if not ok and old and _NO_BEFORE.search(before):
+        return "'No.' 바로 뒤의 13자리 번호 + 검증번호 불일치"
+    return None
+
+
+# 안내문·양식에 견본으로 적는 뒷자리: 1234567·2234567(성별 + 234567)·2345678, 1111111·2222222, 1000000 (D-207, 사용자 제보 2026-12-22)
+_FILLER_TAIL = re.compile(r"\d234567|2345678|3456789|4567890|5678901|(\d)\1{6}|\d0{6}")
 
 
 def _id13(foreign: bool):
@@ -649,6 +731,14 @@ def _id13(foreign: bool):
         if code and not _PERSON_ID_RE.search(_scope_before(ctx, m)):
             return _drop(ctx, f"{code}의 13자리 숫자")          # D-161 ④
         ok = frn_checksum(d) if foreign else rrn_checksum(d)
+        if _surely_corp(ctx, m, d):
+            return _drop(ctx, "법인등록번호 — 등기관서·법인 종류 번호, 법인 검증번호, 법인 표기가 모두 맞음")     # D-207
+        ip = _ip_right_no(ctx, m, d, ok, birth)
+        if ip:
+            return _drop(ctx, ip)                              # D-207
+        filler = _FILLER_TAIL.fullmatch(d[6:]) is not None
+        if d[6:] == "1234567" or (filler and not ok):          # 1234567 은 검증번호가 우연히 맞아도(약 9%) 뺌 — 사용자 결정 2026-12-22
+            return _drop(ctx, "뒷자리가 이어지거나 반복되는 숫자(1234567 등) + 검증번호 불일치 — 작성 예시 번호")     # D-207
         # 웹 주소·DOI 경로 안의 붙임표 13자리 ('…/ntnadmNews/210315-3124567') — 글 번호 (D-192). '?jumin=…' 같은 물음표 뒤 값은 유출일 수
         # 있어 그대로 두고, 옛 체계 검증번호가 맞으면 지우지 않고 '의심'으로만 낮춘다(DOI 는 뺌)
         path = _url_path(ctx, m) if "-" in raw else None
@@ -671,7 +761,7 @@ def _id13(foreign: bool):
                 if not ok:
                     return _drop(ctx, "법인 표지가 '외국인' 표지보다 가까움 + 외국인 검증번호 불일치 — 법인등록번호로 봄")
                 corp_near = True
-            elif ok and ctx.lot_hdr and any(k in ctx.lot_hdr for k in _CORP_KW) and "외국인" not in ctx.text[:m.start()]:
+            elif ok and ctx.lot_hdr and _has_corp_label(ctx.lot_hdr) and "외국인" not in ctx.text[:m.start()]:
                 corp_near = True                    # 위쪽 표 머리 줄이 '법인등록번호' (값과 열 제목이 이어지지 않는 형식, D-159)
             near_f = ctx.text[max(0, m.start() - 20):m.start()]
             for_end = near_f.rfind("외국인") + len("외국인") if "외국인" in near_f else -1
@@ -712,7 +802,7 @@ def _id13(foreign: bool):
                 return None
             near = ctx.text[max(0, m.start() - 20):m.start()]
             # 법인 표기 줄 규칙은 2020.10 이전 생년 모양만 — 새 체계 주민번호(검증번호 없음)를 지우지 않도록
-            if any(k in near for k in _CORP_KW) or _corp_header(ctx, m) or (birth < RRN_NEW_SCHEME and _org_record(ctx, d)):
+            if _has_corp_label(near) or _corp_header(ctx, m) or (birth < RRN_NEW_SCHEME and _org_record(ctx, d)):
                 return None                     # '법인등록번호 …'처럼 법인 번호라고 적혀 있음(앞 글이나 표의 열 제목, D-141)
         # 주민 검증번호는 틀리고 법인등록번호 검증식은 맞아도 지우지 않는다: 2020.10 이후 번호를 바꾼 사람의 새 체계 번호가
         # 우연히 맞을 수 있고(약 10분의 1), 주민번호는 놓치는 피해가 커서 '의심'으로 남기고 근거를 적는다 (사용자 결정 2026-12-01, D-81 수정)
@@ -742,6 +832,9 @@ def _id13(foreign: bool):
             # '주민' 표지가 없으면 '의심'까지 (D-180, 실제 공공데이터 결과 309건)
             grade = "likely" if rrn_ctx else "suspect"
             ev.append("1920년 이전 출생 번호")
+        if filler:
+            grade = "suspect"
+            ev.append("뒷자리가 이어지거나 반복되는 숫자 — 작성 예시 번호일 수 있음")
         if lot:
             grade = "suspect"
             ev.append("LOT·제조번호 문맥과 충돌" + (" — 주민·외국인 표지도 있음" if person else ""))
@@ -1098,6 +1191,9 @@ def check_mobile(m, ctx):
     if _in_url(ctx, m):
         grade = "suspect"
         ev.append("웹 주소 안의 숫자 — 글·상품 번호일 수 있음")     # D-163
+    if d.startswith("010") and len(set(d[3:7])) == 1 and (len(set(d[7:])) == 1 or d[7:] in "0123456789"):
+        grade = "suspect"                                            # 010-2222-3333·010-3333-1234: 견본으로 흔히 적지만 실제로 쓰는 번호일 수도 있어 남김 (D-209)
+        ev.append("같은 숫자가 반복되는 번호 — 작성 예시로 적은 번호일 수 있음")
     return grade, ev, mask_phone(d)
 
 
@@ -1710,6 +1806,16 @@ _VEHICLE_BAD_TAIL = re.compile(
 )
 
 
+# 법원 사건번호는 번호판과 모양이 같다 (D-207, 사용자 결과 2026-12-22 150건): 2000년 전 '98누1234', 줄여 쓴 '25누1234'(2025누1234).
+# 요즘 연도를 줄인 꼴은 행정사건 부호(구·누·두)만. 같은 줄이나 앞 줄에 법원·소송 낱말이 있고 차를 가리키는 말이 없을 때만 뺀다
+_CASE_NO = re.compile(r"[4-9]\d[나다라마그구누두루무부아노도모로보오고허후]\d{1,6}|[0-2]\d[나다라마그구누두루무부아노도모로보오고허후]\d{1,6}")
+CASE_ADMIN = "구누두"
+_CASE_NEAR = re.compile(r"선고|판결|사건\s?번호|파기\s?환송|상고심|항소심")            # 요즘 연도 + 민사·형사 부호('25나1234')는 더 뚜렷한 말이 있을 때만
+_COURT_END = re.compile(r"(?:법원|고법|지법|대법)\s*$")
+_COURT = re.compile(r"대법원|(?:고등|지방|행정|가정|특허)법원|(?:서울|부산|대구|광주|대전|수원)\s?(?:고법|지법)|선고|판결|상고|항소|사건\s?번호|행정소송|처분\s?취소|취소\s?(?:청구|소송)|파기\s?환송|승소|패소|원심|\d{2,4}(?:구합|구단)\d")
+_CAR_WORD = re.compile(r"차량|승용|승합|화물|택시|버스|트럭|번호판|오토바이|이륜|운전|주차")
+
+
 def check_vehicle(m, ctx):
     raw = m.group(0)
     head = _LEAD_DIGITS.match(raw).group(0)
@@ -1722,6 +1828,10 @@ def check_vehicle(m, ctx):
     # 법령·BMT·공개 저장소 약 7천만 자에서 문맥 없는 이 모양이 0건이라 문맥 없이도 '의심'으로 남김 (D-165)
     if not kw and _VEHICLE_BAD_TAIL.match(ctx.text, m.end()) is not None:
         return None   # '101호 1200만원'·'302호 2026년'·'12조 2026년'처럼 호실·조문 뒤 연도·금액·인원 제외 (D-132)
+    if (not kw and _CASE_NO.fullmatch(raw) and not _CAR_WORD.search(ctx.text)
+            and (_COURT.search(ctx.text) or (ctx.near and _COURT.search(ctx.near)))
+            and (raw[0] > "2" or raw[2] in CASE_ADMIN or _CASE_NEAR.search(ctx.text) or _COURT_END.search(ctx.text, 0, m.start()))):
+        return _drop(ctx, "법원 사건번호")           # D-207
     ev = ["번호판 형식" + (" (띄어 씀)" if spaced else "")]
     if kw:
         ev.append(kw)
@@ -1840,10 +1950,15 @@ _STATUS_END = ("중", "됨", "함", "음", "에", "에서", "으로", "께")
 _VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "죠", "습", "는", "던", "던가")
 
 
+# 성씨 글자로 시작하는 문서 낱말 — 담당·문의·작성·강사 옆에서 이름으로 읽히던 것 (D-209, 사용자 결과 파일 2026-12-22)
+_DOC_WORDS = frozenset("""부서명 부호명 부품명 차량명 강의명 도서명 양식명 원본명 장소명 전시명 문서명 서류명 하시기 하시면 경영진 임원진 단시간
+장애성 성지향 정례화 정식화 방법론 최종본 황금률 인솔자 고시문 고지문 표준임""".split())
+
+
 def plain_word(v: str) -> bool:
     """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
     흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
-    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA or v in LAW_WORDS:
+    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA or v in LAW_WORDS or v in _DOC_WORDS:
         return True
     if len(v) == 2 and v[1] in _JOSA_TAIL:        # 길+이·심+의: 한 글자 낱말에 조사가 붙은 꼴 (두 글자 이름 끝으로 드묾)
         return True
@@ -2163,8 +2278,8 @@ def check_ip(m, ctx):
             ipaddress.IPv6Address(v)
         except ValueError:
             return None
-        if v in ("::", "::1"):
-            return None
+        if v in ("::", "::1") or (v.startswith("::") and v.count(":") <= 3 and not v.lower().startswith("::ffff:")):
+            return None             # '::12:30'·'::1:2' — 구분 기호 뒤의 시각·비율. '::' 로 시작하는 실제 단말 주소는 없음 (D-209)
         groups = v.split(":")
         masked = ":".join(groups[:2]) + ":*:*"
         ev = ["IPv6 주소 형식"]
@@ -2262,9 +2377,9 @@ def check_corp(m, ctx):
     if len(d) != 13 or len(set(d)) < 3:
         return None
     if d[6] in "12345678" and _birth_from_rrn(d) is not None:
-        if d[6] in "1234" and rrn_checksum(d):
+        if d[6] in "1234" and rrn_checksum(d) and not _surely_corp(ctx, m, d):
             return None                         # 주민 검증식에 맞음 — 주민 탐지가 판정(법인 열이면 주민 '의심', D-146)
-        if d[6] in "5678" and frn_checksum(d):
+        if d[6] in "5678" and frn_checksum(d) and not _surely_corp(ctx, m, d):
             return None                         # 외국인 검증식에 맞음 — 외국인 탐지가 판정(법인 표지 가까우면 외국인 '의심', D-157)
     kw = ctx.keyword("corp", _CORP_CTX, m.start(), m.end(), before=25, after=0)
     org = bool(_ORG_MARK.search(ctx.text) or (ctx.near and _ORG_MARK.search(ctx.near)))
@@ -2414,7 +2529,7 @@ def _rrn_front7(text: str, header_at) -> list:
             continue
         head = text[max(0, s - 40): s]
         hdr = header_at(s) or ""
-        if any(k in head or k in hdr for k in _CORP_KW):
+        if _has_corp_label(head) or _has_corp_label(hdr):
             continue
         if _FRONT7_LABEL.search(head) or "주민" in hdr:
             why = "주민번호 표지"
@@ -2448,7 +2563,7 @@ def masked_rrn_kind(raw: str, text: str = "", start: int = 0):
     tail = raw.split("-", 1)[1].strip() if "-" in raw else ""
     if len(d) != 6 or not tail:
         return None
-    if any(k in text[max(0, start - 20):start] for k in _CORP_KW):
+    if _has_corp_label(text[max(0, start - 20):start]):
         return None
     yy, mm, dd = int(d[:2]), int(d[2:4]), int(d[4:6])
     g = tail[0]
@@ -3136,7 +3251,7 @@ class Detector:
             return None
         birth = _birth_from_rrn(d)
         label = any("주민" in x or "외국인등록" in x for x in near[-2:])
-        if birth is None or date.today().year - birth.year > 105 or any(k in x for k in _CORP_KW for x in near[-2:]):
+        if birth is None or date.today().year - birth.year > 105 or any(_has_corp_label(x) for x in near[-2:]):
             return None
         grade = "suspect" if one.grade == "suspect" else "sure" if label else "suspect" if corp_checksum(d) else "likely"     # 표지 없이 법인번호 검증식도 맞으면 '의심'
         s, e = b.span(2)

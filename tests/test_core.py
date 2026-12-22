@@ -51,11 +51,12 @@ def ensure_samples():
 class DetectorRules(unittest.TestCase):
     def test_rrn_grades(self):
         self.assertEqual(kinds("주민번호 900101-1234568"), [("rrn", "sure")])
-        self.assertEqual(kinds("900101-1234567"), [("rrn", "suspect")])       # 2020.10 이전 출생인데 검증번호 불일치 (D-81)
-        self.assertEqual(kinds("주민등록번호 900101-1234567"), [("rrn", "likely")])
+        self.assertEqual(kinds("900101-1234576"), [("rrn", "suspect")])       # 2020.10 이전 출생인데 검증번호 불일치 (D-81)
+        self.assertEqual(kinds("주민등록번호 900101-1234576"), [("rrn", "likely")])
         self.assertEqual(kinds("220315-3123456"), [("rrn", "likely")])        # 2020.10 이후 새 체계(검증번호 없음)
-        self.assertEqual(kinds("9001051234567"), [("rrn", "suspect")])        # 문맥·하이픈 없음
-        self.assertEqual(kinds("주민 9001051234567"), [("rrn", "likely")])
+        self.assertEqual(kinds("9001051234576"), [("rrn", "suspect")])        # 문맥·하이픈 없음
+        self.assertEqual(kinds("주민 9001051234576"), [("rrn", "likely")])
+        self.assertEqual(kinds("주민등록번호 900101-1234567"), [])             # 견본 번호 (D-207, 사용자 결정)
         self.assertEqual(kinds("901301-1234568"), [])                         # 날짜 무효
         self.assertEqual(kinds("990101-3234568"), [])                         # 2099년 → 미래
         self.assertEqual(kinds("99900101-12345680"), [])                      # 긴 숫자열 일부

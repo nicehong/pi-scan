@@ -247,15 +247,20 @@ body.filedrag .dropslot-hint { color: var(--accent); font-weight: 700; }
 .filters .count { margin-left: auto; }
 
 .tbl { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: clip; }   /* clip: 안의 표 제목을 위에 고정할 수 있게 (hidden 이면 고정 안 됨, 0.5.27) */
-.tbl .th, .tbl .tr { display: grid; grid-template-columns: 112px 128px minmax(0, 1fr) 160px minmax(0, 1.1fr); align-items: center; padding: 9px 14px; gap: 8px; }
-.tbl.all .th, .tbl.all .tr { grid-template-columns: 112px 120px minmax(0, 1.4fr) 150px minmax(0, 1fr); }
+.tbl .th, .tbl .tr { display: grid; grid-template-columns: var(--cw-grade, 112px) var(--cw-type, 128px) var(--cw-loc, minmax(0, 1fr)) var(--cw-val, 160px) minmax(0, 1.1fr); align-items: center; padding: 9px 14px; gap: 8px; }
+.tbl.all .th, .tbl.all .tr { grid-template-columns: var(--cw-grade, 112px) var(--cw-type, 120px) var(--cw-loc, minmax(0, 1.4fr)) var(--cw-val, 150px) minmax(0, 1fr); }
+/* 칸 너비 조절 (D-208): 칸 제목 오른쪽 경계를 끌거나(두 번 누르면 내용에 맞춤) 화살표로 */
+.tbl .th > span { position: relative; min-width: 0; }
+.colgrip { position: absolute; top: -9px; bottom: -9px; right: -9px; width: 11px; padding: 0; border: 0; background: none; cursor: col-resize; touch-action: none; }
+.colgrip::after { content: ""; position: absolute; top: 9px; bottom: 9px; left: 5px; width: 1px; background: var(--line2); }
+.colgrip:hover::after, .colgrip:focus-visible::after, .colgrip.drag::after { width: 3px; left: 4px; top: 3px; bottom: 3px; background: var(--accent); }
 /* 파일별로 묶은 발견 위치 (D-118 ⑤): 파일 머리줄에만 [파일 위치]·[파일 열기]·[파일 상세]·[조치 ▾] (D-119) */
 .fhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 14px; background: var(--surface2); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); }
 .fhead .fh-toggle { border: 0; background: none; font-size: 14px; width: 22px; cursor: pointer; color: var(--muted, inherit); }
 .fhead .fh-name { min-width: 0; flex: 1 1 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fhead .fh-meta { color: var(--muted, inherit); flex: 1 1 240px; }
 .fhead .fh-btns { display: flex; gap: 6px; margin-left: auto; }
-.fgrp .tr { padding-left: 36px; }
+.tbl .fgrp .tr { padding-left: 14px; } .fgrp .tr > :first-child { padding-left: 22px; }    /* 들여쓰기는 첫 칸 안에서 — 칸 제목과 줄을 맞춤 (D-208) */
 /* '다음에 할 일' 단추·목록 거름 표시 (D-118 ②) */
 .ns-btns { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: 8px; vertical-align: middle; }
 .listonly { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 6px 12px; background: var(--warn-soft); border-bottom: 1px solid var(--warn-line); font-size: 13px; }

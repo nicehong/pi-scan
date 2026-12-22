@@ -119,6 +119,7 @@ DEFAULTS = {
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
     "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
+    "col_widths": {},                     # 결과 표의 칸 너비(px) {칸: 너비} — 칸 제목 경계를 끌어 바꾸면 기억, 없으면 자동
     "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억
     "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)
     "sniff_content": True,                # 확장자 변조·모르는 확장자(.dat·.bak·확장자 없음 등)를 내용으로 판별해 검사 (D-149)
@@ -144,6 +145,9 @@ def defaults() -> dict:
     d = copy.deepcopy(DEFAULTS)
     d["exclude_dirs"] = default_exclude_dirs()
     return d
+
+
+COL_KEYS = ("grade", "type", "loc", "val")       # 너비를 바꿀 수 있는 결과 표의 칸 (마지막 '근거'는 남는 너비를 씀)
 
 
 def normalize(s: dict | None) -> dict:
@@ -186,6 +190,8 @@ def normalize(s: dict | None) -> dict:
         out["list_width"] = max(240, min(1200, int(out["list_width"])))
     except (TypeError, ValueError):
         out["list_width"] = 360
+    cw = out.get("col_widths")
+    out["col_widths"] = {k: max(60, min(1200, int(v))) for k, v in cw.items() if k in COL_KEYS and isinstance(v, (int, float))} if isinstance(cw, dict) else {}
     for k in ("keep_last_result", "reuse_unchanged", "sniff_content"):
         out[k] = bool(out[k])
     if out["min_grade"] not in GRADES:

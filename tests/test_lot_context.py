@@ -135,7 +135,7 @@ class KoreanBarcode(unittest.TestCase):
         self.assertGreater(self.det.dropped["한국 상품 바코드(EAN-13) 모양 + 검증번호 불일치"], 0)
 
     def test_real_numbers_kept(self):
-        good = _rrn("880115123456").replace("-", "")
+        good = _rrn("880115124356").replace("-", "")
         self.assertEqual(self._ids(good), [("rrn", "sure")], "검증번호 맞는 1988년생 번호는 그대로")
         bad = self._barcodes("1")[0]
         self.assertEqual(len(self._ids(f"주민등록번호 {bad}")), 1, "주민 표지가 있으면 남김")
