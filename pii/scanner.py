@@ -15,13 +15,13 @@ from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
 from .detectors import Detector, TYPE_NAMES, lot_header_line, example_heading
-from .extractors import (ARCHIVE_EXT, FORMAT_NAME, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
+from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .legal_basis import CATEGORIES, RISK_ORDER
-from . import session_store
+from . import session_store, tempfiles
 from .session_store import exc_sig, fingerprint
 from .compact import CFinding, compact_file, gkey, is_fp
 from .settings import GRADE_ORDER, normalize, resolve_workers
@@ -760,6 +760,59 @@ def cleanup_after_kill(pids, since: float):
                  r["dirs"], r["ok"], r["unwiped"], r["left"])
     return r
 
+class _Feed:
+    """찾는 대로 검사에 넘기는 파일 줄 (D-198). 글자 인식·화면 읽기로 오래 걸리는 이미지·동영상은 문서·표 뒤로 미룬다."""
+
+    def __init__(self):
+        self._fast: deque = deque()
+        self._slow: deque = deque()
+        self._lock = threading.Lock()
+        self.found = threading.Event()
+        self.done = False
+        self.stop = False
+        self.error: Optional[Exception] = None
+        self.count = 0
+        self.media = 0                     # 찾은 이미지·동영상 수
+
+    def run(self, scanner):
+        try:
+            scanner._list(self.put, lambda: self.stop)
+        except Exception as e:
+            log.exception("파일 목록을 만들다 오류")
+            self.error = e
+        finally:
+            self.done = True
+            self.found.set()
+
+    def put(self, p: str):
+        ext = os.path.splitext(p)[1].lower()
+        with self._lock:
+            if ext in IMAGE_EXT or ext in VIDEO_EXT:
+                self._slow.append(p)
+                self.media += 1
+            else:
+                self._fast.append(p)
+            self.count += 1
+        self.found.set()
+
+    def pop(self):
+        """(파일, 이미지·동영상인지) — 지금 넘길 것이 없으면 (None, False)"""
+        with self._lock:
+            if self._fast:
+                return self._fast.popleft(), False
+            if self._slow:
+                return self._slow.popleft(), True
+        return None, False
+
+    def peek(self) -> list:
+        with self._lock:
+            return list(self._fast) + list(self._slow)
+
+    def active(self) -> bool:
+        # done 을 먼저 읽음 — 마지막 파일을 넣은 뒤 done 이 서므로 놓치는 파일이 없음
+        return not self.done or bool(self._fast or self._slow)
+
+
 class Scanner:
     def __init__(self):
         self.lock = threading.Lock()
@@ -784,6 +837,8 @@ class Scanner:
         self._prev_partials: dict = {}
         self._reading = False         # 차례로 검사: 파일 하나를 읽는 중
         self.total = 0
+        self._feed = None
+        self._media_mark = None      # 이미지·동영상 차례가 시작된 때 (경과 초, 끝난 파일 수)
         self.started_at = self.finished_at = 0.0
         self.listed = 0
         self.paused_total = 0.0
@@ -955,6 +1010,8 @@ class Scanner:
             return True
         if name.startswith((".", "$", "~")):
             return True
+        if low.startswith(tempfiles.PREFIX) and os.path.isfile(os.path.join(full, tempfiles.OWNER)):
+            return True          # 검사하면서 압축 등을 풀어 둔 우리 임시 폴더 — 목록을 만들면서 검사하므로 끼어들 수 있음 (D-198)
         try:
             attrs = getattr(os.stat(full), "st_file_attributes", 0)
             if attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
@@ -963,10 +1020,18 @@ class Scanner:
             pass
         return False
 
-    def _list(self) -> list[str]:
+    def _list(self, emit=None, stop=lambda: False) -> list[str]:
+        """검사할 파일 목록. emit 을 주면 찾는 대로 하나씩 넘긴다 — 목록을 만들면서 바로 검사 (D-198)."""
         out, seen = [], set()
         allow = allowed_ext(self.options.get("file_groups"))
         sniff = bool(self.options.get("sniff_content", True))
+
+        def push(p):
+            seen.add(p)
+            out.append(p)
+            self.listed = len(out)
+            if emit:
+                emit(p)
 
         def add(p, explicit=False):
             ext = os.path.splitext(p)[1].lower()
@@ -986,9 +1051,7 @@ class Scanner:
                 if not real or real not in SUPPORTED_EXT or real not in allow:
                     return
             if not base.startswith("~$") and p not in seen:
-                seen.add(p)
-                out.append(p)
-                self.listed = len(out)
+                push(p)
 
         for target in self.targets:
             t = os.path.abspath(target)
@@ -997,15 +1060,16 @@ class Scanner:
                 if ext in SUPPORTED_EXT:
                     add(t, explicit=True)   # 직접 고른 파일은 형식 설정과 관계없이 검사
                 else:
-                    seen.add(t)
-                    out.append(t)  # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
+                    push(t)        # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
             elif os.path.isdir(t):
                 for root, dirs, files in os.walk(to_extended(t), onerror=self._dir_error):
                     root = from_extended(root)   # 화면·결과에는 일반 경로 (읽을 때 다시 long_path 적용)
-                    self._wait_if_paused()
-                    if self.cancel_event.is_set():
+                    while self.pause_event.is_set() and not self.cancel_event.is_set():
+                        time.sleep(0.1)          # 목록 스레드의 기다림은 '읽던 자리에서 멈춤'(_held)과 따로
+                    if self.cancel_event.is_set() or stop():
                         break
-                    self.current = root
+                    if self.state == "listing":
+                        self.current = root
                     if self.options["include_subfolders"]:
                         dirs[:] = sorted(d for d in dirs if not self._excluded(d, os.path.join(root, d)))
                     else:
@@ -1084,6 +1148,7 @@ class Scanner:
     def _run(self, on_progress, on_done, on_error):
         self.started_at = time.time()
         last_tick = 0.0
+        lister = None
         try:
             self.state = "listing"
             self._load_previous()
@@ -1093,8 +1158,13 @@ class Scanner:
                 except Exception:
                     log.exception("지난 검사 비교 기준을 읽지 못함")
                     self.compare_base = None
-            paths = self._list()
-            self.total = len(paths)
+            feed = self._feed = _Feed()
+            lister = threading.Thread(target=feed.run, args=(self,), daemon=True, name="pi-scan-list")
+            lister.start()
+            # 파일 세 개를 찾으면 바로 검사를 시작 — 드라이브 전체의 목록을 다 만들 때까지 기다리지 않음 (D-198)
+            while not feed.done and feed.count < 3 and not self.cancel_event.is_set():
+                feed.found.wait(0.1)
+                feed.found.clear()
             self.state = "scanning"
             workers = resolve_workers(self.options.get("workers"))
             opts = self.options
@@ -1108,7 +1178,7 @@ class Scanner:
 
             # 파일이 1~2개라도 나눠 검사할 수 있는 형식이 있으면 병렬로 (D-77·D-78)
             from .partscan import splittable
-            if workers <= 1 or (len(paths) <= 2 and not any(splittable(p) for p in paths)):
+            if workers <= 1 or (feed.done and feed.count <= 2 and not any(splittable(p) for p in feed.peek())):
                 # 파일 하나를 오래 읽는 동안에도 경과 시간·진행 정도가 바뀌도록 1초마다 알린다
                 # (사용자 제보 2026-12-02: 250MB 동영상 하나를 검사하는 동안 '경과 0초'에 멈춰 보임, D-91)
                 beat_stop = threading.Event()
@@ -1119,7 +1189,14 @@ class Scanner:
                 hb = threading.Thread(target=beat, daemon=True)
                 hb.start()
                 try:
-                    for p in paths:
+                    while True:
+                        p = self._take(feed)
+                        if p is None:
+                            if not feed.active() or self.cancel_event.is_set():
+                                break
+                            tick()
+                            time.sleep(0.05)
+                            continue
                         while self.paused and not self.cancel_event.is_set():
                             tick()
                             time.sleep(0.1)
@@ -1165,7 +1242,7 @@ class Scanner:
                 keys: dict = {}                    # 작업 → 공유 사전 열쇠
                 key_seq = itertools.count()
                 try:
-                    self._parallel(ctx, paths, workers, opts, splittable, tick, box, keys, key_seq, box_bytes, pause_ev)
+                    self._parallel(ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes, pause_ev)
                 finally:
                     self._pause_ev = None
                     self._pending_count = 0
@@ -1175,6 +1252,9 @@ class Scanner:
                         except Exception:
                             pass
                     self.cur_files = []
+            lister.join()                        # 중지하면 지금 읽는 폴더까지만 보고 끝남
+            if feed.error is not None and not self.cancel_event.is_set():
+                raise feed.error                 # 목록을 만들다 난 오류 — 그때까지 찾은 파일은 검사하고 알림
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
             log.exception("검사 오류")
@@ -1182,14 +1262,26 @@ class Scanner:
             if on_error:
                 on_error({"message": f"검사 중 오류가 발생했습니다 ({type(e).__name__})"})
         finally:
+            if lister is not None and lister.is_alive():      # 검사 쪽 오류로 먼저 끝남 — 다음 검사와 섞이지 않게 목록도 끝냄
+                feed.stop = True
+                lister.join()
             self._prev = {}
+            self.total = self.listed
+            self._feed = None
             self.finished_at = time.time()
             if on_progress:
                 on_progress(self.progress())
             if on_done:
                 on_done(self.summary())
 
-    def _parallel(self, ctx, paths, workers, opts, splittable, tick, box, keys, key_seq, box_bytes=None, pause_ev=None):
+    def _take(self, feed):
+        """다음에 검사할 파일 (없으면 None). 이미지·동영상 차례가 처음 오면 남은 시간 어림의 기준을 새로 잡는다."""
+        p, media = feed.pop()
+        if media and self._media_mark is None and feed.done:
+            self._media_mark = (self._elapsed(), len(self.files))
+        return p
+
+    def _parallel(self, ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes=None, pause_ev=None):
         """여러 작업자 검사 (run에서 분리, D-97)."""
         if box is not None and box_bytes is None:
             try:
@@ -1197,7 +1289,7 @@ class Scanner:
             except Exception:
                 box = box_bytes = None
         with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, initargs=(box_bytes, pause_ev), mp_context=ctx) as ex:
-            remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip의 한 부분: (묶음 번호, 부분 번호))
+            remaining = deque()            # 되돌린 파일과 큰 zip의 부분: (묶음 번호, 부분 번호) — 새 파일(feed)보다 먼저
             pending: dict = {}             # 작업자에게 맡긴 파일·부분
             groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
             gid_seq = itertools.count()
@@ -1290,7 +1382,7 @@ class Scanner:
             # 한꺼번에 다 넣지 않고 작업자 수의 2배만 유지 → 중지·일시 중지가 빠르고 메모리 절약
             queue_limit = workers * 2
             sent_pause = False
-            while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
+            while (pending or remaining or feed.active()) and not (self.cancel_event.is_set() and not pending):
                 want = bool(self.paused) and not self.cancel_event.is_set()
                 if pause_ev is not None:
                     pause_ev.value = int(want)
@@ -1319,8 +1411,10 @@ class Scanner:
                             except Exception:
                                 pass
                 else:
-                    while remaining and len(pending) < queue_limit:
-                        job = remaining.popleft()
+                    while len(pending) < queue_limit:
+                        job = remaining.popleft() if remaining else self._take(feed)
+                        if job is None:
+                            break
                         if not isinstance(job, tuple):
                             again = self._reuse(job)
                             if again:
@@ -1357,7 +1451,11 @@ class Scanner:
                 if not pending:
                     # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
                     tick()
-                    time.sleep(0.1)
+                    if self.paused:
+                        time.sleep(0.1)
+                    else:
+                        feed.found.wait(0.05)      # 목록을 만드는 중 — 다음 파일을 찾을 때까지
+                        feed.found.clear()
                     continue
                 done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
                 # 화면의 '현재'는 끝난 파일이 아니라 지금 가장 오래 검사 중인 파일 (전에는 마지막으로 끝난 파일이
@@ -1448,6 +1546,9 @@ class Scanner:
         d = getattr(self, "detail", None) or {}
         detail = d.get("text", "") if active else ""
         now = time.time()
+        feed = getattr(self, "_feed", None)
+        listing = feed is not None and not feed.done
+        total = self.listed if feed is not None else self.total
         files = []
         if active:
             src = getattr(self, "cur_files", None)
@@ -1479,9 +1580,22 @@ class Scanner:
                 "ocr_off": self.ocr_off,
                 "current_detail": detail,                     # 파일 안 진행 정도 (예: 동영상 '화면 00:12:34 / 01:05:00', D-91)
                 "current_files": files,                       # 파일별 진행 막대 (최대 4개, D-97): 이름·0~1·설명·경과·마지막 진행 n초 전
-                "done": done, "total": self.total,
+                "done": done, "total": total,
+                "listing": listing,                           # 아직 파일을 찾는 중 → 전체 개수가 늘어남 (D-198)
+                "eta": self._eta(feed, done, total),
                 "listed": self.listed, "findings": found, "unreadable_dirs": len(self.unreadable_dirs),
                 "elapsed": round(self._elapsed(), 1)}
+
+    def _eta(self, feed, done: int, total: int):
+        """남은 시간 어림(초) 또는 None. 문서를 먼저 검사하므로 이미지·동영상이 남아 있는 동안은 문서 속도로 어림하지 않는다."""
+        if feed is None or not feed.done or not done or total <= done:
+            return None
+        if not feed.media:
+            return round(self._elapsed() / done * (total - done), 1)
+        if self._media_mark is None:
+            return None
+        t0, d0 = self._media_mark
+        return round((self._elapsed() - t0) / (done - d0) * (total - done), 1) if done - d0 >= 5 else None
 
     def summary(self) -> dict:
         with self.lock:

@@ -584,13 +584,14 @@ const App = (window.App = {
       bar.classList.add("ind");
       $("pTitle").textContent = `검사할 파일을 찾는 중… (${fmt(p.listed)}개)`;
     } else {
-      bar.classList.remove("ind");
+      bar.classList.toggle("ind", !!p.listing);      // 파일을 찾으면서 검사하는 동안은 전체 개수가 늘어나 비율을 보이지 않음 (D-198)
       // 검사 중인 파일의 진행 정도도 더해 전체 막대가 큰 파일 하나에서 0%에 멈춰 보이지 않게 (D-97)
       const part = (p.current_files || []).reduce((a, f) => a + (typeof f.frac === "number" ? f.frac : 0), 0);
       const pct = p.total ? Math.min(100, Math.floor(((p.done + part) / p.total) * 100)) : 0;
-      bar.querySelector("i").style.width = pct + "%"; bar.setAttribute("aria-valuenow", String(pct));
-      $("pTitle").textContent = `${fmt(p.total)}개 중 ${fmt(p.done)}개 검사 · 개인정보 ${fmt(p.findings)}건 발견`;
-      const left = p.done && p.total > p.done ? (p.elapsed / p.done) * (p.total - p.done) : 0;
+      bar.querySelector("i").style.width = p.listing ? "" : pct + "%"; bar.setAttribute("aria-valuenow", String(pct));
+      $("pTitle").textContent = `${p.listing ? `${fmt(p.done)}개 검사` : `${fmt(p.total)}개 중 ${fmt(p.done)}개 검사`} · 개인정보 ${fmt(p.findings)}건 발견`
+        + (p.listing ? ` · 파일을 더 찾는 중 (지금까지 ${fmt(p.total)}개)` : "");
+      const left = p.eta || 0;
       $("pTime").textContent = `경과 ${secText(p.elapsed)}${S.paused ? " (일시 중지 시간 제외)" : ""}${left > 3 ? ` · 남은 시간 약 ${secText(left)}` : ""}`;
     }
     if (p.state === "paused" && !S.paused) setPausedUi(true);
