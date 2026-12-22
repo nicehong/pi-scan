@@ -45,6 +45,7 @@ class Segment:
     order: int = -1                   # 나눠 검사할 때 합치는 차례 (동영상, D-94)
     zidx: int = -1
     zj: int = -1                      # 안의 파일 속 위치 표시(PDF 쪽·동영상 화면 시각) — 압축·첨부 안에서도 값 보기가 바로 건너뛰게 (D-95)                    # 맨 바깥 zip 안에서 몇 번째 파일인지 (D-77: 나눠 검사·검출 값 보기). 아니면 -1
+    ctx_page: int = -1                # 앞 줄 문맥을 끊을 쪽·슬라이드 번호 — 압축·메일이 zidx 를 바꿔도 남음 (D-192)
     hdr_low: Optional[str] = None     # 표 행의 열 제목을 소문자로 합친 문자열 캐시 (D-132: 행마다 다시 합치지 않음)
 
     def page_at(self, pos: int):

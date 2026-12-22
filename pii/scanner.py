@@ -43,7 +43,18 @@ EXAMPLE_SPAN = 3      # 예시 제목 줄 뒤로 예시로 보는 줄 수 (빈 �
 
 def _ctx_line(text: str) -> str:
     """근처 줄로 기억할 글: 짧으면 그대로, 길면 앞 30자 + 끝 60자 — 줄 앞의 '성명: 홍길동' 이 잘리지 않게 (D-182, H-07)"""
-    return text if len(text) <= 90 else text[:30] + " … " + text[-60:]
+    if len(text) <= 90:
+        return text
+    tail = 60
+    u = max(text.rfind("://"), text.rfind("www."))
+    if u >= 0 and not any(c.isspace() for c in text[u:]):          # 줄 끝에서 끊긴 긴 웹 주소는 머리까지 남김 (D-192)
+        tail = min(300, max(60, len(text) - u + 5))
+    return text[:30] + " … " + text[-tail:]
+
+
+def _page_key(seg) -> tuple:
+    """앞 줄 문맥·예시 상태가 이어지는 단위 — 쪽·화면·슬라이드. 압축·메일 안에서도 구분되게 ctx_page 를 함께 (D-192)"""
+    return getattr(seg, "zidx", -1), getattr(seg, "zj", -1), getattr(seg, "ctx_page", -1)
 
 
 def _example_step(ex_left: list, text: str, can_start: bool = True) -> bool:
@@ -304,10 +315,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     resume_sink(ck)
                 continue
             if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
-                if getattr(seg, "zidx", -1) != ctx_z[0]:
+                if _page_key(seg) != ctx_z[0]:
                     recent = []
                     ex_left[0] = 0
-                    ctx_z[0] = getattr(seg, "zidx", -1)
+                    ctx_z[0] = _page_key(seg)
                 skip_ex = _example_step(ex_left, seg.text, not seg.cells)
                 if not seg.cells:
                     recent.append("" if skip_ex else _ctx_line(seg.text))
@@ -323,13 +334,14 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 recent = []
                 ex_left[0] = 0
                 lot_hdr[:] = ["", 0]
-            if getattr(seg, "zidx", -1) != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
+            pkey = _page_key(seg)
+            if pkey != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
                 if ctx_z[0] is not None:
                     recent = []
                     ex_left[0] = 0
-                ctx_z[0] = getattr(seg, "zidx", -1)
-            if getattr(seg, "zidx", -1) != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
-                lot_hdr_z[0] = getattr(seg, "zidx", -1)
+                ctx_z[0] = pkey
+            if pkey != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
+                lot_hdr_z[0] = pkey
                 lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
                 skip_ex = _example_step(ex_left, seg.text, not seg.cells)

@@ -701,7 +701,7 @@ def extract_pdf(path: str, settings: dict):
                 n += 1
                 rid += 1
                 seg = Segment(f"{pno + 1}쪽 {n}번째 줄", ln, rid, "줄")
-                seg.zidx = pno
+                seg.zidx = seg.ctx_page = pno
                 if ocr:
                     seg.notes.append((0, len(ln), OCR_NOTE))
                     seg.notes.extend(getattr(ln, "fixes", []))
