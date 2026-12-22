@@ -2,6 +2,7 @@
 
     python tools/ui_test.py 출력폴더 --exe dist\\PI-SCAN\\PI-SCAN.exe   # Windows: 빌드한 프로그램의 실제 WebView2 창
     python tools/ui_test.py 출력폴더                                  # 어디서나: 개발용 브라우저 모드(Chromium)
+    PISCAN_UI_SIZE=1028x753 을 주면 빌드 서버와 같은 작은 창으로 돈다 — 빌드 전에는 두 크기 모두 돌린다
 
 Windows 에서는 WebView2 원격 디버깅 포트(PISCAN_UI_TEST_PORT → pywebview REMOTE_DEBUGGING_PORT)로 실제 창에 붙으므로
 화면과 Python 사이의 연결(js_api)까지 시험한다. 닫기 확인 창은 Windows 창 메시지(WM_CLOSE)로 확인한다.
@@ -32,6 +33,17 @@ def check(name, ok, detail=""):
     RESULTS.append((name, bool(ok), str(detail)))
     print(("통과 " if ok else "실패 ") + name + (f" — {detail}" if detail else ""), flush=True)
     return ok
+
+
+def click_pager(page, sel):
+    """결과 칸의 쪽 번호를 누른다. 높이 780px 이하 창은 위쪽 쪽 번호를 숨기므로(D-200) 사용자처럼 보이는 쪽을 누른다."""
+    page.click(("#pgTop " if page.is_visible("#pgTop") else "#pgBot ") + sel)
+
+
+def view_size() -> dict:
+    """브라우저 모드의 창 크기: PISCAN_UI_SIZE=1028x753 이면 빌드 서버(1024x768 화면)와 같은 작은 창."""
+    w, h = (os.environ.get("PISCAN_UI_SIZE") or "1360x880").split("x")
+    return {"width": int(w), "height": int(h)}
 
 
 def free_port() -> int:
@@ -153,7 +165,7 @@ class App:
                     url = line[line.index("http://"):].strip()
             exe_path = os.environ.get("PW_CHROMIUM_PATH")             # 미리 설치된 Chromium 을 쓸 때
             self.browser = self.pw.chromium.launch(**({"executable_path": exe_path} if exe_path else {}))
-            self.page = self.browser.new_page(viewport={"width": 1360, "height": 880})
+            self.page = self.browser.new_page(viewport=view_size())
             self.page.goto(url)
         self.page.wait_for_selector("#boot", state="detached", timeout=60000)
         return self.page
@@ -236,7 +248,7 @@ def many_files(page, app):
         wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.includes('같은 값 묶음')", 30)
         check("'같은 값 묶어 보기' 기본 켜짐·풀면 모두 보임", grouped and "검출 1,889건" in all_cnt, f"기본={grouped}, 풀면 {all_cnt}")
         first = page.text_content("#rows .fhead .fh-name b")
-        page.click('#pgTop [data-page="2"]')
+        click_pager(page, '[data-page="2"]')
         wait_js(page, "S.pane.page === 2", 30)
         time.sleep(0.5)
         check("전체 발견 위치: 2쪽 이동", page.text_content("#pgTop .pg-cnt").startswith("21~40") and page.text_content("#rows .fhead .fh-name b") != first,
@@ -265,12 +277,12 @@ def many_files(page, app):
         # 결과 상세: 1,500건 → 100줄씩 15쪽
         page.evaluate("(() => { const f = S.files.find(x => x.name === '01_고객명부.csv'); S.sel = f.index; S.pane = {type:'', grade:'', text:'', offset:0, total:0, group:false, risk:''}; renderFileList(); renderPane(); })()")
         wait_js(page, "document.querySelector('#pgTop .pg-cnt')", 30)
-        page.click('#pgTop [data-page="15"]')
+        click_pager(page, '[data-page="15"]')
         wait_js(page, "S.pane.page === 15", 30)
         time.sleep(0.5)
         cnt = page.text_content("#pgTop .pg-cnt")
         check("결과 상세: 100줄씩·마지막 쪽", cnt.startswith("1,401~1,500 / 1,500") and page.locator("#rows .tr").count() == 100, cnt)
-        page.click('#pgTop [aria-label="첫 쪽"]')
+        click_pager(page, '[aria-label="첫 쪽"]')
         wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.startsWith('1~100')", 30)   # 다시 그린 뒤
         page.click('#pgBot [aria-label="끝 쪽"]')
         wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.startsWith('1,401')", 30)
