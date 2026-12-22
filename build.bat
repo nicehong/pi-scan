@@ -27,7 +27,7 @@ python -m pip install -r requirements.txt -r requirements-dev.txt || goto :err
 
 echo [3/7] 테스트 (합성 샘플 생성 후 단위·통합 테스트)
 python tests\make_samples.py || goto :err
-python -m unittest discover -s tests || goto :err
+python tests\parallel.py || goto :err
 
 echo [4/7] 묶음 Tesseract 점검
 if not exist "%TESS%\tesseract.exe" (
