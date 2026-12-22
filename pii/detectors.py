@@ -766,7 +766,7 @@ def _id13(foreign: bool):
 # ------------------------------------------------------------------ 표의 칸·열 이름으로 거르기 (D-194, 수행사 정형데이터 결과)
 _CELL_LABEL = {
     "rrn": re.compile(r"주민|외국인|(?<![발재학])생년|실명|고유\s*식별|본인\s*확인|개인\s*(?:식별\s*)?번호|신분|(?<![a-z])(?:frn|foreign(?:er)?|alien)(?![a-z])|jumin|rrn|ssn|resident|reg(?:ist\w*)?_?no", re.I),
-    "card": re.compile(r"카드|결제|신용|card|credit|(?<![a-z])(?:pay|payment|pan)(?![a-z])", re.I),
+    "card": re.compile(r"(?<!관리)카드|결제|신용|card|credit|(?<![a-z])(?:pay|payment|pan)(?![a-z])", re.I),
     "driver": re.compile(r"면허|고유\s*식별|driver|licen[cs]e", re.I),
     "passport": re.compile(r"여권|신분|실명|고유\s*식별|본인\s*확인|passport|(?<![a-z])(?:pass|pspt)(?![a-z])", re.I),
     "mobile": re.compile(r"전화|휴대|핸드폰|연락|폰|문의|팩스|국번|지역\s*번호|phone|(?<![a-z])(?:tel|hp|mobile|cell|fax)", re.I),
@@ -796,8 +796,16 @@ _FRACTION_TYPES = frozenset(("rrn", "frn", "card", "driver", "mobile", "account"
 _CODE_TYPES = frozenset(("rrn", "frn", "card", "passport"))
 _COLUMN_TYPES = _CELL_TYPES | _FRACTION_TYPES | _CODE_TYPES
 
+# '외국인 적립근로자수'·'카드 결제건수' 같은 집계 열 — 낱말은 맞아도 번호 열이 아님 (수행사 원본 확인, D-196)
+_COUNT_HDR = re.compile(r"(?:자|원|일|건|회|대|명|매|장|개)\s*수$|(?:소계|합계|총계|비율|금액|인원)$")
+
+
+def _type_label(tid: str, h: str) -> bool:
+    return _CELL_LABEL[tid].search(h) is not None and _COUNT_HDR.search(h.strip()) is None
+
+
 def _labeled_hdr(tid: str, h: str) -> bool:
-    return (bool(_CELL_LABEL[tid].search(h)) or (tid in ("rrn", "frn") and _PLAIN_REG_NO.match(h) is not None)
+    return (_type_label(tid, h) or (tid in ("rrn", "frn") and _PLAIN_REG_NO.match(h) is not None)
             or (tid in _CODE_TYPES and _BARE_NO.match(h) is not None))
 
 
@@ -826,7 +834,7 @@ def _joined_why(ctx, tid: str, m, has_cells: bool, hdr: str):
         cols.append(ctx.header(at))
     split = all(not h or _SPLIT_PART.match(h) for h in cols)
     if has_cells and any(cols):
-        if (any(h and _CELL_LABEL[tid].search(h) for h in cols)
+        if (any(h and _type_label(tid, h) for h in cols)
                 and all(not h or _SPLIT_PART.match(h) or _labeled_hdr(tid, h) for h in cols)):
             return None, None
         if not split:
