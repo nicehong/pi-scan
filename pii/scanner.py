@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import logging
 import multiprocessing
+from multiprocessing.reduction import ForkingPickler
 import os
 import stat
 import threading
@@ -117,9 +118,17 @@ def partial_message(res: dict):
 _DOC_FAMILY_EXT = frozenset((".docx", ".xlsx", ".xlsm", ".pptx", ".hwpx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt", ".hwp"))
 
 
+def _with_worker_meta(res: dict, settings: dict) -> dict:
+    if settings.get("_progress_key") and _cache.get("box_err"):
+        res["_box_err"] = _cache.pop("box_err")
+    return res
+
+
 def scan_file(path: str, settings: dict, control=None) -> dict:
     """파일 1개 검사 → FileResult(dict). 원문 값은 결과에 넣지 않는다.
     control: 같은 프로세스에서 검사할 때 일시 중지·중지를 파일 도중에도 반영하기 위한 Scanner (작업자 프로세스는 None)"""
+    if settings.get("_progress_key") and _cache.get("pause_ev") is not None and _cache["pause_ev"].is_set():
+        return _with_worker_meta({"_requeue": True, "path": path}, settings)
     t0 = time.time()
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1].lower()
@@ -152,7 +161,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             raise CannotScan(f"파일 크기 상한({settings['max_file_mb']}MB) 초과")
         if st.st_size == 0:
             res["message"] = "빈 파일 (0바이트)"
-            return _finish(res, t0)
+            return _with_worker_meta(_finish(res, t0), settings)
         # 파일 단위 예외(보관 근거 있음·파일 전체 오탐): 내용이 그대로면 검사하지 않고 '예외'로 둔다
         for x in exc.get("files", []):
             if x["size"] == st.st_size and x["sha"] == sha.get():
@@ -161,7 +170,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 res["exception"] = x["status"]
                 res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
                 res["sha"] = x["sha"]
-                return _finish(res, t0)
+                return _with_worker_meta(_finish(res, t0), settings)
         src_path = long_path(path)
         reason = check_protected(src_path, ext) if ext in SUPPORTED_EXT else None
         # 확장자 변조·모르는 확장자 (D-149 ①): 확장자와 내용이 다르다고만 나온 파일(DRM 제품 표시 없음), 목록에 없는 확장자,
@@ -260,10 +269,17 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
         member = None
         chk = settings.get("_checkpoint")
-        progress = FileProgress(settings.get("_sub_progress"), settings.get("_progress_box"))
+        pbox = settings.get("_progress_box")
+        if pbox is None and settings.get("_progress_key") and _cache.get("box") is not None:
+            pbox = (_cache["box"], settings["_progress_key"])
+        progress = FileProgress(settings.get("_sub_progress"), pbox)
         progress(text="읽는 중", force=True)
         src_settings = dict(src_settings, _ocr_stats=ocr_stats)
-        if chk is None and settings.get("_progress_box") is not None:
+        if pbox is not None and "_progress_box" not in src_settings:
+            src_settings = dict(src_settings, _progress_box=pbox)
+        if settings.get("_ocr_off") and "_ocr_off_fn" not in src_settings:
+            src_settings = dict(src_settings, _ocr_off_fn=lambda: True)
+        if chk is None and pbox is not None:
             chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
         src_settings = dict(src_settings, _progress=progress, _checkpoint=chk)
         # 큰 파일 안에서 이어서 검사 (D-109): 지난번 멈춘 자리의 결과·상태로 시작하고, 추출기에는 다시 시작할 위치를 넘김
@@ -288,7 +304,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             vfr.update(resume["vfr"])
             vfr["seen"] = dict(vfr["seen"])
         resume_sink = None
-        if settings.get("_resumable") and not is_part:
+        if settings.get("_resumable") and not is_part and (settings.get("_resume_local") is not None or progress.box is not None):
             def resume_sink(ck):
                 """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
                 payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"),
@@ -527,7 +543,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sp = res["spoof"]
         note = f"{SPOOF_NOTE} — 확장자 {sp['ext']}, 실제 형식 {FORMAT_NAME.get(sp['real'], sp['real'])}({sp['real']})로 검사"
         res["message"] = note + (f" · {res['message']}" if res.get("message") else "")
-    return _finish(res, t0)
+    return _with_worker_meta(_finish(res, t0), settings)
 
 
 class FileProgress:
@@ -540,6 +556,12 @@ class FileProgress:
         self.local, self.box, self.last = local, box, 0.0
         self.t0 = time.time()
         self.rec = {"frac": None, "text": "", "where": "", "segs": 0, "at": time.time()}
+
+    def _drop_box(self, err: Exception):
+        if self.box is not None and _cache.get("box") is self.box[0]:
+            _cache["box"] = None
+            _cache["box_err"] = type(err).__name__
+        self.box = None
 
     def __call__(self, frac=None, text=None, segs=None, force=False, where=None):
         now = time.time()
@@ -571,8 +593,8 @@ class FileProgress:
         try:
             self.box[0]["ck:" + self.box[1]] = p
             self.resume_at = now or time.time()
-        except Exception:
-            pass
+        except Exception as e:
+            self._drop_box(e)
 
     def mark_paused(self, on: bool):
         """작업자가 일시 중지로 기다리기 시작·끝: 주 프로그램이 '멈추는 중'→'일시 중지됨'을 알 수 있게 바로 알림 (D-104)."""
@@ -584,16 +606,16 @@ class FileProgress:
             try:
                 self.box[0][self.box[1]] = dict(self.rec)
                 self.last = time.time()
-            except Exception:
-                self.box = None
+            except Exception as e:
+                self._drop_box(e)
 
     def _push(self, now):
         if self.box is not None and now - self.t0 >= 1.0 and now - self.last >= 0.5:
             self.last = now
             try:
                 self.box[0][self.box[1]] = dict(self.rec)
-            except Exception:
-                self.box = None                       # 주 프로세스가 끝났거나 연결이 끊김 — 알림만 그만둔다
+            except Exception as e:
+                self._drop_box(e)                     # 주 프로세스가 끝났거나 연결이 끊김 — 알림만 그만둔다
 
 
 PAUSE_KEY = "__pause__"
@@ -607,6 +629,7 @@ def _worker_checkpoint(progress: "FileProgress"):
     state = {"at": time.time(), "paused": False}          # 파일 시작 0.5초 뒤부터 확인 (작은 파일은 주고받지 않음)
 
     def check() -> bool:
+        nonlocal box
         if box is None:
             return False
         now = time.time()
@@ -615,7 +638,9 @@ def _worker_checkpoint(progress: "FileProgress"):
         state["at"] = now
         try:
             paused = bool(box.get(PAUSE_KEY))
-        except Exception:
+        except Exception as e:
+            progress._drop_box(e)
+            box = None
             return False
         if not paused:
             return False
@@ -626,7 +651,9 @@ def _worker_checkpoint(progress: "FileProgress"):
                 try:
                     if not box.get(PAUSE_KEY):
                         break
-                except Exception:
+                except Exception as e:
+                    progress._drop_box(e)
+                    box = None
                     break                               # 주 프로그램과 연결이 끊김 — 이어서 진행(곧 끝내짐)
         finally:
             progress.mark_paused(False)
@@ -696,11 +723,20 @@ def _finish(res: dict, t0: float) -> dict:
     return res
 
 
-def _worker_init():
+def _worker_init(box_bytes=None, pause_ev=None):
     try:
         os.nice(5)  # 작업자 우선순위를 조금 낮춰 PC 사용에 지장을 줄인다
     except (AttributeError, OSError):
         pass
+    _cache["box"] = None
+    _cache["box_err"] = None
+    _cache["pause_ev"] = pause_ev
+    if box_bytes:
+        try:
+            _cache["box"] = ForkingPickler.loads(box_bytes)
+        except Exception as e:
+            _cache["box"] = None
+            _cache["box_err"] = type(e).__name__
 
 
 def _load_exceptions() -> dict:
@@ -762,6 +798,8 @@ class Scanner:
         self.ocr_alert = None         # 알리는 중이면 {"files": N} (N은 계속 늘어남)
         self.ocr_off = False          # [글자 인식 끄고 계속]
         self._box = None              # 작업자 공유 사전 (글자 인식 끔 알림)
+        self._pause_ev = None         # 작업자 새 파일 시작 보류 신호 (일시 중지)
+        self._pending_count = 0       # 병렬 작업자에게 맡긴 작업 수
         self.fingerprint = ""        # 검사 조건 지문 (D-60)
         self.restored_at = 0.0        # 보관해 둔 지난 결과를 연 경우 그 저장 시각 (D-59)
         self._prev: dict = {}
@@ -843,6 +881,11 @@ class Scanner:
         if self.running and not self.pause_event.is_set():
             self.pause_started = time.time()
             self.pause_event.set()
+            if self._pause_ev is not None:
+                try:
+                    self._pause_ev.set()
+                except Exception:
+                    pass
 
     def resume(self):
         if self.pause_event.is_set():
@@ -851,6 +894,11 @@ class Scanner:
             self.pause_spans.append((self.pause_started, now))
             self.pause_started = 0.0
             self.pause_event.clear()
+        if self._pause_ev is not None:
+            try:
+                self._pause_ev.clear()
+            except Exception:
+                pass
 
     @property
     def paused(self) -> bool:
@@ -1109,15 +1157,25 @@ class Scanner:
                 try:
                     mgr = ctx.Manager()
                     box = mgr.dict()
+                    box_bytes = bytes(ForkingPickler.dumps(box))
                     self._box = box
                 except Exception:
                     log.warning("진행 공유 사전을 만들지 못함", exc_info=True)
-                    mgr = box = None
+                    mgr = box = box_bytes = None
+                try:
+                    pause_ev = ctx.Event()
+                    if self.pause_event.is_set() and not self.cancel_event.is_set():
+                        pause_ev.set()
+                    self._pause_ev = pause_ev
+                except Exception:
+                    pause_ev = None
                 keys: dict = {}                    # 작업 → 공유 사전 열쇠
                 key_seq = itertools.count()
                 try:
-                    self._parallel(ctx, paths, workers, opts, splittable, tick, box, keys, key_seq)
+                    self._parallel(ctx, paths, workers, opts, splittable, tick, box, keys, key_seq, box_bytes, pause_ev)
                 finally:
+                    self._pause_ev = None
+                    self._pending_count = 0
                     if mgr is not None:
                         try:
                             mgr.shutdown()
@@ -1138,24 +1196,34 @@ class Scanner:
             if on_done:
                 on_done(self.summary())
 
-    def _parallel(self, ctx, paths, workers, opts, splittable, tick, box, keys, key_seq):
+    def _parallel(self, ctx, paths, workers, opts, splittable, tick, box, keys, key_seq, box_bytes=None, pause_ev=None):
         """여러 작업자 검사 (run에서 분리, D-97)."""
-        with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, mp_context=ctx) as ex:
+        if box is not None and box_bytes is None:
+            try:
+                box_bytes = bytes(ForkingPickler.dumps(box))
+            except Exception:
+                box = box_bytes = None
+        with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init, initargs=(box_bytes, pause_ev), mp_context=ctx) as ex:
             remaining = deque(paths)       # 아직 맡기지 않은 파일 (또는 큰 zip의 한 부분: (묶음 번호, 부분 번호))
             pending: dict = {}             # 작업자에게 맡긴 파일·부분
             groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
             gid_seq = itertools.count()
             killed = False
             killed_pids: list = []         # 중지로 끝낸 작업자 — 그들의 임시 폴더만 정리 (D-123 ④)
+            box_warned = False
 
             def path_of(job):
                 return groups[job[0]]["path"] if isinstance(job, tuple) else job
 
             def submit(job):
                 k = keys[job] = f"j{next(key_seq)}"
-                o = dict(opts, _progress_box=(box, k)) if box is not None else opts
-                if not isinstance(job, tuple) and box is not None:
-                    o = dict(o, _resumable=True, _resume=self._partial_for(job))   # 큰 파일 안에서 이어서 (D-109)
+                o = dict(opts, _progress_key=k) if box is not None else opts
+                if self.ocr_off:
+                    o = dict(o, _ocr_off=True)
+                if not isinstance(job, tuple):
+                    partial = self._partial_for(job)
+                    if box is not None or partial is not None:
+                        o = dict(o, _resumable=bool(box is not None), _resume=partial)   # 큰 파일 안에서 이어서 (D-109)
                 if isinstance(job, tuple):
                     g = groups[job[0]]
                     return ex.submit(scan_file, g["path"], dict(o, **g["members"][job[1]]))
@@ -1231,6 +1299,14 @@ class Scanner:
             sent_pause = False
             while (pending or remaining) and not (self.cancel_event.is_set() and not pending):
                 want = bool(self.paused) and not self.cancel_event.is_set()
+                if pause_ev is not None:
+                    try:
+                        if want:
+                            pause_ev.set()
+                        else:
+                            pause_ev.clear()
+                    except Exception:
+                        pass
                 if box is not None and want != sent_pause:
                     try:
                         box[PAUSE_KEY] = want            # 작업자에게 일시 중지·계속 알림 → 읽던 자리에서 기다림 (D-104)
@@ -1242,8 +1318,10 @@ class Scanner:
                     for fut in list(pending):
                         if fut.cancel():
                             back = pending.pop(fut)
+                            keys.pop(back, None)
                             if not self.cancel_event.is_set():
                                 remaining.appendleft(back)
+                    self._pending_count = len(pending)
                     if self.cancel_event.is_set() and pending and not killed:
                         # 중지: 검사 중인 작업자를 끝까지 기다리지 않고 바로 끝낸다 (큰 동영상 등, D-92)
                         killed = True
@@ -1288,6 +1366,7 @@ class Scanner:
                                     remaining.extendleft(reversed(jobs[1:]))
                                     job = jobs[0]
                         pending[submit(job)] = job
+                    self._pending_count = len(pending)
                 if not pending:
                     # 진행 중인 파일이 없고 일시 중지 상태 → 재개(또는 중지)까지 기다린다
                     tick()
@@ -1333,10 +1412,20 @@ class Scanner:
                                            "findings": [], "truncated": False, "record_combos": 0,
                                            "is_pii_file": False, "masked_count": 0, "sensitive": [],
                                            "max_risk": "", "a_count": 0, "protected": False}, time.time())
+                    if isinstance(res, dict):
+                        box_err = res.pop("_box_err", None)
+                        if box_err and not box_warned:
+                            box_warned = True
+                            log.warning("scan: 작업자 진행 공유 사전 연결 실패 (%s) — 세부 진행 표시 없이 계속 검사", box_err)
+                        if res.get("_requeue"):
+                            if not self.cancel_event.is_set():
+                                remaining.appendleft(job)
+                            continue
                     if isinstance(job, tuple):
                         part_done(job, res)
                     else:
                         self._add(res)
+                self._pending_count = len(pending)
                 # 파일별 진행은 끝난 작업을 반영한 뒤에 (전에는 나눠 검사하는 큰 파일의 한 부분이 끝나는 순간
                 # 그 부분 진행은 빠지고 '끝난 부분 수'엔 아직 안 들어가 막대가 잠깐 내려갔다 올라왔음, D-114)
                 self.cur_files = live_files(time.time())
@@ -1391,6 +1480,10 @@ class Scanner:
         if state == "paused":
             if getattr(self, "cur_files", None) is not None:
                 settling = sum(1 for e in self.cur_files if not e.get("held"))
+                if not settling and not self.cur_files and self._pending_count > 0:
+                    settling = min(max(1, resolve_workers(self.options.get("workers"))), self._pending_count)
+            elif self._pending_count > 0:
+                settling = min(max(1, resolve_workers(self.options.get("workers"))), self._pending_count)
             else:
                 settling = 1 if self._reading and not self._held else 0
         return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
