@@ -49,7 +49,6 @@
     <!-- 놓는 곳 = 검사 대상 칸 (D-102). 창 어디에 놓아도 추가되지만 눈에 보이는 놓는 곳은 이 칸 하나 -->
     <div class="dropslot" id="dropSlot"><div class="chips" id="targetChips"></div><span class="dropslot-hint" id="dropSlotHint">⤓ 여기로 끌어 놓기</span></div>
     <label class="check"><input type="checkbox" class="optSub"> 하위 폴더 포함</label>
-    <button class="btn primary" id="btnRescan">다시 검사</button>
   </section>
 
   <!-- 진행 막대 (검사 중) -->
@@ -73,13 +72,14 @@
   <!-- 요약 막대 (결과 화면) -->
   <section class="summarybar" id="summaryBar" aria-label="검사 요약" hidden>
     <div class="headline">
-      <span class="muted small" id="sEyebrow">검사 완료</span>
       <strong id="sTitle"></strong>
-      <span class="took small" id="sTook" hidden></span>
+      <span class="subline"><span class="took small" id="sTook" hidden></span><span class="muted small" id="sEyebrow">검사 완료</span></span>
     </div>
     <div class="kpis" id="kpis"></div>
     <span class="grow"></span>
     <div class="save-group">
+      <button class="btn" id="btnTargets" aria-controls="targetBar" aria-expanded="false" title="검사한 파일·폴더를 보고 더 넣거나 뺍니다">검사 대상 ▾</button>
+      <button class="btn" id="btnRescan" title="같은 대상을 다시 검사합니다 (바뀌지 않은 파일은 지난 결과를 씀)">다시 검사</button>
     <div class="menu-wrap">
       <button class="btn primary" id="btnSave" aria-haspopup="true" aria-expanded="false">결과 저장 ▾</button>
       <div class="menu right" id="menuSave" role="menu" hidden>
@@ -88,7 +88,7 @@
         <button role="menuitem" data-fmt="json">JSON (전체)</button>
       </div>
     </div>
-      <button class="btn" id="btnPdf" title="보고·결재용 한 장 요약 (PDF)">요약 보고서<span class="wide-only"> (PDF 한 장)</span></button>
+      <button class="btn" id="btnPdf" title="보고·결재용 한 장 요약 (PDF)">요약 보고서</button>
     </div>
   </section>
 
