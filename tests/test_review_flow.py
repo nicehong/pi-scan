@@ -140,6 +140,66 @@ class ReviewFlowTest(unittest.TestCase):
         self.api.act_files([], "rescan")                               # 조치 전에 먼저 반영
         self.assertEqual(self.api._scanner.files[fi]["fp_count"], 1)
 
+    def test_overlapping_marks_undo_only_own(self):
+        """두 판단이 겹쳐 들어와도 되돌리기는 자기 것만 (D-204, GPT 검토)."""
+        import threading
+        fi, it = self._start()
+        real, hold, first = A._rule_sha, threading.Event(), [1]
+
+        def slow(p):
+            if first:
+                first.pop()
+                hold.wait(3)
+            return real(p)
+        A._rule_sha = slow
+        try:
+            a = threading.Thread(target=lambda: self.api.review_mark(fi, [0], "fp"))
+            b = threading.Thread(target=lambda: self.api.review_mark(fi, [1], "fp"))
+            a.start()
+            while first:
+                pass
+            b.start()
+            b.join(0.3)
+            hold.set()
+            a.join(5)
+            b.join(5)
+        finally:
+            A._rule_sha = real
+        self.assertEqual(len(A.load()["locations"]), 2)
+        self.api.undo_review()
+        self.assertEqual(len(A.load()["locations"]), 1)
+
+    def test_action_only_on_confirmed_files(self):
+        """확인 창에 보인 파일(경로)과 지금 목록이 다르면 아무것도 조치하지 않는다 (D-204, GPT 검토)."""
+        p = self._w("a.csv", CSV)
+        self._scan()
+        other = self._w("0.csv", CSV)                     # 다시 검사하면 0번이 이 파일이 됨
+        self._scan()
+        for act in ("wipe", "recycle", "keep"):
+            self.assertIn("error", self.api.act_files([0], act, "", [p]))
+        self.assertIn("error", self.api.act_files([0, 1], "wipe", "", [other]))       # 개수가 달라도
+        self.assertIn("바뀌어", self.api.start_encrypt([0], "Secret#2026", False, "", [p])["error"])
+        self.assertTrue(os.path.exists(p) and os.path.exists(other))
+        self.assertTrue(self.api.act_files([1], "wipe", "", [p]).get("ok"))
+        self.assertTrue(os.path.exists(other) and not os.path.exists(p))
+
+    def test_no_scan_while_acting(self):
+        self._w("a.csv", CSV)
+        self._scan()
+        got = []
+        real = A.mark_file
+
+        def during(path, action, reason):
+            got.append(self.api.start_scan([self.tmp]))
+            return real(path, action, reason)
+        A.mark_file = during
+        try:
+            self.api.act_files([0], "keep")
+        finally:
+            A.mark_file = real
+        self.assertIn("조치가 끝난 뒤", got[0]["error"])
+        self.assertFalse(self.api._acting)
+
     def test_settings_list_and_release(self):
         fi, it = self._start()
         self.api.mark_finding(fi, self._seq(it, "비상연락처"), "file_col", "사유")

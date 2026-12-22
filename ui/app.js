@@ -473,6 +473,8 @@ async function startScan() {
   beginScanUi();
 }
 function beginScanUi() {
+  S.scanNo = (S.scanNo || 0) + 1;
+  if (!$("actScrim").hidden) { actPending = null; closeScrim("actScrim"); toast("새 검사를 시작해 조치 확인 창을 닫았습니다", 4000); }     // 옛 결과의 확인 창을 남기지 않음 (D-204)
   S.ocrModalDone = false; S.ocrLineHiddenAt = 0; $("ocrLine").hidden = true;   // 글자 인식 응답 없음 알림은 검사마다 새로 (D-121)
   S.rv = null;
   S.scanning = true; S.paused = false; S.stopping = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
@@ -1570,6 +1572,7 @@ async function confirmAction(action, indices) {
   const files = indices.map((i) => fileOf(i)).filter(Boolean);
   if (!files.length) return;
   if (action === "encrypt") return confirmEncrypt(files);
+  const scanNo = S.scanNo;
   let warn = () => "", netIdx = new Set();
   if (action === "wipe" || action === "recycle") {
     let kinds = [];
@@ -1584,6 +1587,7 @@ async function confirmAction(action, indices) {
       warn = () => `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
     }
   }
+  if (scanNo !== S.scanNo) return toast("그사이 새 검사를 시작해 조치를 멈췄습니다. 파일을 다시 골라 주세요", 5000);
   const t = ACT[action];
   const okText = action === "wipe" ? "완전 삭제" : t[0];
   const pick = targetPicker(files, { onlyPii: ["wipe", "recycle"].includes(action), skip: action === "recycle" ? netIdx : null, onChange: (c) => {
@@ -1594,7 +1598,7 @@ async function confirmAction(action, indices) {
     okText, action === "wipe", async (reason) => {
       const targets = pick.chosen();           // 네트워크 위치는 휴지통이 없어 목록에서 고를 수 없음 (D-56)
       if (!targets.length) return toast("고른 파일이 없습니다", 4000);
-      const r = await call("act_files", targets.map((f) => f.index), action, reason);
+      const r = await call("act_files", targets.map((f) => f.index), action, reason, targets.map((f) => f.path));
       if (r.error) return toast(r.error, 5000);
       const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
       // 휴지통에서 건너뛴 네트워크 위치 파일은 선택을 남겨 두어 바로 [완전 삭제]·[암호화 보관]을 고를 수 있게 한다
@@ -1638,7 +1642,7 @@ function confirmEncrypt(files) {
     if (pw !== pw2) return toast("비밀번호와 확인이 다릅니다. 다시 시도하세요", 4000);
     const targets = pick.chosen();
     if (!targets.length) return toast("고른 파일이 없습니다", 4000);
-    const st = await call("start_encrypt", targets.map((f) => f.index), pw, bundle, reason);
+    const st = await call("start_encrypt", targets.map((f) => f.index), pw, bundle, reason, targets.map((f) => f.path));
     if (st.error) return toast(st.error, 5000);
     const r = await watchEncrypt(targets.length);
     if (!r || r.error) return toast((r && r.error) || "암호화 보관 결과를 받지 못했습니다", 6000);

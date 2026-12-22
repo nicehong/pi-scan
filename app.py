@@ -123,6 +123,8 @@ class Api:
         self._mode = mode
         self._scanner = Scanner()
         self._undo: list = []                    # 되돌릴 검토 판단 (이번 실행 동안만, D-201)
+        self._review_lock = threading.Lock()     # 검토 판단 하나를 '전 상태 보기 → 적기 → 바뀐 것 기록'까지 끊기지 않게 (D-204)
+        self._acting = False                     # 조치하는 중 (D-204)
         self._review_dirty: set = set()          # 연속 검토로 저장했지만 아직 결과에 반영하지 않은 파일
         self._window = None
         self._events: list = []          # 브라우저 모드용 콜백 대기열
@@ -237,6 +239,8 @@ class Api:
             return {"error": "검사 중에는 지난 결과를 열 수 없습니다."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 열 수 있습니다."}
+        if self._acting:
+            return {"error": "조치가 끝난 뒤 열 수 있습니다."}
         self._flush_save()
         data = session_store.load(compact=True)
         if not data:
@@ -440,6 +444,8 @@ class Api:
     def start_scan(self, paths, options=None):
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
+        if self._acting:
+            return {"error": "조치가 끝난 뒤 검사할 수 있습니다."}
         paths = [p for p in (paths or []) if p]
         if not paths:
             return {"error": "검사할 파일이나 폴더를 골라 주세요."}
@@ -513,6 +519,8 @@ class Api:
             return {"error": "이미 검사가 진행 중입니다."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
+        if self._acting:
+            return {"error": "조치가 끝난 뒤 검사할 수 있습니다."}
         self._flush_save()
         h = session_store.header()
         if not h or not h.get("targets"):
@@ -700,29 +708,55 @@ class Api:
         return {"ok": True, "path": out}
 
     # ---------------------------------------------------------------- 조치·예외 (D-31)
-    def act_files(self, indices, action, reason=""):
+    _CHANGED_MSG = "확인 창을 연 뒤 검사 결과가 바뀌어 아무 파일도 조치하지 않았습니다. 파일을 다시 골라 주세요."
+
+    def _confirmed(self, indices, paths):
+        """확인 창에서 보여 준 파일과 지금 목록의 파일이 모두 같은가 (D-204). 파일 번호는 검사할 때마다 새로 매기므로,
+        창이 떠 있는 사이 다시 검사하면 같은 번호가 다른 파일일 수 있다. 하나라도 다르면 전체를 조치하지 않는다."""
+        files = self._scanner.files
+        idx = [int(i) for i in indices or []]
+        return len(paths) == len(idx) and all(0 <= i < len(files) and files[i]["path"] == p for i, p in zip(idx, paths))
+
+    def act_files(self, indices, action, reason="", paths=None):
         """여러 파일에 조치: wipe(완전 삭제) / recycle(휴지통) / keep·false_positive(예외) / unexcept / rescan"""
-        from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 조치할 수 없습니다. 검사가 끝나거나 중지한 뒤 해 주세요."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 조치할 수 있습니다."}
         if action not in ("wipe", "recycle", "keep", "false_positive", "unexcept", "rescan"):
             return {"error": "알 수 없는 조치입니다."}
+        if paths is not None and not self._confirmed(indices, paths):
+            return {"error": self._CHANGED_MSG}
+        if self._acting:
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
+        self._acting = True                                  # 조치하는 동안 새 검사가 목록을 바꾸지 못하게 (D-204)
+        try:
+            # 지울 경로는 여기서 정해 둔다 — 도중에 목록이 바뀌어도 확인한 파일에만 조치
+            files = self._scanner.files
+            items = list(zip([int(i) for i in indices or []], paths)) if paths is not None else \
+                [(int(i), files[int(i)]["path"]) for i in indices or [] if 0 <= int(i) < len(files)]
+            return self._act_files(items, action, reason)
+        finally:
+            self._acting = False
+
+    def _mark_removed(self, i, path, how):
+        files = self._scanner.files
+        if 0 <= i < len(files) and files[i]["path"] == path:
+            self._scanner.mark_removed(i, how)
+
+    def _act_files(self, items, action, reason):
+        from pii import actions as A
         if self._review_dirty:
             self._review_apply(list(self._review_dirty))     # (D-201)
         results, rescan = [], []
-        for i in [int(x) for x in indices or []]:
-            if not 0 <= i < len(self._scanner.files):
-                continue
-            path = self._scanner.files[i]["path"]
+        for i, path in items:
             try:
                 if action == "wipe":
                     A.wipe_file(path)
-                    self._scanner.mark_removed(i, f"완전 삭제함 ({time.strftime('%H:%M')})")
+                    self._mark_removed(i, path, f"완전 삭제함 ({time.strftime('%H:%M')})")
                 elif action == "recycle":
                     A.recycle_file(path)
-                    self._scanner.mark_removed(i, f"휴지통으로 보냄 ({time.strftime('%H:%M')}) — 휴지통을 비워야 파기됩니다")
+                    self._mark_removed(i, path, f"휴지통으로 보냄 ({time.strftime('%H:%M')}) — 휴지통을 비워야 파기됩니다")
                 elif action in ("keep", "false_positive"):
                     A.mark_file(path, action, reason)
                     rescan.append(i)
@@ -768,7 +802,7 @@ class Api:
         out = []
         for i, r in zip(idx, res):
             if r["ok"]:
-                self._scanner.mark_removed(i, f"암호화 보관함 → {os.path.basename(r['zip'])}")
+                self._mark_removed(i, r["path"], f"암호화 보관함 → {os.path.basename(r['zip'])}")
             out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""),
                         "cancelled": bool(r.get("cancelled")), "name": os.path.basename(r["path"])})
         self._persist()
@@ -786,10 +820,14 @@ class Api:
             return {"error": str(e)}
         return self._enc_finish(idx, res)
 
-    def start_encrypt(self, indices, password, bundle=False, reason=""):
+    def start_encrypt(self, indices, password, bundle=False, reason="", paths=None):
         """암호화 보관을 뒤에서 시작한다 (BACKLOG B-02). 진행은 get_encrypt_status로, 취소는 cancel_encrypt로.
         비밀번호는 작업이 끝나면 버리고 저장·기록하지 않는다."""
         from pii import actions as A
+        if self._acting:
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
+        if paths is not None and not self._confirmed(indices, paths):
+            return {"error": self._CHANGED_MSG}
         idx, err = self._enc_prepare(indices, password)
         if err:
             return err
@@ -888,9 +926,20 @@ class Api:
         return self._review("fp" if verdict == "fp" else "ok", file_index, seqs, "location", "", later=True)
 
     def _review(self, verdict, file_index, seq, scope, reason="", later=False):
-        from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
+        with self._review_lock:
+            r = self._review_save(verdict, file_index, seq, scope, reason)
+        if "error" in r:
+            return r
+        if later:
+            self._review_dirty.update(r["paths"])
+            return {"ok": True, "undo": len(self._undo)}
+        return self._review_apply(r["paths"])
+
+    def _review_save(self, verdict, file_index, seq, scope, reason):
+        """판단 하나를 적고 되돌리기 목록에 넣는다 (_review_lock 안에서 부름)."""
+        from pii import actions as A
         fp = verdict == "fp"
         try:
             fi = int(file_index)
@@ -929,10 +978,7 @@ class Api:
         paths = [self._scanner.files[t]["path"] for t in targets]
         self._undo.append({"ch": ch, "path": path, "paths": paths, "label": label})
         del self._undo[:-self._UNDO_MAX]
-        if later:
-            self._review_dirty.update(paths)
-            return {"ok": True, "undo": len(self._undo)}
-        return self._review_apply(paths)
+        return {"paths": paths}
 
     def _review_apply(self, paths):
         """판단을 결과에 반영: 해당 파일만 다시 검사한다."""
@@ -954,14 +1000,15 @@ class Api:
         from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
-        if not self._undo:
-            return {"error": "되돌릴 검토가 없습니다."}
-        u = self._undo.pop()
-        try:
-            A.revert(u["ch"], u["path"], u["label"])
-        except (OSError, ValueError) as e:
-            self._undo.append(u)
-            return {"error": f"되돌리지 못했습니다 ({type(e).__name__})"}
+        with self._review_lock:
+            if not self._undo:
+                return {"error": "되돌릴 검토가 없습니다."}
+            u = self._undo.pop()
+            try:
+                A.revert(u["ch"], u["path"], u["label"])
+            except (OSError, ValueError) as e:
+                self._undo.append(u)
+                return {"error": f"되돌리지 못했습니다 ({type(e).__name__})"}
         if set(u["paths"]) <= self._review_dirty:          # 연속 검토 중이라 아직 결과에 반영하지 않은 판단
             return {"ok": True, "undo": len(self._undo), "label": u["label"], "pending": True}
         r = self._review_apply(u["paths"])
@@ -980,7 +1027,8 @@ class Api:
         if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types",
                         "file_cols", "ok_file_cols"):
             return {"error": "알 수 없는 예외 종류"}
-        r = A.remove_exception(kind, ident)
+        with self._review_lock:
+            r = A.remove_exception(kind, ident)
         rescanned = 0
         if not self._scanner.running and self._scanner.files:
             # '개인정보 맞음' 해제는 확인이 붙은 파일을, 예외·오탐 해제는 예외·오탐이 있는 파일을 다시 검사 (3차 검토 B-2)
