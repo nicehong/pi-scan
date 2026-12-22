@@ -1514,6 +1514,7 @@ let actPending = null;
 function openAct(title, bodyHtml, needReason, okLabel, danger, run) {
   $("actTitle").textContent = title; $("actBody").innerHTML = bodyHtml;
   $("actReasonLbl").hidden = $("actReason").hidden = !needReason; $("actReason").value = "";
+  $("actOk").disabled = false;
   $("actOk").textContent = okLabel; $("actOk").className = "btn " + (danger ? "dangerfill" : "primary");
   actPending = run; openScrim("actScrim", needReason ? "actReason" : "actCancel");
 }
@@ -1524,45 +1525,75 @@ $("actOk").onclick = async () => {
   actPending = null; closeScrim("actScrim");
   if (run) { $("actOk").disabled = true; try { await run(reason); } finally { $("actOk").disabled = false; } }
 };
-// 고른 파일 중 개인정보가 검출되지 않은 파일(미검출·검사 못함)이 섞여 있으면 기본으로 빼고 조치한다
 const HAS_PII = (f) => f.status === "detected" || f.status === "need_check";
-function onlyPiiHtml(all, pii) {
-  if (all.length === pii.length || !pii.length) return "";
-  return `<label class="check" style="margin-top:8px"><input type="checkbox" id="actOnlyPii" checked>
-    개인정보가 검출된 파일만 조치 (${fmt(pii.length)}개) — 미검출·검사 못함 파일 ${fmt(all.length - pii.length)}개는 빼기</label>`;
-}
-function pickTargets(all, pii) {
-  const c = $("actOnlyPii");
-  return c && c.checked ? pii : all;
+// 조치 확인 창의 대상 목록 (D-203): 전체를 보여 주고 그 자리에서 뺀다. 위험도 높은 순, 100개씩 쪽, 12개가 넘으면 찾기 칸.
+// 개인정보가 검출되지 않은 파일(미검출·검사 못함)이 섞여 있으면 onlyPii 일 때 처음부터 빼 둔다. skip: 이 조치를 할 수 없는 파일(고를 수 없음)
+const TG_PER = 100;
+function targetPicker(files, { onlyPii = false, skip = null, onChange = null } = {}) {
+  const can = (f) => !(skip && skip.has(f.index));
+  const usable = files.filter(can), pii = usable.filter(HAS_PII);
+  const mixed = onlyPii && pii.length && pii.length < usable.length;
+  const order = files.slice().sort((a, b) => (can(b) - can(a)) || (HAS_PII(b) - HAS_PII(a)) || (b.a_count || 0) - (a.a_count || 0) || (b.total || 0) - (a.total || 0) || a.path.localeCompare(b.path));
+  const on = new Set((mixed ? pii : usable).map((f) => f.index));
+  let q = "", page = 1;
+  const chosen = () => files.filter((f) => on.has(f.index));
+  const shown = () => q ? order.filter((f) => f.path.toLowerCase().includes(q)) : order;
+  const html = `<div class="tgbox"><div class="tghead"><b id="tgCount" aria-live="polite"></b><span class="grow"></span>
+      ${files.length > 12 ? `<input type="search" id="tgFind" placeholder="파일 이름·경로 찾기" aria-label="대상 파일 찾기">` : ""}
+      ${files.length > 1 ? `<button type="button" class="btn sm" id="tgAll">모두 고르기</button><button type="button" class="btn sm" id="tgNone">모두 빼기</button>` : ""}</div>
+    <div class="tglist" id="tgList" role="group" aria-label="조치할 파일"></div><div class="tgpage" id="tgPage"></div></div>
+    ${mixed ? `<label class="check" style="margin-top:8px"><input type="checkbox" id="actOnlyPii" checked> 개인정보가 검출된 파일만 조치 (${fmt(pii.length)}개) — 미검출·검사 못함 파일 ${fmt(usable.length - pii.length)}개는 빼기</label>` : ""}`;
+  const count = () => {
+    const c = chosen(), size = c.reduce((n, f) => n + (f.size || 0), 0), out = files.length - c.length;
+    $("tgCount").textContent = `조치할 파일 ${fmt(c.length)}개 (${fmtBytes(size)})${out ? ` · 뺀 파일 ${fmt(out)}개` : ""}`;
+    if (onChange) onChange(c);
+  };
+  const draw = () => {
+    const l = shown(), last = Math.max(1, Math.ceil(l.length / TG_PER)); page = Math.min(page, last);
+    $("tgList").innerHTML = l.slice((page - 1) * TG_PER, page * TG_PER).map((f) => `<label class="tg${can(f) ? "" : " off"}" title="${esc(f.path)}"><input type="checkbox" data-tg="${f.index}" ${on.has(f.index) ? "checked" : ""} ${can(f) ? "" : "disabled"}>
+        <span class="tgname">${esc(f.name)}</span><span class="tgpath">${esc(f.path.slice(0, Math.max(0, f.path.length - f.name.length)))}</span>
+        <span class="tgn">${can(f) ? (HAS_PII(f) ? esc(topTypes(f).slice(0, 2).map(([k, v]) => `${typeName(k)} ${fmt(v)}`).join(" · ")) : esc(f.status_label || "")) : "네트워크 위치 — 건너뜀"}</span></label>`).join("") || `<div class="muted small" style="padding:8px">찾는 파일이 없습니다</div>`;
+    $("tgPage").innerHTML = last > 1 ? `<button type="button" class="btn sm" data-tgp="-1" ${page <= 1 ? "disabled" : ""}>이전</button><span>${fmt(page)} / ${fmt(last)}쪽 (${fmt(l.length)}개)</span><button type="button" class="btn sm" data-tgp="1" ${page >= last ? "disabled" : ""}>다음</button>` : "";
+  };
+  const set = (list, yes) => { list.filter(can).forEach((f) => (yes ? on.add(f.index) : on.delete(f.index))); draw(); count(); };
+  const bind = () => {
+    $("tgList").onchange = (e) => { const c = e.target.closest("[data-tg]"); if (c) { c.checked ? on.add(+c.dataset.tg) : on.delete(+c.dataset.tg); count(); } };
+    $("tgPage").onclick = (e) => { const b = e.target.closest("[data-tgp]"); if (b) { page += +b.dataset.tgp; draw(); $("tgList").scrollTop = 0; } };
+    if ($("tgFind")) $("tgFind").oninput = () => { q = $("tgFind").value.trim().toLowerCase(); page = 1; draw(); const t = q ? "찾은 파일 " : "모두 "; $("tgAll").textContent = t + "고르기"; $("tgNone").textContent = t + "빼기"; };
+    if ($("tgAll")) { $("tgAll").onclick = () => set(shown(), true); $("tgNone").onclick = () => set(shown(), false); }
+    if ($("actOnlyPii")) $("actOnlyPii").onchange = (e) => set(usable.filter((f) => !HAS_PII(f)), !e.target.checked);
+    draw(); count();
+  };
+  return { html, bind, chosen };
 }
 async function confirmAction(action, indices) {
   const files = indices.map((i) => fileOf(i)).filter(Boolean);
   if (!files.length) return;
   if (action === "encrypt") return confirmEncrypt(files);
-  const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
-  let warn = "", netIdx = new Set();
+  let warn = () => "", netIdx = new Set();
   if (action === "wipe" || action === "recycle") {
     let kinds = [];
     try { kinds = (await call("path_kinds", files.map((f) => f.path))).kinds || []; } catch (_) { /* 모름 */ }
     files.forEach((f, i) => { if (kinds[i] === "network") netIdx.add(f.index); });
-    const nNet = netIdx.size, hasSsd = kinds.includes("ssd");
+    const ssd = new Set(files.filter((f, i) => kinds[i] === "ssd").map((f) => f.index));
     if (action === "wipe") {
-      warn = `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+      warn = (list) => { const nNet = list.filter((f) => netIdx.has(f.index)).length, hasSsd = list.some((f) => ssd.has(f.index)); return `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
         + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
-        + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
-    } else if (nNet) {
-      warn = `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(nNet)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
+        + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`; };
+    } else if (netIdx.size) {
+      warn = () => `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
     }
   }
   const t = ACT[action];
-  const pii = files.filter(HAS_PII), filt = ["wipe", "recycle"].includes(action) ? onlyPiiHtml(files, pii) : "";
-  openAct(`${t[0]} — ${fmt(files.length)}개 파일`, `<p>${t[1]}</p>${listHtml}${filt}${warn}`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
-    action === "wipe" ? "완전 삭제" : t[0], action === "wipe", async (reason) => {
-      let targets = filt ? pickTargets(files, pii) : files;
-      if (action === "recycle") {
-        targets = targets.filter((f) => !netIdx.has(f.index));     // 네트워크 위치는 휴지통이 없어 뺀다 (D-56)
-        if (!targets.length) return toast("네트워크 위치의 파일은 휴지통으로 보낼 수 없습니다. 완전 삭제나 암호화 보관을 쓰세요", 6000);
-      }
+  const okText = action === "wipe" ? "완전 삭제" : t[0];
+  const pick = targetPicker(files, { onlyPii: ["wipe", "recycle"].includes(action), skip: action === "recycle" ? netIdx : null, onChange: (c) => {
+    $("actTitle").textContent = `${t[0]} — ${fmt(c.length)}개 파일`; $("actWarn").innerHTML = warn(c);
+    $("actOk").textContent = files.length > 1 ? `${okText} (${fmt(c.length)}개)` : okText; $("actOk").disabled = !c.length;
+  } });
+  openAct(t[0], `<p>${t[1]}</p>${pick.html}<div id="actWarn"></div>`, ["keep", "false_positive", "wipe", "recycle"].includes(action),
+    okText, action === "wipe", async (reason) => {
+      const targets = pick.chosen();           // 네트워크 위치는 휴지통이 없어 목록에서 고를 수 없음 (D-56)
+      if (!targets.length) return toast("고른 파일이 없습니다", 4000);
       const r = await call("act_files", targets.map((f) => f.index), action, reason);
       if (r.error) return toast(r.error, 5000);
       const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
@@ -1573,6 +1604,7 @@ async function confirmAction(action, indices) {
       const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제나 암호화 보관을 고르세요)` : "";
       toast((bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`) + skipMsg, skipped.length ? 9000 : 6000);
     });
+  pick.bind();
 }
 $("btnSelAct").onclick = (e) => {
   e.stopPropagation();
@@ -1582,9 +1614,14 @@ $("btnSelAct").onclick = (e) => {
 };
 $("selActMenu").onclick = (e) => { const b = e.target.closest("[data-act]"); if (b) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); confirmAction(b.dataset.act, [...S.picked]); } };
 function confirmEncrypt(files) {
-  const listHtml = `<div class="flist">${files.slice(0, 12).map((f) => esc(f.path)).join("<br>")}${files.length > 12 ? `<br>… 외 ${fmt(files.length - 12)}개` : ""}</div>`;
-  const pii = files.filter(HAS_PII);
-  const body = `<p>${ACT.encrypt[1]}</p>${listHtml}${onlyPiiHtml(files, pii)}
+  let pwOk = false;
+  const ready = () => { $("actOk").disabled = !pwOk || !pick.chosen().length; };
+  const pick = targetPicker(files, { onlyPii: true, onChange: (c) => {
+    $("actTitle").textContent = `암호화 보관 — ${fmt(c.length)}개 파일`;
+    if (files.length > 1) $("actOk").textContent = `암호화 보관 (${fmt(c.length)}개)`;
+    ready();
+  } });
+  const body = `<p>${ACT.encrypt[1]}</p>${pick.html}
     <label class="lbl" for="encPw">비밀번호 (8자 이상, 영문·숫자·특수문자 중 2종류 이상)</label>
     <input type="password" id="encPw" autocomplete="new-password">
     <label class="lbl" for="encPw2">비밀번호 확인</label>
@@ -1599,7 +1636,8 @@ function confirmEncrypt(files) {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
     $("encPw").value = $("encPw2").value = "";
     if (pw !== pw2) return toast("비밀번호와 확인이 다릅니다. 다시 시도하세요", 4000);
-    const targets = pickTargets(files, pii);
+    const targets = pick.chosen();
+    if (!targets.length) return toast("고른 파일이 없습니다", 4000);
     const st = await call("start_encrypt", targets.map((f) => f.index), pw, bundle, reason);
     if (st.error) return toast(st.error, 5000);
     const r = await watchEncrypt(targets.length);
@@ -1619,8 +1657,10 @@ function confirmEncrypt(files) {
     const v = $("encPw").value, kinds = [/[A-Za-z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(v)).length;
     $("encMsg").textContent = !v ? "" : v.length < 8 ? "8자 이상이어야 합니다" : kinds < 2 ? "영문·숫자·특수문자 중 2종류 이상을 섞어야 합니다"
       : $("encPw2").value && $("encPw2").value !== v ? "비밀번호 확인이 다릅니다" : "사용할 수 있는 비밀번호입니다";
+    pwOk = v.length >= 8 && kinds >= 2 && $("encPw2").value === v; ready();     // 틀린 채 닫혀 고른 대상을 다시 고르지 않게 (D-203)
   };
   $("encPw").oninput = msg; $("encPw2").oninput = msg;
+  pick.bind();
   setTimeout(() => $("encPw").focus(), 30);
 }
 // 암호화 보관 진행 창 (BACKLOG B-02): 뒤에서 도는 작업을 0.25초마다 확인한다

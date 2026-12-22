@@ -1058,11 +1058,16 @@ def check_passport(m, ctx):
     return ("likely" if kw else "suspect"), ev, raw[:3] + "*" * (len(raw) - 3)
 
 
+_BARE82_SEP = re.compile(r"\(?(?:00)?82\)?[-.\s]0?10([-.\s])\d{4}\1\d{4}")
+
+
 def check_mobile(m, ctx):
     raw = m.group(0)
     d = digits(raw)
     intl = raw.startswith("+")
-    if intl:
+    bare82 = not intl and not raw.startswith(("01", "(01"))      # '+' 없이 적은 국가번호 '82-10-…'·'0082-10-…'·'8210…' (D-202)
+    if intl or bare82:
+        d = d[2:] if d.startswith("00") else d
         d = "0" + (d[2:] if not d[2:].startswith("0") else d[3:])
     if len(d) not in (10, 11) or (d.startswith("010") and len(d) != 11):
         return None
@@ -1076,6 +1081,11 @@ def check_mobile(m, ctx):
     kw = ctx.keyword("mobile", ("휴대", "핸드폰", "연락처", "전화", "HP", "mobile", "phone"), m.start(), m.end())
     if not has_sep and not intl and not kw and _neg(ctx, m):
         return None
+    if bare82 and not kw:
+        # 표지가 없으면 '82-10-2345-6789' 처럼 끊어 쓴 것만 '의심', 붙여 쓴 긴 숫자는 다른 번호일 수 있어 뺌
+        if not _BARE82_SEP.fullmatch(raw) or _neg(ctx, m):
+            return None
+        return "suspect", ["국가번호 82와 이동통신 식별번호 010 ('+' 없음, 전화 표지 없음)"], mask_phone(d)
     ev = [f"이동통신 식별번호 {d[:3]}"]
     if d.startswith("010") and (has_sep or intl):
         grade = "sure"
@@ -1118,7 +1128,7 @@ def check_tel(m, ctx):
         return _drop(ctx, f"기관 번호 표지 '{office}' 뒤의 일반전화")
     personal = ctx.keyword("tel", TEL_PRIVATE_KW, m.start(), m.end())
     if not personal and _biz_row(ctx, m):
-        return _drop(ctx, "사업자 정보 — 업체 목록의 사업장 전화")
+        return _drop(ctx, "사업자 정보 — 업체·시설 목록의 전화")
     if not personal and _dept_before(ctx.text, m.start()) and not _person_before_dept(ctx.text, m.start()):    # '정책과 044-…' — 부서 공용번호 (D-181, 사적 표지가 없을 때)
         return _drop(ctx, "부서·기관 이름 바로 뒤의 공용번호")
     if not personal and ctx.near:
@@ -1250,10 +1260,44 @@ def _biz_row(ctx, m) -> bool:
     if hdr and _PERSON_HDR.search(hdr):
         return False
     hall = getattr(ctx, "hdr_all", "")
-    return bool(hall and _BIZ_HDR.search(hall))
+    return bool(hall and (_BIZ_HDR.search(hall) or (_facility_table(hall) and not _HEAD_HDR.search(re.split(r"\s*(?:연락처|직통|전화)", hdr)[0]))))
+
+
+# 시설·기관 현황표 (D-202, 사용자 승인 2026-12-22): '어린이집명·원장명·전화번호·소재지' 처럼 줄의 주인이 시설이고 사람 열이 그 시설의 장뿐이면
+# 전화·소재지는 시설의 것(안 A 와 같은 원칙). 시설장 이름은 성명으로 찾는다. 성명·담당자·학생·직위 같은 다른 사람 열이 있으면 적용하지 않는다
+_FAC_HDR = re.compile(r"(?<!\S)(?:[가-힣]{0,6}(?:어린이집|유치원|학교|대학교?|학원|교습소|기관|시설|센터|병원|의원|약국|도서관|박물관|미술관|체육관|복지관|경로당"
+                      r"|회관|요양원|보건소|보육원|수련원|공공기관|단체|법인|지점|지사|협회|조합|재단))\s?(?:명칭|이름|명)(?!\S)")
+_SCHOOL_HDR = re.compile(r"(?:학교|대학교?|학원)\s?(?:명칭|이름|명)(?!\S)")
+_HEAD_ROLE = r"(?:원장|교장|교감|기관장|시설장|센터장|병원장|관장|이사장|학장|총장|지점장|지사장|협회장|조합장|단체장|시설\s?대표|기관\s?대표)"
+_HEAD_HDR = re.compile(r"(?<!\S)[가-힣]{0,6}?(?:" + _HEAD_ROLE + r"(?:\s?(?:성명|이름|명))?|소장\s?(?:성명|이름|명))(?:\([가-힣]{1,6}\))?(?!\S)")
+_CEO_HDR = re.compile(r"(?<!\S)(?:대표|대표자|설립자|운영자|설치자)\s?(?:성명|이름|명)?(?!\S)")
+_FAC_PERSON = re.compile(r"성명|이름|담당|학생|학년|보호자|학부모|신청|회원|고객|직원|교직|사원|환자|원아|아동명|대상자|생년|생일|나이|연령|성별|직위|직급|직책|부서"
+                         r"|소속|주민|휴대|핸드폰|자택|개인|사번|학번|강사|교사|위원|참석자|참가자|참여자|수료|교육생|수강생|수령|예금|계좌|응시|합격|지원자|선수|작성자|추천")
+_FAC_ROW: dict[str, bool] = {}
+
+
+def _facility_table(hall: str) -> bool:
+    """열 제목 전체로 '시설·기관 현황표'인지 (같은 표에서 행마다 다시 계산하지 않음)."""
+    r = _FAC_ROW.get(hall)
+    if r is None:
+        r = False
+        if _FAC_HDR.search(hall):
+            rest = _HEAD_HDR.sub(" ", _FAC_HDR.sub(" ", hall))
+            if not _SCHOOL_HDR.search(hall):             # '학교명·대표자'는 학생 대표일 수 있음
+                rest = _CEO_HDR.sub(" ", rest)
+            r = not _FAC_PERSON.search(rest) and not _CEO_HDR.search(rest)
+        if len(_FAC_ROW) > 4096:
+            _FAC_ROW.clear()
+        _FAC_ROW[hall] = r
+    return r
 
 
 INQUIRY_GAP = 8          # 이름과 '문의처' 사이 글자 수(직위까지) — D-192
+
+
+# 공문 바닥글의 '전송'(팩스 번호의 우리말 이름표) — 번호 바로 앞이고 그 앞이 줄 시작·구분자·숫자일 때만. '문자 전송 031-…'·'자료전송'은 아님 (D-202)
+_FAX_KO = re.compile(r"(?:^|[/,|;·()\[\]\t\n\d])\s*(?:전송\s?번호|전송)\s*(?:\((?:fax|팩스)\))?\s*[)\]]?\s*[:：]?\s*\(?\Z", re.I)
+_FAX_KO_HDR = re.compile(r"\s*(?:전송|전송\s?번호)\s*(?:\((?:fax|팩스)\))?\s*", re.I)
 
 
 def _tel_office_label(ctx, m) -> Optional[str]:
@@ -1265,6 +1309,8 @@ def _tel_office_label(ctx, m) -> Optional[str]:
     win = ctx.text[max(0, m.start() - 25): m.start()].lower()
     win = win[max(win.rfind("\t"), win.rfind("\n")) + 1:]          # 같은 칸·줄 안만 (D-182, H-06·M-04)
     hdr = (ctx.header(m.start()) or "").lower()
+    if "전송" in win and _FAX_KO.search(win) or "전송" in hdr and _FAX_KO_HDR.fullmatch(hdr):
+        return "전송(팩스)"
     if hdr:
         hh = list(_TEL_ANY_LABEL.finditer(hdr))
         if hh and hh[-1].group(0) in TEL_OFFICE_KW:
@@ -1685,7 +1731,7 @@ _ADDR_LABEL_ANY = re.compile(r"주소|배송지|거주지|주거지|소재지")
 
 def check_address(m, ctx):
     if _biz_row(ctx, m):
-        return _drop(ctx, "사업자 정보 — 업체 목록의 사업장 주소")
+        return _drop(ctx, "사업자 정보 — 업체·시설 목록의 주소")
     road = m.group("road")
     jibun = m.group("jibun")
     sido, sgg = m.group("sido"), m.group("sgg")
@@ -2252,7 +2298,7 @@ TYPES: list[TypeDef] = [
     TypeDef("passport", "여권번호", "A", 5, ("여권",),
             re.compile(NB + r"(?:[A-Za-z]\d{8}|[MSRGDOmsrgdo]\d{3}[A-Za-z]\d{4}|[A-Za-z]{2}\d{7})" + NA), check_passport),   # 소문자는 문맥 필수 (D-163)
     TypeDef("mobile", "휴대전화번호", "C", 6, ("휴대",),
-            re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789]|\(01[016789]\)\s?)(?:\s?[-.]\s?|\s)?\d{3,4}(?:\s?[-.]\s?|\s)?\d{4}" + NA),   # 붙임표 앞뒤 빈칸 (D-163)
+            re.compile(r"(?<![0-9A-Za-z+])(?:\+82[-\s]?(?:\(0\))?1[016789]|01[016789]|\(01[016789]\)\s?|(?<![-.])(?:(?:00)?82|\((?:00)?82\))[-.\s]?0?10(?=[-.\s]?[2-9]))(?:\s?[-.]\s?|\s)?\d{3,4}(?:\s?[-.]\s?|\s)?\d{4}" + NA),   # 붙임표 앞뒤 빈칸 (D-163)
             check_mobile),
     TypeDef("tel", "일반전화번호", "C", 7, ("전화",),
             re.compile(r"(?:" + NB + r"\(?0|(?<![0-9A-Za-z+])\+82[-\s]?(?:\(0\))?)(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)\)?(?:\s?[-.]\s?|\s|\)\s?)\d{3,4}(?:\s?[-.]\s?|\s)\d{4}" + NA
@@ -2444,6 +2490,7 @@ def _place_name_hdr(hdr: str) -> bool:
     return _PLACE_HEADER.search(hdr.strip()) is not None and _PERSON_IN_HEADER.search(hdr) is None
 
 
+_VACANT = frozenset(("공석", "공석중"))      # 자리가 빈 칸 — 성씨 '공'으로 보이던 것 (D-202)
 _HDR_KIND: dict[str, str] = {}
 
 
@@ -2454,6 +2501,8 @@ def _header_kind(hdr: str) -> str:
         if ((NAME_HEADER.search(hdr) or _ROLE_NAME_HDR.search(hdr.strip())) and not NOT_PERSON_HEADER.search(hdr)
                 and not _place_name_hdr(hdr)):
             kind = "name"
+        elif _HEAD_HDR.fullmatch(hdr.strip()):
+            kind = "head"
         elif _BARE_NAME_HDR.fullmatch(hdr):
             kind = "name?"
         elif PASSWORD_HEADER.search(hdr) and not NOT_PASSWORD_HEADER.search(hdr):
@@ -2494,7 +2543,9 @@ def header_cells(text: str, cells) -> list:
         if not val:
             continue
         vs = s + (0 if len(val) == len(raw_cell) else raw_cell.index(val))
-        if kind == "name" and is_korean_name(val) and val not in _CITY_NAMES:
+        # 시설장 열(D-202)은 '원장'(장부)처럼 다른 뜻일 수 있어 두 글자는 더 엄격한 이름 모양만
+        if (kind == "name" and is_korean_name(val) or kind == "head" and (is_korean_name(val) if len(val) > 2 else near_name_ok(val))) \
+                and val not in _CITY_NAMES and val not in _VACANT:
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
         elif kind == "name?" and len(val) >= 3 and near_name_ok(val) and val not in _DONG_NAMES and any(
