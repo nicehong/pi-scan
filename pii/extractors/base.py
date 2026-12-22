@@ -239,6 +239,20 @@ def has_pii_cells(cells) -> bool:
     return any(f.grade in ("sure", "likely") for f in _PII_DET[0].scan(text))
 
 
+_BANNER = re.compile(r"(?:19|20)\d{2}|(?:명단|명부|목록|현황|대장|내역|리스트|조서|일람표?|표)\s*(?:\(.*\))?$")
+
+
+def banner_header_rows(top: list, sub: list) -> bool:
+    """첫 줄은 표 제목 하나('2026년 신청자 명단,,,')이고 둘째 줄이 진짜 열 제목인가 (D-194 보완).
+    둘째 줄은 두 칸 이상이 모두 짧고 숫자는 '전화1' 같은 한 자리만, 절반 이상이 열 제목 낱말이어야 한다."""
+    if len(top) < 2 or not top[0].strip() or any(x.strip() for x in top[1:]) or not _BANNER.search(top[0].strip()):
+        return False
+    filled = [x.strip() for x in sub if x.strip()]
+    if len(filled) < 2 or any(len(x) > 15 or re.search(r"\d{2}|@", x) for x in filled):
+        return False
+    return sum(1 for x in filled if _HDR_WORD.search(x)) * 2 >= len(filled)
+
+
 def merge_header_rows(top: list, sub: list) -> Optional[list]:
     """두 줄 머리 행: 윗줄이 묶음 제목처럼 듬성듬성(채운 칸이 아랫줄보다 적음)할 때만 합친다 (D-146).
     윗줄 빈칸은 왼쪽 묶음 제목을 이어받는다(병합 셀). 합치지 않으면 None.
@@ -247,6 +261,8 @@ def merge_header_rows(top: list, sub: list) -> Optional[list]:
     sub = [norm_header(x) for x in sub]
     if sum(1 for x in top if x) >= sum(1 for x in sub if x):
         return None
+    if banner_header_rows(top, sub):
+        return sub
     # 아랫줄이 열 제목 낱말처럼 보일 때만 — 숫자·@ 가 없고 칸이 짧고, 절반 이상이 흔한 열 제목 낱말이어야 한다.
     # '성명,,주소' 아래 첫 데이터 행('홍길동,총무과,서울특별시 …')을 머리로 합쳐 그 행을 놓치고 값이 열 이름으로 남던 결함 (D-167)
     filled = [x for x in sub if x]

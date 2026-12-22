@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import re
 
-from .base import CannotScan, Segment, build_row, has_pii_cells, merge_header_rows, norm_header, open_text
+from .base import CannotScan, Segment, build_row, banner_header_rows, has_pii_cells, merge_header_rows, norm_header, open_text
 
 def _byte_progress(fh, path, settings):
     """큰 텍스트·CSV: 읽은 바이트/전체 크기로 진행 정도를 알리는 함수 (D-97). 알 수 없으면 None."""
@@ -99,10 +99,17 @@ def extract_csv(path: str, settings: dict):
                 tell("행", n)
             hdr_row = n == 1
             if n == 1:
+                first = row
                 use = header_mode == "yes" or (header_mode == "auto" and _looks_header(row))
                 if use:
                     headers = [norm_header(h) for h in row]
                     top = row
+            elif n == 2 and not headers and header_mode == "auto" and banner_header_rows(first, row) and _looks_header(row):
+                headers = [norm_header(h) for h in row]           # 첫 줄은 표 제목, 둘째 줄이 열 제목 (D-194 보완)
+                hdr_cache.clear()
+                suf_cache.clear()
+                hlow_cache.clear()
+                hdr_row = True
             elif n == 2 and headers and _looks_header(row):
                 merged = merge_header_rows(top, row)      # 두 줄 머리 행 (D-146)
                 if merged is not None:

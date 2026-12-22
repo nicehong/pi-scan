@@ -94,7 +94,7 @@ class ColumnContext(unittest.TestCase):
 
     # ---- 코드·ID 열
     def test_code_columns(self):
-        for h in ("등록자ID", "집계구_코드", "토지고유번호", "userId", "object_id"):
+        for h in ("등록자ID", "집계구_코드", "토지고유번호", "fileId", "object_id"):
             self.none("card", [h, "상태"], CARD, "정상")
             self.none("rrn", [h, "상태"], BAD13, "정상")
             self.found("rrn", [h, "상태"], OK13, "정상", grade="suspect")
@@ -123,6 +123,84 @@ class ColumnContext(unittest.TestCase):
             self.none("name", [h, "건수"], "남양주", "3")
         for h in ("이름", "성명", "담당자이름", "통역 이름", "시설담당자이름", "학생이름"):
             self.found("name", [h, "건수"], "홍길동", "3")
+
+    # ---- 외부 검토(2026-12-22)에서 재현한 놓침
+    def test_ambiguous_number_columns_are_kept(self):
+        for h in ("고유식별번호", "본인확인번호", "실명확인번호", "pass_no", "신청인\n번호", "회원ID", "userId"):
+            self.found("passport", [h, "비고"], "M48213097", "-")
+        for h in ("pay_no", "pan_no", "고객 번호", "회원ID", "userId"):
+            self.found("card", [h, "비고"], CARD, "-")
+        self.found("rrn", ["고유식별번호", "비고"], OK13, "-", grade="sure")
+        self.found("rrn", ["고유식별번호", "비고"], BAD13, "-")
+        self.found("frn", ["frn_no", "note"], "8805145123454", "-")
+        for h, v in (("사업자 지급번호", "110-482-938471"), ("사업자 정산", "110482938471"), ("acct_id", "110-482-938471")):
+            self.found("account", [h, "은행"], v, "신한은행")
+        self.found("rrn", ["지급계좌표", "비고"], OK13, "-", grade="sure")
+
+    def test_member_number_does_not_hide_rrn(self):
+        self.found("rrn", ["회원번호", "상태"], OK13, "정상", grade="likely")
+        self.none("other_id", ["회원번호", "상태"], OK13, "정상")
+        self.found("other_id", ["회원번호", "상태"], "K48213097", "정상")
+
+    def test_list_number_in_cell(self):
+        self.found("rrn", ["성명", "비고"], "홍길동", "주민번호 1." + OK13, grade="sure")
+        self.found("mobile", ["성명", "비고"], "홍길동", "1.01048217391")
+        self.found("mobile", ["이름", "설명"], "홍길동", "문항 3.01048217391")
+        self.found("mobile", ["내용", "비고"], "2025.12.21.01048217391", "-")
+        d = Detector()
+        ids = lambda t: [f.type_id for f in d.scan(t)]
+        self.assertEqual(ids("1.01048217391 2.01092345678").count("mobile"), 2)
+        self.assertIn("mobile", ids("참석자: 1.01048217391"))
+        self.none("rrn", ["전년동월대비증감비율", "당기"], "1." + OK13, "2." + OK13)       # 칸 전체가 소수
+        self.assertNotIn("card", ids("비율 0." + CARD))
+
+    def test_more_split_columns(self):
+        self.found("driver", ["지역", "면허번호1", "면허번호2", "면허번호3"], "경기", "12", "345678", "90")
+        self.found("mobile", ["휴대전화(1)", "2", "3"], "010", "4821", "7391")
+        self.found("mobile", ["식별번호", "국번", "뒷자리"], "010", "4821", "7391")
+        self.found("tel", ["성명", "전화번호", "국번", "가입자번호"], "홍길동", "02", "2345", "6789")
+        self.found("card", ["카드번호1", "2", "3", "4"], *C4)
+        self.found("card", ["앞번호", "중간번호1", "중간번호2", "끝번호"], *C4, grade="suspect")
+        self.found("birth", ["성명", "생년월일1", "2", "3"], "홍길동", "1988.", "07.", "14")
+        self.found("rrn", ["앞자리", "뒷자리"], NEW13[:6], NEW13[6:], grade="suspect")
+
+    def test_title_line_above_header(self):
+        """첫 줄이 '2026년 신청자 명단' 같은 표 제목인 CSV·엑셀"""
+        import openpyxl
+        rows = [["2026년 신청자 명단", "", "", ""], ["성명", "휴대전화1", "휴대전화2", "휴대전화3"], ["홍길동", "010", "4821", "7391"]]
+        p, q = os.path.join(self.tmp.name, "b.csv"), os.path.join(self.tmp.name, "b.xlsx")
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows(rows)
+        wb = openpyxl.Workbook()
+        for x in rows:
+            wb.active.append([v or None for v in x])
+        wb.save(q)
+        for path in (p, q):
+            got = {(x["type_id"], x["grade"]) for x in scan_file(path, cfg.defaults())["findings"]}
+            self.assertEqual(got, {("name", "likely"), ("mobile", "sure")}, path)
+        # 첫 줄이 제목 하나뿐이고 둘째 줄이 값이면 머리로 삼지 않음
+        with open(p, "w", encoding="utf-8", newline="") as f:
+            csv.writer(f).writerows([["2026년 명단", ""], ["홍길동", "010-4821-7391"]])
+        self.assertIn("mobile", [x["type_id"] for x in scan_file(p, cfg.defaults())["findings"]])
+
+    def test_headerless_rows_need_a_person(self):
+        d = Detector()
+        ids = lambda t: [f.type_id for f in d.scan(t)]
+        self.assertIn("rrn", ids(f"홍길동\t{NEW13[:6]}\t{NEW13[6:]}"))
+        self.assertIn(("mobile", "sure"), [(f.type_id, f.grade) for f in d.scan("홍길동\t010\t4821\t7391")])
+        self.assertIn("tel", ids("담당자 홍길동\t044\t215\t3456"))
+        self.assertIn("driver", ids("홍길동\t경기\t12\t345678\t90"))
+        self.assertNotIn("driver", ids("경기\t12\t345678\t90"))
+
+    def test_birth_and_name_headers(self):
+        for h in ("기재생년월일", "주민등록기재생년월일", "공부상기재생일"):
+            self.found("birth", ["성명", h], "홍길동", "1988-07-14")
+        for h in ("복지사이름", "사회복지사 이름"):
+            self.found("name", [h, "담당구역"], "홍길동", "분당구")
+
+    def test_place_name_does_not_keep_office_phone(self):
+        got = self.scan(["시군구이름", "전화번호", "이메일"], "남양주", "031-590-2114", "dept12@korea.kr")
+        self.assertEqual(set(got), {("email", "suspect")}, got)
 
 
 if __name__ == "__main__":
