@@ -1,0 +1,160 @@
+"""찾는 대로 검사 (D-198): 목록을 다 만들기 전에 검사를 시작하고, 문서를 이미지·동영상보다 먼저 검사한다. 합성 값만 쓴다."""
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from pii import settings as cfg                      # noqa: E402
+from pii.scanner import Scanner, _Feed               # noqa: E402
+
+TEXT = "성명: 박서연\n휴대전화 010-2345-6789\n"
+
+
+class SlowScanner(Scanner):
+    """폴더 하나를 볼 때마다 문을 열어 줘야 다음으로 가는 검사기 — 아주 큰 드라이브를 흉내 냄"""
+    gate = None
+    fail_after = None
+
+    def _list(self, emit=None, stop=lambda: False):
+        n = [0]
+
+        def slow(p):
+            emit(p)
+            n[0] += 1
+            if self.fail_after and n[0] == self.fail_after:
+                raise OSError("시험용 목록 오류")
+            if n[0] == 3 and self.gate is not None:
+                self.gate.wait(20)
+        return super()._list(slow, stop)
+
+
+class FeedTest(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self._old = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = os.path.join(self.d, "appdata")
+        self.addCleanup(lambda: os.environ.__setitem__("APPDATA", self._old) if self._old is not None else os.environ.pop("APPDATA", None))
+        self.t = os.path.join(self.d, "t")
+        os.makedirs(self.t)
+
+    def make(self, n):
+        for i in range(n):
+            with open(os.path.join(self.t, f"f{i:02d}.txt"), "w", encoding="utf-8") as fh:
+                fh.write(TEXT)
+
+    def run_scan(self, sc, workers=2, **kw):
+        errors = []
+        sc.start([self.t], dict(cfg.defaults(), workers=workers), on_error=errors.append, **kw)
+        return errors
+
+    def wait_done(self, sc, limit=60):
+        t = time.time()
+        while sc.running and time.time() - t < limit:
+            time.sleep(0.05)
+        self.assertFalse(sc.running)
+
+    def test_starts_before_listing_ends(self):
+        self.make(8)
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                sc = SlowScanner()
+                sc.gate = threading.Event()
+                self.run_scan(sc, workers)
+                try:
+                    t = time.time()
+                    while len(sc.files) < 3 and time.time() - t < 30:
+                        time.sleep(0.05)
+                    p = sc.progress()
+                    self.assertEqual(len(sc.files), 3)                     # 목록이 멈춰 있어도 찾은 세 개는 끝남
+                    self.assertTrue(p["listing"])
+                    self.assertEqual((p["state"], p["total"], p["eta"]), ("scanning", 3, None))
+                finally:
+                    sc.gate.set()
+                self.wait_done(sc)
+                p = sc.progress()
+                self.assertEqual((p["state"], p["done"], p["total"], p["listing"]), ("done", 8, 8, False))
+                self.assertEqual(len({f["path"] for f in sc.files}), 8)    # 빠지거나 두 번 검사한 파일 없음
+
+    def test_cancel_and_restart_while_listing(self):
+        self.make(6)
+        sc = SlowScanner()
+        sc.gate = threading.Event()
+        self.run_scan(sc)
+        t = time.time()
+        while len(sc.files) < 3 and time.time() - t < 30:
+            time.sleep(0.05)
+        sc.cancel()
+        sc.gate.set()
+        self.wait_done(sc)
+        self.assertEqual(sc.state, "cancelled")
+        sc.gate = None
+        self.run_scan(sc)
+        self.wait_done(sc)
+        self.assertEqual((sc.state, len(sc.files), sc.total), ("done", 6, 6))
+
+    def test_pause_while_listing(self):
+        self.make(6)
+        sc = SlowScanner()
+        sc.gate = threading.Event()
+        self.run_scan(sc)
+        t = time.time()
+        while len(sc.files) < 3 and time.time() - t < 30:
+            time.sleep(0.05)
+        sc.pause()
+        sc.gate.set()
+        time.sleep(1.0)
+        self.assertEqual((len(sc.files), sc.progress()["state"]), (3, "paused"))
+        self.assertEqual(sc.progress()["pause_settling"], 0)
+        sc.resume()
+        self.wait_done(sc)
+        self.assertEqual(len(sc.files), 6)
+
+    def test_listing_error_keeps_found_files(self):
+        self.make(8)
+        sc = SlowScanner()
+        sc.fail_after = 4
+        errors = self.run_scan(sc)
+        self.wait_done(sc)
+        self.assertEqual((len(sc.files), len(errors)), (4, 1))
+
+    def test_documents_before_media(self):
+        fd = _Feed()
+        for p in ("a.png", "b.mp4", "c.txt", "d.zip", "e.JPG", "f.xlsx"):
+            fd.put(p)
+        self.assertEqual([fd.pop()[0] for _ in range(6)], ["c.txt", "d.zip", "f.xlsx", "a.png", "b.mp4", "e.JPG"])
+        self.assertEqual(fd.pop(), (None, False))
+        self.assertTrue(fd.active())                 # 목록을 다 만들기 전에는 끝난 것이 아님
+        fd.done = True
+        self.assertFalse(fd.active())
+
+    def test_own_temp_folder_is_not_listed(self):
+        self.make(1)
+        own, other = os.path.join(self.t, "piscan_x1"), os.path.join(self.t, "piscan_자료")
+        for d in (own, other):
+            os.makedirs(d)
+            shutil.copy(os.path.join(self.t, "f00.txt"), os.path.join(d, "a.txt"))
+        open(os.path.join(own, ".owner"), "w").close()
+        sc = Scanner()
+        sc.targets, sc.options = [self.t], cfg.normalize(cfg.defaults())
+        self.assertEqual(sorted(os.path.relpath(p, self.t) for p in sc._list()), ["f00.txt", os.path.join("piscan_자료", "a.txt")])
+
+    def test_eta_waits_for_media(self):
+        sc = Scanner()
+        fd = sc._feed = _Feed()
+        sc.started_at = time.time() - 10
+        self.assertIsNone(sc._eta(fd, 5, 10))        # 아직 찾는 중
+        fd.done = True
+        self.assertAlmostEqual(sc._eta(fd, 5, 10), 10, delta=0.5)
+        fd.media = 3                                 # 이미지·동영상이 남았으면 문서 속도로 어림하지 않음
+        self.assertIsNone(sc._eta(fd, 5, 10))
+        sc._media_mark = (5.0, 0)
+        self.assertAlmostEqual(sc._eta(fd, 5, 10), 5, delta=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

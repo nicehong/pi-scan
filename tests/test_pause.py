@@ -38,9 +38,9 @@ class PauseTest(unittest.TestCase):
         make_blank_video(os.path.join(cls.one, "빈화면.mp4"), seconds=90)
         for n in ("a", "b", "c"):
             shutil.copy(os.path.join(cls.one, "빈화면.mp4"), os.path.join(cls.many, n + ".mp4"))
-        cls.queue = os.path.join(cls.d, "queue")                    # 작업자보다 파일이 많음: 동영상 3개 + 작은 파일 6개
+        cls.queue = os.path.join(cls.d, "queue")                    # 작업자보다 파일이 많음: 동영상 4개 + 작은 파일 6개 (문서를 먼저 검사하므로 기다리는 것은 네 번째 동영상, D-198)
         os.makedirs(cls.queue)
-        for n in ("a", "b", "c"):
+        for n in ("a", "b", "c", "d"):
             shutil.copy(os.path.join(cls.one, "빈화면.mp4"), os.path.join(cls.queue, n + ".mp4"))
         for i in range(6):
             with open(os.path.join(cls.queue, f"z메모{i}.txt"), "w", encoding="utf-8") as fh:
@@ -147,7 +147,7 @@ class PauseTest(unittest.TestCase):
         self.assertLess(settle, 10)
         self.assertTrue(any(f["queued"] for f in files), files)
         self.assertTrue(all(f["held"] for f in files if not f["queued"]))
-        self.assertEqual(len(sc.files), 9)
+        self.assertEqual(len(sc.files), 10)
 
 
 if __name__ == "__main__":
