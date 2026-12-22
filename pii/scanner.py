@@ -63,8 +63,13 @@ def _page_key(seg) -> tuple:
 
 
 def _example_reset() -> list:
-    """예시 상태: [남은 줄 수, 표 제목인가, 지금 예시로 보는 표, 그 표에서 지난 단위 수, 제목이 든 한 칸짜리 표]"""
-    return [0, False, None, 0, None]
+    """예시 상태: [남은 줄 수, 표 제목인가, 지금 예시로 보는 표, 그 표에서 지난 단위 수, 제목이 든 한 칸짜리 표, 제목이 있던 쪽(워드·한글),
+    제목과 표 사이에 다른 글이 있었는가]"""
+    return [0, False, None, 0, None, None, False]
+
+
+_TITLE_NOTE = re.compile(r"\s*(?:[(\[<〈《【※*·\-–—○●□■◦▪]|단위|주\s*[:)])|"
+                         r".*(?:작성|기재|입력|예시|견본|(?:아래|다음)(?:와|과)\s*같)")     # 제목과 표 사이에 흔한 '(단위: 명)'·'아래와 같이 작성' 줄
 
 
 def _example_step(ex: list, seg) -> bool:
@@ -80,13 +85,19 @@ def _example_step(ex: list, seg) -> bool:
             ex[3] += 1
             return True
         ex[:] = _example_reset()                           # 표가 끝났거나 너무 긺 — 그 뒤는 실제 자료로 봄
+    elif ex[0] > 0 and tid is None and ex[5] is not None and seg.page_at(0) not in (None, ex[5]) and not example_heading(text):
+        ex[:] = _example_reset()                           # 표가 아닌 글이 다음 쪽에 나옴 — 앞 쪽 예시 제목과 관계없는 글 (D-211)
+        return False
+    elif ex[0] > 0 and ex[6] and tid is not None and tid != ex[4]:
+        ex[:] = _example_reset()                           # 제목 → 다른 글('신청 현황') → 표: 예시 표가 아니라 실제 자료로 봄 (D-211)
+        return False
     elif ex[0] > 0 and ex[1] and tid is not None and tid != ex[4]:
         ex[2], ex[3] = tid, 1                              # 표 제목 바로 뒤의 표
         return True
     if (not seg.cells or len(seg.cells) == 1) and example_heading(text):
         title = example_title(text)
         if not seg.cells or title:
-            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid]
+            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid, seg.page_at(max(0, len(text) - 1)), False]
             return True
     if ex[0] > 0:
         if ex[4] is not None and tid == ex[4] and seg.cells:
@@ -95,6 +106,8 @@ def _example_step(ex: list, seg) -> bool:
         if ex[1] and tid is None and ex[3] < EXAMPLE_CELLS and not _HANGUL.search(text):
             ex[3] += 1                                     # PDF: 표가 줄로 풀려 나옴 — 한글 없는 줄(번호·암호화 값)은 줄 수를 세지 않음
             return True
+        if tid is None and not _TITLE_NOTE.match(text):
+            ex[6] = True
         ex[0] -= 1
         return True
     return False
@@ -773,8 +786,8 @@ def _track_id(state: list, seg) -> None:
         return
     if seg.cells:
         state[2] += 1
-        if state[2] > ID_TALK_ROWS and BARE13_SHAPE.search(seg.text) is None:
-            return
+        if state[2] > ID_TALK_ROWS and BARE13_SHAPE.search(seg.text) is None and all(c[-1] for c in seg.cells):
+            return                                         # 열 제목이 빈 칸이 있는 표는 중간에 나오는 표 제목도 봄 (D-211)
     state[1] = id_talk(seg.text)
 
 

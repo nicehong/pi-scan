@@ -649,7 +649,14 @@ def _surely_corp(ctx, m, d: str) -> bool:
     if _PERSON_NO.search(_scope_before(ctx, m)) or _PERSON_NO.search(hdr):
         return False
     near = ctx.text[max(0, m.start() - 20):m.start()] + " " + hdr
-    return _has_corp_label(near) or _corp_header(ctx, m) or _org_record(ctx, d)
+    if _has_corp_label(near) or _corp_header(ctx, m):
+        return True
+    return _org_record(ctx, d) and not _STAFF.search(ctx.text)
+
+
+# 회사 이름만으로 법인번호라고 볼 때, 같은 줄에 직원 개인을 적는 말이 있으면 빼지 않고 '의심'으로 둔다 (D-211, 외부 검토에서 재현).
+# '대표·대표이사·담당자'는 업체 목록에 늘 나오는 말이라 넣지 않음. '직원 수 120명'은 사람 이름표가 아님
+_STAFF = re.compile(r"(?:직원|사원|근로자|종업원|재직자|퇴직자|입사자|피보험자|수급자)(?!\s*(?:수|현황|\d[\d,]*\s*(?:명|인)|\())|재직|입사|퇴사")
 
 
 _PERSON_NO = re.compile(r"주민|외국인|생년|(?<![a-z])(?:rrn|frn|jumin)", re.I)
@@ -682,7 +689,6 @@ _STD_CODE_BEFORE = re.compile(r"(?<![A-Za-z])(?:isbn|issn|isni|doi|e-?isbn)(?:-1
 # 붙여 쓴 특허·실용신안·디자인·상표 등록번호 '10-0512322-0000' → 1005123220000 (D-207, 사용자 제보 2026-12-22):
 # 권리 종류 10·20·30·40 + 7자리 + 0000. 2010년 5월 12일생 모양과 겹친다
 _IP_WORD = re.compile(r"특허|실용신안|디자인\s*등록|상표|발명|출원|patent", re.I)
-_NO_BEFORE = re.compile(r"(?<![A-Za-z])No\s*[.:]?\s*$|№\s*$", re.I)
 
 
 def _ip_right_no(ctx, m, d: str, ok: bool, birth) -> Optional[str]:
@@ -693,8 +699,6 @@ def _ip_right_no(ctx, m, d: str, ok: bool, birth) -> Optional[str]:
     old = birth < RRN_NEW_SCHEME
     if d[:2] in ("10", "20", "30", "40") and d[9:12] == "000" and (word or (d[12] == "0" and not ok and old)):
         return "특허·상표 등 등록번호(권리 종류 + 7자리 + 0000)"
-    if not ok and old and _NO_BEFORE.search(before):
-        return "'No.' 바로 뒤의 13자리 번호 + 검증번호 불일치"
     return None
 
 
@@ -850,6 +854,10 @@ def _id13(foreign: bool):
         if corp_near:
             grade = "suspect"
             ev.append("법인 표지와 충돌 — 외국인 검증식 맞음")
+        if (ok and not rrn_ctx and grade == "sure" and d[:4] in CORP_OFFICE_CODES and d[4:6] in CORP_TYPE_CODES
+                and not _PERSON_NO.search(ctx.header(m.start()) or "") and not _PERSON_NO.search(_scope_before(ctx, m)) and _org_record(ctx, d)):
+            grade = "suspect"
+            ev.append("법인 표기 줄의 법인번호 모양과도 맞음 — 직원 개인 번호일 수 있어 남김")      # D-211
         # 표지도 열 제목도 붙임표도 없고 검증번호까지 틀림 — 같은 쪽 앞쪽에도 신분 번호 낱말이 없으면 scanner 가 뺀다 (D-210)
         if not ok and raw.isdigit() and not kw and not person and birth < RRN_NEW_SCHEME and not ctx.header(m.start()).strip():
             ev.append(BARE13)
