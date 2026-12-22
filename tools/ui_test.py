@@ -277,7 +277,7 @@ def many_files(page, app):
             w1 = page.evaluate(widths)
             page.focus(".colgrip[data-col=loc]"); page.keyboard.press("Home")
             w2 = page.evaluate(widths)
-            check("칸 너비: 끌면 바뀌고 Home 이면 처음으로", abs(w0[2] - w1[2] - 20) <= 2 and w2 == w0 and w0[4] >= 118, f"{w0} → {w1} → {w2}")
+            check("칸 너비: 끌면 바뀌고 Home 이면 처음으로", abs(w0[2] - w1[2] - 20) <= 2 and w2 == w0 and w0[4] >= 98 and w0[2] >= 85, f"{w0} → {w1} → {w2}")
         else:
             check("칸 너비: 좁은 창에서는 칸 제목 숨김", True)
         grouped = page.is_checked("#fGroup")

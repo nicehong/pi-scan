@@ -993,7 +993,7 @@ function tableHead(all) {
   return `<div class="th"><span>등급${grip("grade", "등급")}</span><span>항목${grip("type", "항목")}</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}${grip("loc", "위치")}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값${grip("val", "가린 값")}</span><span>근거</span></div>`;
 }
 // ------------------------------------------------------------------ 결과 표의 칸 너비 (D-208)
-const COLS = ["grade", "type", "loc", "val"], COL_MIN = 60, LAST_COL_MIN = 120;
+const COLS = ["grade", "type", "loc", "val"], COL_MIN = 60, LAST_COL_MIN = 100;
 let saveColT;
 // 손잡이로 정한 너비가 있으면 그대로(창이 좁으면 근거 칸이 남게 줄임), 없으면 '위치'는 보이는 내용만큼만 — 남는 자리는 근거가 씀
 function applyCols() {
@@ -1005,7 +1005,9 @@ function applyCols() {
   const now = COLS.map((k, i) => cells[i].getBoundingClientRect().width);
   const want = COLS.map((k, i) => w[k] || (k === "loc" ? Math.min(now[i], fitCol(tbl, i)) : now[i]));
   let over = want.reduce((a, b) => a + b, 0) + LAST_COL_MIN - total;
-  for (const i of [2, 3, 1, 0]) if (over > 0) { const cut = Math.min(over, Math.max(0, want[i] - COL_MIN)); want[i] -= cut; over -= cut; }
+  const shrink = (i, least) => { if (over > 0) { const cut = Math.min(over, Math.max(0, want[i] - least)); want[i] -= cut; over -= cut; } };
+  if (over > 0) [0, 1, 3].forEach((i) => { if (!w[COLS[i]]) shrink(i, fitCol(tbl, i)); });          // 좁은 창: 먼저 빈자리가 있는 칸을 내용만큼 줄이고
+  [3, 2, 1, 0].forEach((i) => shrink(i, 90)); [3, 2, 1, 0].forEach((i) => shrink(i, COL_MIN));     // 그래도 모자라면 고르게
   COLS.forEach((k, i) => tbl.style.setProperty("--cw-" + k, Math.round(want[i]) + "px"));
 }
 // 한 칸이 가질 수 있는 가장 큰 너비: 근거 칸을 최소로 줄인 만큼까지 — 다른 칸을 찌그러뜨리지 않음
