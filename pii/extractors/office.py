@@ -5,6 +5,7 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 
+from ..detectors import example_heading
 from .base import CannotScan, Segment, build_row, is_ole
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -137,7 +138,9 @@ def _a_text(el) -> str:
     paras = []
     for p in el.iter(A + "p"):
         paras.append("".join(n.text or "" for n in p.iter() if n.tag == A + "t"))
-    return " ".join(x for x in paras if x)
+    paras = [x for x in paras if x]
+    # '〈예시〉' 제목 문단이 있는 글상자만 줄을 나눠 예시 범위를 가림 — 나머지는 한 줄로 이어 이름과 번호가 갈라지지 않게 (D-192)
+    return ("\n" if len(paras) > 1 and any(example_heading(x) for x in paras) else " ").join(paras)
 
 
 def extract_pptx(path: str, settings: dict):
@@ -155,7 +158,7 @@ def extract_pptx(path: str, settings: dict):
                 t = _a_text(sp)
                 if t.strip():
                     rid += 1
-                    yield Segment(f"슬라이드 {num}", t, rid, "텍스트 상자")
+                    yield Segment(f"슬라이드 {num}", t, rid, "텍스트 상자", ctx_page=num)
             for tbl in root.iter(A + "tbl"):           # 표는 행 단위
                 headers: list[str] = []
                 for rno, tr in enumerate(tbl.findall(A + "tr"), 1):
@@ -166,7 +169,7 @@ def extract_pptx(path: str, settings: dict):
                     text, cells = build_row(vals, [""] * len(vals), hdrs)
                     if text.strip():
                         rid += 1
-                        yield Segment(f"슬라이드 {num}", text, rid, "행", cells=cells)
+                        yield Segment(f"슬라이드 {num}", text, rid, "행", cells=cells, ctx_page=num)
             note = f"ppt/notesSlides/notesSlide{num}.xml"
             # 노트 파일 번호는 슬라이드 번호와 다를 수 있으므로 관계 파일로 찾는다
             rel = f"ppt/slides/_rels/slide{num}.xml.rels"
@@ -178,7 +181,7 @@ def extract_pptx(path: str, settings: dict):
                     t = _a_text(sp)
                     if t.strip() and not re.fullmatch(r"\d+", t.strip()):
                         rid += 1
-                        yield Segment(f"슬라이드 {num} 노트", t, rid, "텍스트 상자")
+                        yield Segment(f"슬라이드 {num} 노트", t, rid, "텍스트 상자", ctx_page=num)
 
 
 # ------------------------------------------------------------------ HWPX

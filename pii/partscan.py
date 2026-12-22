@@ -28,7 +28,7 @@ MB = 1024 * 1024
 
 # 초/MB (풀린 크기 기준) — 판단에만 쓰는 어림값이라 결과에는 영향이 없다
 _RATE = {
-    "text": 0.4, "html": 0.5, "office": 0.3, "hwp": 0.4, "excel": 3.0, "pdf": 0.6, "mail": 0.5,
+    "text": 0.8, "html": 0.5, "office": 0.3, "hwp": 0.4, "excel": 3.0, "pdf": 0.6, "mail": 0.5,
     "subtitle": 0.4, "image": 0.5, "video": 0.2,
 }
 
@@ -65,9 +65,9 @@ def estimate(ext: str, size: int, settings: dict) -> float:
 
 
 BLOCK = 256                  # CSV·텍스트·엑셀: 한 부분이 연달아 맡는 레코드 수
-# 초/MB (파일 크기) — 리눅스 4코어 측정(개인정보가 많은 합성 자료): csv 1.6, 텍스트 0.6, xlsx 6.8
+# 초/MB (파일 크기) — 리눅스 4코어 측정(개인정보가 많은 합성 자료): csv 1.6, 텍스트 0.6~1.1, xlsx 6.8
 BLOCK_RATE = {".csv": 1.5, ".tsv": 1.5, ".xlsx": 6.0, ".xlsm": 6.0, ".xls": 2.0, ".ods": 6.0}
-TEXT_RATE = 0.6
+TEXT_RATE = 1.2              # 일반전화가 많은 안내문 실측 1.1 (D-192 — 0.6 이면 13MB 아래를 나누지 않았음)
 PDF_TEXT_RATE = 0.6          # 초/MB — 글자 있는 PDF
 PDF_OCR_PAGE = 2.0           # 초/쪽 — 글자 없는 쪽(글자 인식)
 PDF_SAMPLE = 6               # 글자 있는 쪽인지 미리 보는 쪽 수
