@@ -1542,7 +1542,7 @@ BIRTH_KW = ("생년월일", "생일", "출생", "생년", "DOB", "birth")
 
 
 # 생일이 아닌 날짜 표지 — 값에 생년월일 표지보다 더 가까우면 그 날짜는 생년월일이 아님 (D-163, 공개 엔진 2곳)
-_NOT_BIRTH = re.compile(r"발급일|발행일|입사일|퇴사일|가입일|접수일|시행일|등록일|작성일|신청일|계약일|만료일|유효기간|제조일|처리일|방문일|결제일|"
+_NOT_BIRTH = re.compile(r"발급일|발행일|입고일|출고일|점검일|검수일|입사일|퇴사일|가입일|접수일|시행일|등록일|작성일|신청일|계약일|만료일|유효기간|제조일|처리일|방문일|결제일|"
                         r"납부일|변경일|수정일|발령일|입학일|졸업일|기준일|issue|expir|join", re.I)
 # '발생일자'·'발생년월일'·'재생일시' 속 '생일'·'생년'은 생일이 아님 (D-194, 수행사 정형데이터 생년월일 142,369건 중 106,235건)
 _BIRTH_KW_RE = re.compile(r"(?:(?<![발재학])|(?<=기재)|(?<=등재))(?:생년월일|생일|생년)|출생|(?<![a-z])dob(?![a-z])|birth", re.I)
@@ -1580,15 +1580,17 @@ def _birth_label(ctx, m) -> Optional[str]:
 
 
 # 날짜 바로 뒤의 '생' — '1985.3.15.생'·'1985년 3월 15일생'. '생산'·'생방송'과 '…생부터·까지·이후'(대상 기준)는 아님 (D-197)
-_BORN_AFTER = re.compile(r"\.?\s?생(?:(?=입니다|이며|이고|으로|임)|(?![가-힣A-Za-z0-9]))"
+_BORN_AFTER = re.compile(r"\.?(?! 생 [가-힣])[ ]?생(?:(?=입니다|이며|이고|으로|임)|(?![가-힣A-Za-z0-9]))"
                          r"(?!\s?(?:이후|이전|부터|까지|이상|이하|미만|기준|[~∼–]))")
-_BORN_ANY = re.compile(r"\d\s?[일.]?\s?생(?![가-힣])|\d\s?[일.]?\s?생(?:입니다|이며|이고|으로|임)")
+_BORN_ANY = re.compile(r"\d ?[일.]? ?생(?![가-힣])|\d ?[일.]? ?생(?:입니다|이며|이고|으로|임)")
 _RANGE_BEFORE = re.compile(r"[~∼–]\s*$|부터\s*$")
 
 
 def _born_after(ctx, m) -> bool:
     return (_BORN_AFTER.match(ctx.text, m.end()) is not None
-            and _RANGE_BEFORE.search(ctx.text[max(0, m.start() - 6): m.start()]) is None)
+            and _RANGE_BEFORE.search(ctx.text[max(0, m.start() - 6): m.start()]) is None
+            and _NOT_BIRTH.search(ctx.text, max(0, m.start() - 12), m.start()) is None       # '입고일 2024. 3. 15. 생' (D-199)
+            and not _NOT_BIRTH.search(ctx.header(m.start()) or ""))
 
 
 def check_birth(m, ctx):
@@ -2319,9 +2321,12 @@ _NAME_AFTER = re.compile(r"[ \t]*[,)|/·]?[ \t]*(?P<n>[가-힣]{2,4})(?![가-힣
 
 # 줄이 바뀌며 끊긴 주민번호의 앞·뒤 조각, 앞 7자리만 적은 값 (D-197)
 _RRN_HEAD = re.compile(r"(?<![0-9A-Za-z-])(\d{6})\s?(-?)\s*$", re.A)
+_RRN_HEAD_BAD = re.compile(r"[._=?&%#]$|[0-9A-Za-z]/$|(?:https?://|www\.)\S*$", re.I | re.A)      # 웹 주소·파일 이름·소수점 뒤 (D-199)
 _RRN_TAIL = re.compile(r"\s*(-?)\s?([1-8]\d{6})(?![0-9A-Za-z-])", re.A)
 _RRN_FRONT7 = re.compile(r"(?<![0-9A-Za-z-])(\d{6})-([1-8])(?![0-9A-Za-z*●○•-]|\s?(?:호|번|차|권|판|항|조|개|건|명|부))", re.A)
 _FRONT7_LABEL = re.compile(r"(?:주민(?:등록)?\s?번호|외국인등록번호)(?:\s?\(?앞\s?[67일칠]\s?자리)?[^0-9\n]{0,15}$")
+
+_FRONT7_HDR = re.compile(r"주민|생년|생일|출생|인적|성별|birth|brth|jumin|ssn", re.I)
 
 
 def _rrn_front7(text: str, header_at) -> list:
@@ -2342,6 +2347,8 @@ def _rrn_front7(text: str, header_at) -> list:
         else:
             b = _NAME_BEFORE.search(text, max(0, s - 12), s)
             if not (b and len(b.group("n")) >= 3 and near_name_ok(b.group("n"))):
+                continue
+            if hdr and "\t" in text[b.end("n"): s] and not _FRONT7_HDR.search(hdr):     # 표의 옆 칸 이름 — '관리번호'·'번호' 열의 값 (D-199)
                 continue
             why = "바로 앞에 이름"
         out.append((GRADE_ORDER["suspect"], -TYPE_MAP["birth"].rank, -(e - s), "birth", s, e, "suspect",
@@ -2398,13 +2405,22 @@ NAME_HEADER = re.compile(r"성명|성 명|이름|고객명|성함|신청인|보�
                          r"참고인|발신인|customer_?name|full_?name|person_?name|수취인명|담당자명", re.I)     # 역할·영문 열 제목 (D-163)
 # 역할 이름으로 끝나는 열과 줄임 영문 열 — '강사료'·'참석자 수'·'교육생 소속'은 아님 (D-197, 수행사 원본의 '강사명' 열 놓침)
 _ROLE_NAME_HDR = re.compile(r"(?:강사|교육생|수강생|참석자|참가자|참여자|수료생|수료자|심사위원|평가위원|심의위원|자문위원|위원|위원장)"
-                            r"\s*(?:명|이름)?\s*(?:\d{1,2}|\([^)]{0,6}\))?$"
-                            r"|(?<![a-z])(?:emp|empl|employee|user|cust|cstmr|rprsv|rprsntv|ceo|mber|mbr|member|stdnt|student|tchr|teacher|instr|instrctr"
-                            r"|instructor|chrgr|mngr|manager|owner|wrter|writer|ptnt|patient|applcnt|applicant|psn|prsn)[ _-]?(?:nm|name)(?![a-z])", re.I)
+                            r"\s*(?:명|이름)?\s*(?:\d{1,2}|\((?:성명|이름|명|한글|국문|영문|실명|정|부|주|대표|\d{1,2})\))?$"     # '교육생(지역)'·'강사(소속)'은 아님 (D-199)
+                            r"|(?<![a-z])(?<!db_)(?<!sys_)(?<!file_)(?<!table_)(?<!schema_)(?<!window_)(?<!device_)(?<!task_)(?:emp|empl|employee|user|cust|cstmr|rprsv|rprsntv|ceo|mber|mbr|member|stdnt|student|tchr|teacher|instr|instrctr"
+                            r"|instructor|chrgr|mngr|manager|owner|wrter|writer|ptnt|patient|applcnt|applicant|psn|prsn)[ _-]?(?:nm|name)(?![a-z_])", re.I)
+# 같은 표에 이런 열이 있을 때만 'name' 열을 사람 이름으로 봄 — 'name,price' 같은 품목표는 아님 (D-199)
+_PERSON_COLS = re.compile(r"메일|연락처|전화|휴대|핸드폰|주소|생년|생일|나이|연령|성별|직위|직급|직책|부서|소속|주민|회원|고객|사번|학번"
+                          r"|(?<![a-z])(?:e[_-]?mail|phone|mobile|addr|birth|gender|user|member|employee|dept|position|jumin"
+                          r"|(?:tel|hp|dob|age|sex|ssn|emp)(?:[_-]?(?:no|num))?(?![a-z]))", re.I)
 _BARE_NAME_HDR = re.compile(r"\s*name\s*", re.I)      # 사람 이름인지 물건·장소 이름인지 알 수 없는 열 → 엄격한 이름 모양만 '의심'
 # 강사·위원은 표의 연락처 주인이 아닌 경우가 많음 (강좌 목록의 '강사명' + 기관 문의 전화)
 _OTHER_ROLE_HDR = re.compile(r"강사|위원|instr|tchr|teacher", re.I)
-_COURSE_HDR = re.compile(r"강좌|강의|과정|프로그램|교육|기관|시설|장소|과목|행사|사업|부서")
+# 강좌 표에서 '강사 전화번호'처럼 주인이 분명한 전화 열, '문의전화'·'기관 연락처'처럼 공용 번호가 분명한 전화 열 (D-199)
+_ROLE_TEL_HDR = re.compile(r"(?:강사|위원)(?!실|회|료)|instr|tchr|teacher|본인|개인|자택", re.I)
+_SHARED_TEL_HDR = re.compile(r"문의|대표|접수|안내|기관|시설|센터|장소|부서|학교|기업|업체")
+# 강좌·행사 목록에만 있는 열 — '소속기관'·'담당과목'·'부서'는 강사·위원 명부에도 있어 넣지 않음 (D-199)
+_COURSE_HDR = re.compile(r"(?<!담당)(?<!담당 )(?<!소속)(?:강좌|강의(?!\s?(?:분야|과목|경력))|과정|프로그램|강습|행사|수강료|모집"
+                         r"|교육\s?(?:명|시간|장소|기간|대상|일정))")
 # '파일 이름'·'기관 이름'처럼 사람이 아닌 것의 이름 열은 성명 열로 보지 않음 (D-72)
 NOT_PERSON_HEADER = re.compile(r"(파일|폴더|기관|회사|업체|법인|단체|사업|과제|제품|상품|품목|항목|프로그램|시스템|서버|도메인|변수|필드|"
                                r"시트|표|문서|양식|서식|부서|팀|학교|은행|지점|기업|브랜드|모델|장비|자산|계정|그룹|역할|권한|코드|"
@@ -2478,10 +2494,11 @@ def header_cells(text: str, cells) -> list:
         if not val:
             continue
         vs = s + (0 if len(val) == len(raw_cell) else raw_cell.index(val))
-        if kind == "name" and is_korean_name(val):
+        if kind == "name" and is_korean_name(val) and val not in _CITY_NAMES:
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
-        elif kind == "name?" and len(val) >= 3 and near_name_ok(val) and val not in _DONG_NAMES:
+        elif kind == "name?" and len(val) >= 3 and near_name_ok(val) and val not in _DONG_NAMES and any(
+                c[-1] and _PERSON_COLS.search(c[-1]) for c in cells):
             out.append(("name", vs, vs + len(val), "suspect", [f"열 제목 '{hdr}'", "칸 전체가 이름 모양 — 사람 이름 열인지 확인 필요"],
                         mask_name(val)))
         elif kind == "password" and _password_cell_val(val):
@@ -2595,7 +2612,7 @@ _NAME_MARK_NEAR = PERSON_TITLES + ROLE_BEFORE + ("담당자", "성명", "이름"
 _PLACE_BEFORE = re.compile(r"(?:[가-힣](?:시|군|구|도)|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)\s*$")
 _PLACE_AFTER = re.compile(r"\s*(?:[가-힣0-9]{1,8}(?:구|군|읍|면|동|리|로|길|가)(?![가-힣])|(?!0\d{1,2}[-.)\s])\d{1,4}(?:-\d{1,4})?(?:번지|\s|,|$)"
                           r"|[가-힣]{0,6}(?:청|소|센터|관|회|공단|공사|재단|병원|학교|역)(?![가-힣]))")
-# 사람 이름과 모양이 같은 실제 동 이름 — 앞이 시·군·구이거나 바로 뒤가 일반전화면 지명 ('성남시 정자동 031-…', D-197). '홍길동'은 넣지 않음
+# 사람 이름과 모양이 같은 실제 동 이름 — 앞이 시·군·구면 지명 ('성남시 정자동 031-…', D-197·D-199). '홍길동'은 넣지 않음
 _DONG_NAMES = frozenset((
     "정자동 이매동 구미동 금곡동 금광동 신흥동 신정동 신길동 신당동 신사동 신림동 신월동 신천동 신촌동 신대동 신창동 신내동 방배동 방이동 방학동 방화동 "
     "문정동 문래동 문현동 문화동 양재동 양평동 양정동 양지동 오금동 오류동 오산동 오정동 우면동 우산동 우이동 원천동 이문동 이촌동 이화동 "
@@ -2612,7 +2629,7 @@ def _place_like(seg: str, a: int, b: int) -> bool:
     after = _PLACE_AFTER.match(seg, b) is not None
     if seg[b - 1] in "시군읍면":
         return before or after
-    if seg[a:b] in _DONG_NAMES and (before or _PHONE_LIKE.match(seg, b + (seg[b:b + 1] in " (:"))):
+    if seg[a:b] in _DONG_NAMES and (before or after):       # 앞뒤에 아무 표지가 없으면 _tel_with_name 이 '의심'으로 (D-199)
         return True
     # '홍길동'·'김용구' 처럼 이름 끝에도 흔한 글자 — '성남시 홍길동 031-…' 을 놓치지 않게 앞뒤가 모두 주소 모양이거나 주민센터가 붙을 때만
     return (before and after) or _DONG_OFFICE.match(seg, b) is not None
@@ -2854,6 +2871,7 @@ class Detector:
         has_digit = _DIGIT.search(text) is not None
         has_star = "*" in text
         near = [normalize(x) for x in (near or []) if x] if not cells else []
+        broken = None                                # 두 줄로 끊긴 주민번호 (뒷자리 시작, 전체 값) — 값 지문은 전체 값으로 (D-199)
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
         ctx.near_lines = near[-2:]
         ctx.dropped = self.dropped
@@ -2915,6 +2933,7 @@ class Detector:
                 c = self._rrn_broken(text, near)
                 if c:
                     cands.append(c)
+                    broken = (c[4], _RRN_HEAD.search(near[-1]).group(1) + text[c[4]: c[5]])
             if "birth" in self.enabled and "-" in text:
                 cands.extend(_rrn_front7(text, header_at))
         # 줄 전체가 이름이고 바로 앞 줄(두 글자 이름) 또는 앞 두 줄 안(세·네 글자)에 직위어가 있으면 성명 (D-36)
@@ -3002,7 +3021,7 @@ class Detector:
                 t = TYPE_MAP[tid]
                 f = Finding(tid, t.name, t.category, grade, masked, list(ev), s, e, priority=t.rank)
                 if vkey:
-                    f.vh = _vh_fn(vkey, tid, text[s:e])
+                    f.vh = _vh_fn(vkey, tid, broken[1] if broken and broken[0] == s and tid in ("rrn", "frn") else text[s:e])
                 out.append(f)
         if len(out) > 1:
             out.sort(key=lambda f: f.start)
@@ -3022,11 +3041,19 @@ class Detector:
         tid = "frn" if foreign else "rrn"
         if tid not in self.enabled or not (frn_checksum(d) if foreign else rrn_checksum(d)):
             return None
+        # 두 줄을 이어 한 줄일 때와 같은 판정을 거침 — 예시·웹 주소·문서번호·법인번호 등을 똑같이 뺌 (D-199)
+        head = near[-1][: a.start(1)]
+        if _RRN_HEAD_BAD.search(head):
+            return None
+        one = next((f for f in self._scan(head + d[:6] + "-" + d[6:] + text[b.end(2):], None, None, near[:-1])
+                    if f.type_id == tid and f.start == len(head)), None)
+        if one is None:
+            return None
         birth = _birth_from_rrn(d)
         label = any("주민" in x or "외국인등록" in x for x in near[-2:])
         if birth is None or date.today().year - birth.year > 105 or any(k in x for k in _CORP_KW for x in near[-2:]):
             return None
-        grade = "sure" if label else "suspect" if corp_checksum(d) else "likely"     # 표지 없이 법인번호 검증식도 맞으면 '의심'
+        grade = "suspect" if one.grade == "suspect" else "sure" if label else "suspect" if corp_checksum(d) else "likely"     # 표지 없이 법인번호 검증식도 맞으면 '의심'
         s, e = b.span(2)
         return (GRADE_ORDER[grade], -TYPE_MAP[tid].rank, -(e - s), tid, s, e, grade,
                 ["앞 줄 끝 6자리와 이어짐", "생년월일 유효", "검증번호 일치"] + (["앞 줄 표지어 '주민·외국인등록번호'"] if label else []),
@@ -3054,7 +3081,7 @@ class Detector:
         row_name = cells is not None and (any(c[3] == "name" for c in cands) or ("name" not in self.enabled and any(
             t == "name" for t, *_ in header_cells(text, cells))) or _row_name_cell(text, cells))
         other = set()
-        if cells and _COURSE_HDR.search(" ".join(c[-1] for c in cells if c[-1])):     # 강좌·기관 표의 강사·위원은 연락처 주인으로 보지 않음 (D-197)
+        if cells and _COURSE_HDR.search(" ".join(c[-1] for c in cells if c[-1])):     # 강좌·기관 표의 강사·위원은 연락처 주인으로 단정하지 않음 (D-197·D-199)
             other = {i for i, c in enumerate(cands) if c[3] == "name" and c[7] and c[7][0].startswith("열 제목")
                      and _OTHER_ROLE_HDR.search(c[7][0]) and not NAME_HEADER.search(c[7][0])}
             if other and row_name:
@@ -3077,7 +3104,9 @@ class Detector:
                 adr = [(n[4], n[5]) for n in cands if n[3] == "address"]      # 주소로 잡힌 구간 안의 '성남시'·'정자동' 은 이름이 아님 (D-192)
                 if adr:
                     word_spans = [w for w in word_spans if not any(a <= w[0] and w[1] <= b for a, b in adr)]
-            if row_name or _name_linked(text, s0, e0, name_spans, word_spans):
+            tel_hdr = next((x[-1] for x in cells if x[0] <= s0 < x[1]), "") or "" if other else ""
+            sure_words = [w for w in word_spans or () if text[w[0]: w[1]] not in _DONG_NAMES]
+            if row_name or _name_linked(text, s0, e0, name_spans, sure_words) or (other and _ROLE_TEL_HDR.search(tel_hdr)):
                 where = "같은 줄에 이름(번호와 이어짐)"
             elif pid:
                 where = f"같은 행·기록에 {TYPE_MAP[pid].name}"
@@ -3086,6 +3115,14 @@ class Detector:
                 where = "바로 앞 줄에 이름"
             else:
                 where = None
+            if where is None and len(sure_words) < len(word_spans or ()) and _name_linked(text, s0, e0, name_spans, word_spans):
+                out.append((GRADE_ORDER["suspect"], c[1], c[2], c[3], c[4], c[5], "suspect",
+                            ev + ["옆의 낱말이 동 이름과 같음 — 사람 이름인지 확인 필요"], c[8]))       # '임학동 032-…' (D-199)
+                continue
+            if where is None and other and not _SHARED_TEL_HDR.search(tel_hdr):     # 강사 개인 번호인지 강좌 문의번호인지 알 수 없음 (D-199)
+                out.append((GRADE_ORDER["suspect"], c[1], c[2], c[3], c[4], c[5], "suspect",
+                            ev + ["같은 행에 강사·위원 이름 — 강좌·기관의 문의번호일 수 있어 확인 필요"], c[8]))
+                continue
             if where is None:
                 if self.dropped is not None and not any(n[3] != "tel" and n[4] < e0 and s0 < n[5] for n in cands):
                     self.dropped["이름과 이어지지 않은 일반전화(기관·업무 번호로 봄)"] += 1     # 다른 항목으로 잡힌 자리는 세지 않음 (D-182)

@@ -120,7 +120,7 @@ class FeedTest(unittest.TestCase):
         sc.fail_after = 4
         errors = self.run_scan(sc)
         self.wait_done(sc)
-        self.assertEqual((len(sc.files), len(errors)), (4, 1))
+        self.assertEqual((len(sc.files), len(errors), sc.state), (4, 1, "cancelled"))
 
     def test_documents_before_media(self):
         fd = _Feed()
@@ -150,10 +150,51 @@ class FeedTest(unittest.TestCase):
         self.assertIsNone(sc._eta(fd, 5, 10))        # 아직 찾는 중
         fd.done = True
         self.assertAlmostEqual(sc._eta(fd, 5, 10), 10, delta=0.5)
-        fd.media = 3                                 # 이미지·동영상이 남았으면 문서 속도로 어림하지 않음
+        fd.media = 4                                 # 이미지·동영상이 남았으면 문서 속도로 어림하지 않음
         self.assertIsNone(sc._eta(fd, 5, 10))
         sc._media_mark = (5.0, 0)
-        self.assertAlmostEqual(sc._eta(fd, 5, 10), 5, delta=0.5)
+        self.assertIsNone(sc._eta(fd, 9, 10))        # 문서만 더 끝났을 뿐 이미지는 0개 (D-199)
+        sc._media_done = 2                           # 5초에 2개 → 남은 2개는 5초. 이미지가 4개뿐이어도 보임
+        self.assertAlmostEqual(sc._eta(fd, 8, 10), 5, delta=0.5)
+
+    def test_error_while_paused_does_not_hang(self):
+        """일시 중지한 채 검사 쪽에서 오류가 나도 끝나고, 결과는 '완료'가 아님 (D-199)"""
+        self.make(8)
+        sc = SlowScanner()
+        sc.gate = threading.Event()
+        boom, done, errors = [], [], []
+
+        def progress(p):
+            if boom:
+                boom.clear()
+                raise RuntimeError("시험용 오류")
+        for i in range(4):
+            os.makedirs(os.path.join(self.t, f"s{i}"))
+        sc.start([self.t], dict(cfg.defaults(), workers=2), on_progress=progress, on_done=done.append, on_error=errors.append)
+        t = time.time()
+        while len(sc.files) < 3 and time.time() - t < 30:
+            time.sleep(0.05)
+        sc.pause()
+        boom.append(1)
+        sc.gate.set()
+        sc.wait(10)
+        self.assertFalse(sc.running)
+        self.assertEqual((len(done), len(errors), sc.state), (1, 1, "cancelled"))
+
+    def test_cancel_before_workers(self):
+        self.make(1)
+        os.makedirs(os.path.join(self.t, "s"))
+        sc = SlowScanner()
+        hold = threading.Event()
+        sc._excluded = lambda *a: hold.wait(10) and False       # 파일 하나만 찾은 채 목록이 느린 상황
+        called = []
+        sc._parallel = lambda *a, **k: called.append(1)
+        self.run_scan(sc)
+        time.sleep(0.3)
+        sc.cancel()
+        hold.set()
+        self.wait_done(sc)
+        self.assertEqual((sc.state, called), ("cancelled", []))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -16,11 +17,13 @@ log = logging.getLogger("pi-scan")
 
 PREFIX = "piscan_"
 OWNER = ".owner"
+_NAME_OWNER = re.compile(re.escape(PREFIX) + r"p(\d+)-", re.I)    # 이름에 적은 주인 번호 (D-199)
 OLD_GRACE = 3600          # 주인 표시가 없는 예전 판 폴더는 1시간 넘게 지난 것만 (그 판이 아직 쓰는 중일 수 있어서)
 
 
 def make_dir() -> str:
-    d = tempfile.mkdtemp(prefix=PREFIX)
+    # 이름에도 주인 번호를 넣음 — 만든 직후 [중지]로 끝나 .owner 를 못 적어도 정리할 수 있게 (D-199)
+    d = tempfile.mkdtemp(prefix=f"{PREFIX}p{os.getpid()}-")
     try:
         os.chmod(d, 0o700)
     except OSError:
@@ -63,9 +66,19 @@ def pid_alive(pid: int) -> bool:
 def _owner(d: str):
     try:
         with open(os.path.join(d, OWNER), encoding="ascii") as fh:
-            return int(fh.read().strip() or 0)
+            n = int(fh.read().strip() or 0)
+            if n:
+                return n
     except (OSError, ValueError):
-        return None
+        pass
+    m = _NAME_OWNER.match(os.path.basename(d))
+    return int(m.group(1)) if m else None
+
+
+def is_own(d: str) -> bool:
+    """PI-Scan 이 만든 임시 폴더인가 (검사 대상에서 뺌, D-198)"""
+    n = os.path.basename(d)
+    return n.lower().startswith(PREFIX) and (_NAME_OWNER.match(n) is not None or os.path.isfile(os.path.join(d, OWNER)))
 
 
 def wipe_dir(d: str) -> dict:
