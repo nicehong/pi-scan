@@ -65,6 +65,22 @@ class TempCleanup(unittest.TestCase):
         finally:
             tf.wipe_dir(d)
 
+    def test_killed_before_owner_file(self):
+        """폴더를 만든 직후(.owner 를 적기 전) [중지]로 끝난 작업자의 폴더도 이름으로 주인을 알아 정리 (D-199)"""
+        dead, other = _dead_pid(), os.getpid()
+        a = tempfile.mkdtemp(prefix=f"{tf.PREFIX}p{dead}-")
+        b = tempfile.mkdtemp(prefix=f"{tf.PREFIX}p{other}-")
+        open(os.path.join(a, tf.OWNER), "w").close()        # 파일만 생기고 번호는 못 적은 경우
+        try:
+            self.assertTrue(tf.is_own(a) and tf.is_own(b))
+            tf.cleanup_owned([dead])
+            self.assertFalse(os.path.exists(a))
+            self.assertTrue(os.path.exists(b))              # 다른 프로세스의 폴더는 건드리지 않음
+        finally:
+            for d in (a, b):
+                if os.path.exists(d):
+                    tf.wipe_dir(d)
+
 
 if __name__ == "__main__":
     unittest.main()
