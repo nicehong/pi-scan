@@ -72,6 +72,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 - **화면을 고쳤다면** 화면 자동 시험도 돌립니다(Python 용 Playwright 1.49.0 필요 — 프로젝트 구성요소가 아니므로 개발 환경에만 설치):
   ```bash
   python tools/ui_test.py 출력폴더                 # 개발용 브라우저 모드(Chromium). 다른 Chromium 을 쓰려면 PW_CHROMIUM_PATH
+  PISCAN_UI_SIZE=1028x753 python tools/ui_test.py 출력폴더   # 빌드 서버(1024x768)와 같은 작은 창. 빌드 전에는 두 크기 모두 돌린다
   ```
   Windows 빌드는 빌드한 프로그램의 실제 창으로 같은 시험을 돌리고, **실패하면 설치 파일을 올리지 않습니다.**
 - 리눅스 CI 의 Rocky 9 작업은 참고용이라 실패해도 전체 결과는 성공으로 나옵니다. **전체 결과만 보고 '통과'라고 적지 말고** 실행 요약의 'Rocky Linux 9 시험' 칸이나 경고를 확인하세요.
