@@ -15,7 +15,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import CASE_ADMIN, Detector, TYPE_NAMES, lot_header_line, example_heading, example_title
+from .detectors import BARE13, CASE_ADMIN, Detector, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
@@ -292,6 +292,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         ctx_z = [None]                               # 앞 줄 문맥이 속한 쪽 (D-182)
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
+        id_page = [None, False, 0]                # [쪽, 그 쪽에서 신분 번호 낱말을 봤는가, 지난 단위 수] (D-210)
         zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
@@ -375,6 +376,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     ex_left[:] = _example_reset()
                     ctx_z[0] = _page_key(seg)
                 skip_ex = _example_step(ex_left, seg)
+                _track_id(id_page, seg)
                 if not seg.cells:
                     recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
@@ -400,6 +402,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
                 skip_ex = _example_step(ex_left, seg)
+                _track_id(id_page, seg)
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
                     recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
@@ -415,6 +418,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
                              lot_hdr=lot_hdr[0] if not seg.cells else "")
             in_example = _example_step(ex_left, seg)
+            _track_id(id_page, seg)
+            if found and not id_page[1]:
+                n_all = len(found)
+                found = [f for f in found if BARE13 not in f.evidence]
+                if len(found) < n_all and det.dropped is not None:
+                    det.dropped["표지·붙임표 없는 13자리 + 검증번호 불일치"] += n_all - len(found)
             if found and in_example:
                 n_ex = sum(1 for f in found if f.type_id != "masked")
                 if n_ex and det.dropped is not None:
@@ -751,6 +760,25 @@ def _track_lot(state: list, text: str) -> None:
             state[0], state[1] = "", 0
 
 
+ID_TALK_ROWS = 50           # 표 행은 앞쪽 이만큼만 신분 번호 낱말을 찾음 (머리 줄은 위쪽에 있고, 수십만 행을 다 보지 않게)
+
+
+def _track_id(state: list, seg) -> None:
+    """이 쪽(압축 안에서는 그 파일의 그 쪽)에 '주민등록번호·생년월일' 같은 낱말이 나왔는지 기억한다. 값과 열 제목이 이어지지 않는
+    한글·PDF 표에서 표기 있는 번호를 '표기 없는 번호'로 잘못 빼지 않게 (D-210)."""
+    key = (getattr(seg, "ctx_key", None) or getattr(seg, "member", None), _page_key(seg))
+    if key != state[0]:
+        state[0], state[1], state[2] = key, False, 0
+    if state[1] or not seg.text:
+        return
+    if seg.cells:
+        state[2] += 1
+        if state[2] > ID_TALK_ROWS and BARE13_SHAPE.search(seg.text) is None:
+            return
+    state[1] = id_talk(seg.text)
+
+
+BARE13_SHAPE = re.compile(r"(?<!\d)\d{13}(?!\d)")
 _PLATE_CASE = re.compile(r"(\d\d)([가-힣])\*\*\d\d")
 CASE_MIN = 5                # 이 건수 이상이고
 CASE_SHARE = 0.8            # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록

@@ -293,5 +293,43 @@ class ResultReviewTest(unittest.TestCase):
         self.assertEqual(scan("접속 IP fe80::1:2\n")["ip"], 1)
 
 
+class BareNumberTest(unittest.TestCase):
+    """표기도 붙임표도 없고 검증번호까지 틀린 13자리는 뺀다 (D-210, 사용자 결정 2026-12-22)"""
+    BAD, BADF, NEW = "8503211234576", "8503215234576", "2205153234576"
+    OK = next(f"850321123457{i}" for i in range(10) if rrn_checksum(f"850321123457{i}"))
+
+    def test_dropped_without_label(self):
+        for v in (self.BAD, self.BADF):
+            for t in ("{}", "전자문서 {} 처리함", "결재 목록\n\n1 {} 완료"):
+                self.assertEqual(sum(scan(t.format(v) + "\n").values()), 0, (t, v))
+
+    def test_kept_with_hyphen_checksum_or_new_scheme(self):
+        for v in (h(self.BAD), "850321 1234576", self.OK, self.NEW):
+            self.assertEqual(scan(f"전자문서 {v} 처리함\n")["rrn"], 1, v)
+
+    def test_kept_with_label_anywhere_on_page(self):
+        row = f"박서연 {self.BAD} 010-2345-6781\n"
+        for head in ("주민등록번호", "성명 주민번호 연락처", "주 민 등 록 번 호", "성명 생년월일 연락처", "성 명 외국인등록번호", "실명번호", "고유식별번호"):
+            self.assertEqual(scan(head + "\n\n" + row * 3)["rrn"], 3, head)
+        self.assertEqual(scan(f"주민번호 {self.BAD}\n")["rrn"], 1)
+        self.assertEqual(scan(f"등록번호 {self.BAD}\n")["rrn"], 1)
+
+    def test_kept_under_column_title(self):
+        for head in ("주민등록번호", "신분확인번호", "번호", "내용"):
+            self.assertEqual(scan(f"성명,{head}\n박서연,{self.BAD}\n", "a.csv")["rrn"], 1, head)
+        self.assertEqual(scan('{"jumin": "%s"}' % self.BAD, "a.json")["rrn"], 1)
+
+    def test_label_in_other_archive_member_does_not_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.zip")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("1.txt", "주민등록번호 안내\n")
+                z.writestr("2.txt", f"전자문서 {self.BAD} 처리함\n")
+                z.writestr("3.txt", f"주민등록번호\n\n{self.BAD}\n")
+            got = [f["location"] for f in scan_file(p, settings.defaults())["findings"] if f["type_id"] == "rrn"]
+        self.assertEqual(len(got), 1)
+        self.assertIn("3.txt", got[0])
+
+
 if __name__ == "__main__":
     unittest.main()
