@@ -850,10 +850,23 @@ def _id13(foreign: bool):
         if corp_near:
             grade = "suspect"
             ev.append("법인 표지와 충돌 — 외국인 검증식 맞음")
+        # 표지도 열 제목도 붙임표도 없고 검증번호까지 틀림 — 같은 쪽 앞쪽에도 신분 번호 낱말이 없으면 scanner 가 뺀다 (D-210)
+        if not ok and raw.isdigit() and not kw and not person and birth < RRN_NEW_SCHEME and not ctx.header(m.start()).strip():
+            ev.append(BARE13)
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)
     return check
+
+
+BARE13 = "붙임표·표지 없이 붙여 쓴 13자리"
+_ID_TALK = re.compile(r"주\s*민\s*(?:등\s*록|번\s*호|\()|외\s*국\s*인|생\s*년\s*월\s*일|실\s*명|고\s*유\s*식\s*별|본\s*인\s*확\s*인|신\s*분|개\s*인\s*(?:식별\s*)?번\s*호|"
+                      r"jumin|resident|foreign|alien|passport|(?<![a-z])(?:rrn|frn|ssn|birth)", re.I)
+
+
+def id_talk(text: str) -> bool:
+    """사람의 신분 번호를 다루는 글인가 — 표 머리 줄·양식 제목·JSON 이름표 (D-210)"""
+    return _ID_TALK.search(text) is not None
 
 
 # ------------------------------------------------------------------ 표의 칸·열 이름으로 거르기 (D-194, 수행사 정형데이터 결과)
