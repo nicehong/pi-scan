@@ -1260,7 +1260,7 @@ def _biz_row(ctx, m) -> bool:
     if hdr and _PERSON_HDR.search(hdr):
         return False
     hall = getattr(ctx, "hdr_all", "")
-    return bool(hall and (_BIZ_HDR.search(hall) or (_facility_table(hall) and not _HEAD_HDR.search(re.split(r"\s*(?:연락처|직통|전화)", hdr)[0]))))
+    return bool(hall and (_BIZ_HDR.search(hall) or (_facility_table(hall) and not _other_person_cell(ctx) and not _HEAD_HDR.search(re.split(r"\s*(?:연락처|직통|전화)", hdr)[0]))))
 
 
 # 시설·기관 현황표 (D-202, 사용자 승인 2026-12-22): '어린이집명·원장명·전화번호·소재지' 처럼 줄의 주인이 시설이고 사람 열이 그 시설의 장뿐이면
@@ -1272,8 +1272,34 @@ _HEAD_ROLE = r"(?:원장|교장|교감|기관장|시설장|센터장|병원장|�
 _HEAD_HDR = re.compile(r"(?<!\S)[가-힣]{0,6}?(?:" + _HEAD_ROLE + r"(?:\s?(?:성명|이름|명))?|소장\s?(?:성명|이름|명))(?:\([가-힣]{1,6}\))?(?!\S)")
 _CEO_HDR = re.compile(r"(?<!\S)(?:대표|대표자|설립자|운영자|설치자)\s?(?:성명|이름|명)?(?!\S)")
 _FAC_PERSON = re.compile(r"성명|이름|담당|학생|학년|보호자|학부모|신청|회원|고객|직원|교직|사원|환자|원아|아동명|대상자|생년|생일|나이|연령|성별|직위|직급|직책|부서"
-                         r"|소속|주민|휴대|핸드폰|자택|개인|사번|학번|강사|교사|위원|참석자|참가자|참여자|수료|교육생|수강생|수령|예금|계좌|응시|합격|지원자|선수|작성자|추천")
+                         r"|소속|주민|휴대|핸드폰|자택|개인|사번|학번|강사|교사|위원|참석자|참가자|참여자|수료|교육생|수강생|수령|예금|계좌|응시|합격|지원자|선수|교수|작성자|추천"
+                         r"|(?<![a-z])(?:hp|mobile|cell|birth|gender|sex|age|user|member|emp|name)(?![a-z])", re.I)
 _FAC_ROW: dict[str, bool] = {}
+
+
+# 사람을 적는 열이 아닌 것 — '담당부서'·'소속교육청'·'학생수'·'정원' (D-202 보완)
+_FAC_NOT_PERSON = re.compile(r"(?<!\S)(?:(?:담당|소관|관할|주관|관리|운영|소속)?\s?(?:부서|과|교육청|교육지원청|지자체|시군구)명?|\S*(?:학생|재학생|원아|아동|직원|회원|환자|강사|교사|위원|사원|대상자|참가자|참여자|참석자|교육생|수강생|수료생|수료자|보호자|고객|지원자|합격자|응시자|이용자|종사자)\s?수|\S*(?:정원|현원|인원))(?:\([명인]\))?(?!\S)")
+
+
+def _other_person_cell(ctx) -> bool:
+    """이 행에서 시설장 열이 아닌 칸에 사람이 있는가 — 성명 열로 아는 제목(영문·역할 포함)이거나, 제목은 몰라도 칸 전체가 이름 모양 (D-202 보완, GPT 검토).
+    열 제목을 다 적어 둘 수 없으므로('수신자'·'튜터'·'받는 분') 값으로도 본다. 하나라도 있으면 시설 현황표로 보지 않는다."""
+    r = getattr(ctx, "_opc", None)
+    if r is None:
+        r = False
+        for c in ctx.cells or ():
+            h = (c[-1] or "").strip()
+            if h and (_HEAD_HDR.fullmatch(h) or _FAC_HDR.fullmatch(h) or _FAC_NOT_PERSON.fullmatch(h)):
+                continue
+            if h and not _CEO_HDR.fullmatch(h) and _header_kind(h) in ("name", "name?"):
+                r = True
+                break
+            v = ctx.text[c[0]:c[1]].strip()
+            if 2 <= len(v) <= 5 and not _CEO_HDR.fullmatch(h) and near_name_ok(v.replace(" ", "")) and v not in _DONG_NAMES and v not in _CITY_NAMES:
+                r = True
+                break
+        ctx._opc = r
+    return r
 
 
 def _facility_table(hall: str) -> bool:
@@ -1282,7 +1308,7 @@ def _facility_table(hall: str) -> bool:
     if r is None:
         r = False
         if _FAC_HDR.search(hall):
-            rest = _HEAD_HDR.sub(" ", _FAC_HDR.sub(" ", hall))
+            rest = _FAC_NOT_PERSON.sub(" ", _HEAD_HDR.sub(" ", _FAC_HDR.sub(" ", hall)))
             if not _SCHOOL_HDR.search(hall):             # '학교명·대표자'는 학생 대표일 수 있음
                 rest = _CEO_HDR.sub(" ", rest)
             r = not _FAC_PERSON.search(rest) and not _CEO_HDR.search(rest)
@@ -1297,6 +1323,8 @@ INQUIRY_GAP = 8          # 이름과 '문의처' 사이 글자 수(직위까지)
 
 # 공문 바닥글의 '전송'(팩스 번호의 우리말 이름표) — 번호 바로 앞이고 그 앞이 줄 시작·구분자·숫자일 때만. '문자 전송 031-…'·'자료전송'은 아님 (D-202)
 _FAX_KO = re.compile(r"(?:^|[/,|;·()\[\]\t\n\d])\s*(?:전송\s?번호|전송)\s*(?:\((?:fax|팩스)\))?\s*[)\]]?\s*[:：]?\s*\(?\Z", re.I)
+# '전송번호' 열만 있고 다른 전화 열이 없으면 팩스인지 문자 받을 번호인지 알 수 없음 → 버리지 않고 '의심' (GPT 검토)
+_OTHER_TEL_HDR = re.compile(r"전화|연락처|직통|휴대|핸드폰|(?<![a-z])(?:tel|phone|hp|mobile)(?![a-z])", re.I)
 _FAX_KO_HDR = re.compile(r"\s*(?:전송|전송\s?번호)\s*(?:\((?:fax|팩스)\))?\s*", re.I)
 
 
@@ -1309,7 +1337,7 @@ def _tel_office_label(ctx, m) -> Optional[str]:
     win = ctx.text[max(0, m.start() - 25): m.start()].lower()
     win = win[max(win.rfind("\t"), win.rfind("\n")) + 1:]          # 같은 칸·줄 안만 (D-182, H-06·M-04)
     hdr = (ctx.header(m.start()) or "").lower()
-    if "전송" in win and _FAX_KO.search(win) or "전송" in hdr and _FAX_KO_HDR.fullmatch(hdr):
+    if "전송" in win and _FAX_KO.search(win) or "전송" in hdr and _FAX_KO_HDR.fullmatch(hdr) and _OTHER_TEL_HDR.search(getattr(ctx, "hdr_all", "")):
         return "전송(팩스)"
     if hdr:
         hh = list(_TEL_ANY_LABEL.finditer(hdr))
@@ -2486,6 +2514,11 @@ _PLACE_HEADER = re.compile(r"(?:시도|시군구|시군|구군|자치구|읍면�
 _PERSON_IN_HEADER = re.compile(r"성명|담당자|대표자|보호자|신청인|고객|예금주|수령인|환자|복지사|상담사|교사|강사|관리자|작성자|소유자|회원|직원|학생")
 
 
+def text_hdr(cells, pos: int) -> str:
+    """pos 가 든 칸의 열 제목."""
+    return next((c[-1] for c in cells if c[0] <= pos < c[1]), "") or ""
+
+
 def _place_name_hdr(hdr: str) -> bool:
     return _PLACE_HEADER.search(hdr.strip()) is not None and _PERSON_IN_HEADER.search(hdr) is None
 
@@ -2927,6 +2960,7 @@ class Detector:
         ctx.near_lines = near[-2:]
         ctx.dropped = self.dropped
         ctx.lot_hdr = lot_hdr or ""
+        ctx.cells = cells
         ctx.hdr_all = " ".join(c[-1] for c in cells if c[-1]) if cells else ""    # 행의 열 제목 전체 (D-189 업체 목록 판단)
         cands = []   # (grade_order, rank, -len, type_id, start, end, grade, evidence, masked)
         mrrn: dict = {}                              # 가린 주민·외국인번호 (시작, 끝) → 종류 (D-82)
@@ -3185,7 +3219,10 @@ class Detector:
                 ev.insert(len(ev) - 1, f"업무 표지 '{work}'")
             if work:
                 ev.append("담당자 업무 연락처(이름과 이어진 업무 전화)")
-            out.append((GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", ev, c[8]))
+            g = "likely"
+            if cells and "전송" in text_hdr(cells, s0) and _FAX_KO_HDR.fullmatch(text_hdr(cells, s0)):
+                g, ev = "suspect", ev + ["'전송번호' 열 — 팩스 번호일 수 있어 확인 필요"]
+            out.append((GRADE_ORDER[g], c[1], c[2], c[3], c[4], c[5], g, ev, c[8]))
         return out
 
     def _email_with_link(self, cands: list, text: str, cells, near) -> list:

@@ -44,6 +44,17 @@ class Facility(unittest.TestCase):
         self.assertIn("tel", scan(["기관명,기관장,담당자,전화번호", "푸른센터,박서연,한도윤,031-729-2114"]))
         self.assertIn("address", scan(["학교명,학년,주소", f"푸른학교,3,{ADDR}"]))
 
+    def test_unknown_person_columns_kept(self):
+        """제목으로 알 수 없는 사람 열도 칸 값이 이름이면 시설 현황표로 보지 않는다 (GPT 검토)."""
+        for h in ("Manager Name", "name", "user_nm", "emp_name", "수신자", "튜터", "받는 분", "연락 받을 분", "피해자", "교수", "선수"):
+            got = scan([f"기관명,기관장,{h},전화번호,주소", f"푸른센터,박서연,한도윤,031-729-2114,{ADDR}"])
+            self.assertIn("tel", got, h)
+            self.assertIn("address", got, h)
+
+    def test_counts_and_departments_are_not_people(self):
+        for h in ("담당부서", "소속교육청", "학생수", "교직원 수", "정원", "원아수(명)"):
+            self.assertEqual(scan([f"기관명,기관장,{h},전화번호,주소", f"푸른센터,박서연,80,031-729-9000,{ADDR}"]), ["name"], h)
+
     def test_head_contact_kept(self):
         got = scan(["어린이집명,원장명,원장 연락처,원장 휴대전화", "푸른어린이집,박서연,031-729-2114,010-2345-6789"])
         self.assertEqual(got, ["mobile", "name", "tel"])
@@ -61,6 +72,14 @@ class Fax(unittest.TestCase):
             self.assertNotIn("8999", "".join(f.masked for f in Detector().scan(t)), t)
         self.assertEqual(len(text("박서연 주무관 전화 044-205-2345 전송 044-205-8999")), 1)
         self.assertEqual(scan(["담당자,직통전화,전송번호", "박서연,031-729-2114,031-729-2999"]), ["name", "tel"])
+
+    def test_lone_column_is_suspect(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.csv")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write("성명,전송번호\n박서연,031-729-2999\n")
+            got = [(f["type_id"], f["grade"]) for f in scan_file(p, settings.defaults())["findings"]]
+        self.assertEqual(got, [("name", "likely"), ("tel", "suspect")])
 
     def test_not_fax(self):
         for t in ("박서연 주무관 문자 전송 031-729-2114", "박서연 주무관 자료전송 031-729-2114"):
