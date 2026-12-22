@@ -481,9 +481,10 @@ class Api:
                 n = len(sc.files)
                 sig = tuple(sorted((p, id(v)) for p, v in list(sc.partials.items())))   # 큰 파일의 '멈춘 자리'가 바뀜 (D-109)
                 paused = sc.pause_event.is_set()
-                # 일시 중지: 바로, 그리고 작업자가 멈춘 자리를 늦게 알려 오면 그때 한 번 더
+                settled = paused and sc.progress()["pause_settling"] == 0
+                # 일시 중지: 바로, 그리고 읽던 파일이 모두 멈춘 뒤 끝난 파일이나 멈춘 자리가 바뀌었으면 한 번 더
                 # 평소: 30초(보관이 오래 걸리면 그 5배)마다, 새로 끝난 파일이나 멈춘 자리가 바뀌었을 때만
-                due = now_flag or (paused and sig != sig_saved) or (
+                due = now_flag or (paused and sig != sig_saved) or (settled and n != count) or (
                     time.time() - last >= every and (n != count or sig != sig_saved))
                 if (n or sig) and due:
                     self._autosave_now.clear()
