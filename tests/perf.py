@@ -154,7 +154,13 @@ class MemSampler(threading.Thread):
         try:
             import psutil
             p = psutil.Process()
-            return p.memory_info().rss + sum(c.memory_info().rss for c in p.children(recursive=True))
+            total = p.memory_info().rss
+            for c in p.children(recursive=True):
+                try:
+                    total += c.memory_info().rss
+                except psutil.Error:                 # 목록을 본 사이 끝난 작업자 — 전에는 측정 스레드가 멈췄음 (0.5.44 빌드)
+                    continue
+            return total
         except ImportError:
             pass
         if not os.path.isdir("/proc"):
