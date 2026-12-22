@@ -46,6 +46,31 @@ def view_size() -> dict:
     return {"width": int(w), "height": int(h)}
 
 
+def wait_target(port, timeout) -> bool:
+    """원격 디버깅 쪽에 화면(page)이 생길 때까지 기다린다. 화면이 생기기 전에 연결하면 Playwright 는 새 화면 신호를 받아야 하는데,
+    time.sleep 으로 기다리는 동안은 신호를 처리하지 않아 끝까지 0개로 보였다(T-48, 빌드마다 1회차가 실패하던 원인)."""
+    import urllib.request
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    t = time.time()
+    while time.time() - t < timeout:
+        try:
+            with op.open(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
+                if any(x.get("type") == "page" for x in json.load(r)):
+                    return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.3)
+    return False
+
+
+def pump(browser):
+    """연결 뒤에 생긴 화면의 신호를 처리하게 한다 — 아무 요청이나 한 번 주고받으면 된다."""
+    try:
+        browser.new_browser_cdp_session().detach()
+    except Exception:
+        pass
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -125,6 +150,7 @@ class App:
             self.proc = subprocess.Popen([self.exe], env=env, cwd=os.path.dirname(self.exe))
             if not wait_port(port, 90):
                 raise RuntimeError("WebView2 원격 디버깅 포트가 열리지 않음")
+            print(f"화면 준비 {'됨' if wait_target(port, 90) else '안 됨 — 그대로 연결해 봄'}", flush=True)
             self.browser = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
             self.page = None
             seen, errs = {}, []
@@ -142,6 +168,7 @@ class App:
                         except Exception as e:
                             seen[id(pg)] = f"{type(e).__name__}: {str(e)[:150]}"
                 time.sleep(0.5)
+                pump(self.browser)
             if not self.page:
                 # 원인을 남김 (전에는 '화면을 찾지 못함'만 남아 원인을 알 수 없었음)
                 diag = {"페이지": list(seen.values()), "화면 오류": errs[-20:], "프로그램 실행 중": self.proc.poll() is None,
