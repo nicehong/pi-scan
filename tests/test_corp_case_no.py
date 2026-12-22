@@ -331,5 +331,71 @@ class BareNumberTest(unittest.TestCase):
         self.assertIn("3.txt", got[0])
 
 
+class ExternalReviewTest(unittest.TestCase):
+    """외부 검토(2026-12-23)에서 나와 재현한 것 (D-211)"""
+    BAD = "8503211234576"
+
+    @staticmethod
+    def docx(*parts):
+        import docx
+        from docx.enum.text import WD_BREAK
+        x = docx.Document()
+        for p in parts:
+            if p is None:
+                x.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+            elif isinstance(p, list):
+                t = x.add_table(rows=0, cols=len(p[0]))
+                for r in p:
+                    for c, v in zip(t.add_row().cells, r):
+                        c.text = v
+            else:
+                x.add_paragraph(p)
+        with tempfile.TemporaryDirectory() as d:
+            q = os.path.join(d, "a.docx")
+            x.save(q)
+            return collections.Counter(f["type_id"] for f in scan_file(q, settings.defaults())["findings"])
+
+    def grades(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "a.txt")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+            return [(f["type_id"], f["grade"]) for f in scan_file(p, settings.defaults())["findings"] if f["type_id"] in ("rrn", "frn")]
+
+    def test_employee_line_is_suspect_not_dropped(self):
+        for t in ("주식회사 가람테크 직원 김민수 {}", "김민수 {} ㈜가람테크 재직", "㈜가람테크 근로자 {}"):
+            self.assertEqual(self.grades(t.format(h(R))), [("rrn", "suspect")], t)
+            self.assertEqual(self.grades(t.format(h(F))), [("frn", "suspect")], t)
+
+    def test_company_lists_still_dropped(self):
+        for t in ("주식회사 가람테크 대표이사 김민수 {}", "㈜가람테크 {} 대표 김민수", "㈜가람테크 {} 직원 수 120명", "㈜가람테크 {} 직원 120명",
+                  "주식회사 가람테크 직원 (법인등록번호 {})"):
+            self.assertEqual(self.grades(t.format(h(R))) + self.grades(t.format(h(F))), [], t)
+
+    def test_no_mark_follows_page_label(self):
+        for t in ("주민등록번호\n\nNo. {}", "성명 주민등록번호\n1 No. {}", "Resident Registration No. {}"):
+            self.assertEqual(self.grades(t.format(self.BAD)), [("rrn", "suspect")], t)
+        self.assertEqual(self.grades(f"기능성 음료(No. {self.BAD})"), [])
+
+    def test_example_title_and_following_table(self):
+        table = [["성명", "주민등록번호"]] + [["김민수", "850321-" + BareNumberTest.OK[6:]]] * 4
+        n = lambda *a: self.docx(*a)["rrn"]  # noqa: E731
+        self.assertEqual(n("<작성 예시>", table), 0)
+        self.assertEqual(n("<작성 예시>", "(단위: 명)", table), 0)
+        self.assertEqual(n("<작성 예시>", "아래와 같이 작성합니다.", table), 0)
+        self.assertEqual(n("<작성 예시>", None, table), 0, "제목 바로 뒤 표가 다음 쪽으로 넘어감")
+        self.assertEqual(n("<작성 예시>", "신청 현황", table), 4)
+        self.assertEqual(n("<작성 예시>", table, "신청 현황", table), 4)
+
+    def test_example_title_does_not_cross_page_for_text(self):
+        line = "신청인 김민수 주민등록번호 850321-" + BareNumberTest.OK[6:]
+        self.assertEqual(self.docx("<작성 예시>", line)["rrn"], 0)
+        self.assertEqual(self.docx("<작성 예시>", None, line)["rrn"], 1)
+
+    def test_label_after_row_50_without_titles(self):
+        text = ",\n" + "가나,다라\n" * 60 + "주민등록번호,\n" + self.BAD + ",\n"
+        self.assertEqual(scan(text, "a.csv")["rrn"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
