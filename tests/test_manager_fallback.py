@@ -165,8 +165,34 @@ def _finding_sig(files: list[dict]) -> dict:
     }
 
 
+_scale = None
+
+
+def _speed_scale() -> float:
+    """이 컴퓨터에서 시료 하나가 약 4초 걸리게 하는 배율. 진행 공유는 파일 시작 1초 뒤부터라, 빠른 서버에서는
+    고정 크기 시료가 그 전에 끝나 시험이 들쭉날쭉 실패했음 (PR #1 자동 시험)."""
+    global _scale
+    if _scale is None:
+        from pii.scanner import scan_file
+        d = tempfile.mkdtemp()
+        try:
+            _scale = 1.0
+            p = os.path.join(d, "속도.zip")
+            _make_slow_zip(p, members=20)
+            took = []
+            for _ in range(3):                       # 첫 회는 준비 시간이 섞이므로 가장 빠른 값
+                t = time.perf_counter()
+                scan_file(p, cfg.defaults())
+                took.append(time.perf_counter() - t)
+            _scale = min(8.0, max(1.0, 4.0 / (min(took) * 75 / 20)))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    return _scale
+
+
 def _make_slow_zip(path: str, members: int = 75, lines_per_member: int = 420, tag: int = 0):
-    """글자 인식(Tesseract) 없이 순수 파이썬 추출기만으로 약 2초 걸려 진행 공유(>=1.0초)가 안정적으로 일어나는 합성 압축 시료."""
+    """글자 인식(Tesseract) 없이 순수 파이썬 추출기만으로 몇 초 걸려 진행 공유(>=1.0초)가 안정적으로 일어나는 합성 압축 시료."""
+    members = round(members * _speed_scale())
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for m in range(members):
@@ -346,6 +372,33 @@ class ManagerFallbackTest(unittest.TestCase):
         self.assertLess(took, 10)
         self.assertEqual(sc.state, "cancelled")
         self.assertLess(len(sc.files), 5)
+
+
+    def test_cancel_returns_even_if_worker_died_while_checking_pause_signal(self):
+        """작업자가 일시 중지 신호를 확인하던 순간 강제 종료돼도 [중지]가 끝난다 (Event 는 잠금이 남아 멈췄음)."""
+        with open(os.path.join(self.d, "00_시작확인.txt"), "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-2345-6796\n")
+        for i in range(1, 4):
+            _make_slow_zip(os.path.join(self.d, f"긴압축_{i}.zip"), tag=i)
+        sc = Scanner()
+        sc.start([self.d], dict(cfg.defaults(), workers=2, reuse_unchanged=False))
+        self.assertTrue(wait_until(lambda: len(sc.files) >= 1 and sc.in_progress >= 1, 30))
+        sig = sc._pause_ev
+        self.assertIsNotNone(sig)
+        lock = getattr(sig, "_cond", None) or (sig.get_lock() if hasattr(sig, "get_lock") else None)
+        if lock is not None:
+            lock.acquire()                           # 죽은 작업자가 쥔 채 남긴 잠금
+        try:
+            t = threading.Thread(target=sc.cancel, daemon=True)
+            t.start()
+            t.join(5)
+            stuck = t.is_alive()
+        finally:
+            if lock is not None:
+                lock.release()
+        sc.wait(30)
+        self.assertFalse(stuck, "[중지]가 남은 잠금을 기다리며 멈춤")
+        self.assertEqual(sc.state, "cancelled")
 
 
 class NormalModeRegressionTest(unittest.TestCase):

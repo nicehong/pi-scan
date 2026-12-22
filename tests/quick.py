@@ -2,7 +2,7 @@
 
     python tests/quick.py                 # 빠른 시험 전부 (약 2분)
     python tests/quick.py test_core test_ocr_fix   # 고친 부분과 관련된 시험 파일만 (몇 초)
-    python tests/quick.py --slow          # 느린 시험만 (약 5분)
+    python tests/quick.py --slow          # 느린 시험만 (약 7분)
 
 전체 시험(`python -m unittest discover -s tests -p "test_*.py"`, 약 7분)은 올린 뒤 리눅스 자동 시험이 매번 돌리고,
 빌드 전에 한 번 더 돌린다. 시험 순서·방식은 AGENTS.md '시험' 참고.
@@ -14,7 +14,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 파일 하나에 30초 넘게 걸리는 시험 (2026-12-06 측정: 85·70·51·39·37초 — 합쳐 전체의 약 70%)
-SLOW = {"test_pause", "test_video_adaptive", "test_resume", "test_container_reveal", "test_ocr_timeout"}
+SLOW = {"test_pause", "test_video_adaptive", "test_resume", "test_container_reveal", "test_ocr_timeout", "test_manager_fallback"}
 
 
 def _flatten(suite):
