@@ -84,8 +84,24 @@ async function call(method, ...args) {
   return await r.json();
 }
 function toast(msg, ms = 3000) {
-  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  const t = $("toast"); t.textContent = msg; t.classList.remove("act"); t.classList.add("show");
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+// 확인 창 대신 되돌리기 (D-201): 방금 한 검토 판단 하나를 되돌리는 단추가 달린 알림
+function toastUndo(msg) {
+  toast(msg + " ", 9000);
+  const b = document.createElement("button");
+  b.className = "btn sm"; b.id = "btnUndo"; b.textContent = "되돌리기"; b.onclick = undoReview;
+  $("toast").appendChild(b); $("toast").classList.add("act");
+}
+async function undoReview() {
+  toast("되돌리는 중…", 20000);
+  let r = await call("undo_review");
+  if (r && r.ok && r.pending) r = Object.assign(await call("review_done"), { label: r.label });
+  if (!r || r.error) return toast((r && r.error) || "되돌리지 못했습니다", 5000);
+  S.summary = r.summary; await refreshFiles(true); renderSummaryBar();
+  toast(`되돌렸습니다: ${r.label || ""}`, 4000);
 }
 
 const S = {
@@ -458,6 +474,7 @@ async function startScan() {
 }
 function beginScanUi() {
   S.ocrModalDone = false; S.ocrLineHiddenAt = 0; $("ocrLine").hidden = true;   // 글자 인식 응답 없음 알림은 검사마다 새로 (D-121)
+  S.rv = null;
   S.scanning = true; S.paused = false; S.stopping = false; S.summary = null; S.files = []; S.sel = "summary"; S.tab = "all"; S.search = "";
   S.lastDone = -1; $("fileSearch").value = ""; S.picked.clear();
   layout("scan");
@@ -689,10 +706,10 @@ function renderSummaryBar() {
   $("kpis").innerHTML = k.map(([tab, l, v, c]) => `<button class="kpi go ${c}" data-kpi="${tab}" title="누르면 ${l} 파일만 보기"><span>${l}</span><b>${fmt(v)}</b>${vaultSub(tab)}</button>`).join("") +
     `<div class="kpi go ksplit"><span>검출 / 서로 다른 값</span><b><button class="kgo" data-go="all" title="누르면 전체 검출 목록">${fmt(s.findings_total)}</button><small> / <button class="kgo" data-go="distinct" title="같은 값이 여러 번 나와도 하나로 센 값의 수 (상세 기록분 기준) — 누르면 같은 값 묶어 보기">${fmt(s.distinct_values || 0)}</button></small></b></div>` +
     go("riskA", "고유식별정보(위험도 A)만 검출 목록으로 보기", `<span>고유식별정보</span><b>${fmt(s.a_total)}</b>`, "danger") +
-    `<div class="kpi static muted" title="문서에 이미 가려져 있던 값의 수 — 조치 완료로 보고 검출 건수에서 뺌 (목록은 따로 없음)"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>` +
+    (!s.masked_total ? "" : `<div class="kpi static muted" title="문서에 이미 가려져 있던 값의 수 — 조치 완료로 보고 검출 건수에서 뺌 (목록은 따로 없음)"><span>가려진 값</span><b>${fmt(s.masked_total)}</b></div>`) +
     // 사람 검토 결과(맞음·오탐, D-84)는 조치·예외 칸 안에 작은 줄로 (칸이 늘면 저장 버튼이 아래로 내려감)
     `<div class="kpi go ksplit"><span><button class="kgo" data-kpi="done" title="누르면 조치·예외 파일만 보기">조치·예외</button></span><b><button class="kgo" data-kpi="done" title="누르면 조치·예외 파일만 보기">${fmt((s.files_removed || 0) + (s.files_excepted || 0))}</button></b>` +
-    (review ? `<em class="kpi-sub">검토 <button class="kgo" data-go="ok" title="누르면 '개인정보 맞음'으로 확인한 검출만 보기">맞음 ${fmt(s.ok_total || 0)}</button> · <button class="kgo" data-go="fp" title="누르면 오탐 처리한 검출만 보기">오탐 ${fmt(s.fp_total || 0)}</button></em>` : "") + `</div>`;
+    (review ? `<em class="kpi-sub"><button class="kgo" data-go="ok" title="누르면 '개인정보 맞음'으로 확인한 검출만 보기">맞음 ${fmt(s.ok_total || 0)}</button> · <button class="kgo" data-go="fp" title="누르면 오탐 처리한 검출만 보기">오탐 ${fmt(s.fp_total || 0)}</button></em>` : "") + `</div>`;
   document.querySelectorAll("#kpis [data-kpi]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); S.tab = b.dataset.kpi; renderFileList(); }));
   document.querySelectorAll("#kpis [data-go]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openFindingsBy(b.dataset.go); }));
   // 나뉜 칸의 빈 곳을 누르면 그 칸의 첫 동작 (검출 → 전체 목록, 조치·예외 → 조치·예외 파일)
@@ -810,6 +827,7 @@ $("fileList").onclick = (e) => {
 
 // ------------------------------------------------------------------ 오른쪽 상세
 function renderPane() {
+  if (S.rv && S.sel !== S.rv.fi) { finishReview(); }          // 다른 화면으로 가면 연속 검토를 마치고 반영 (D-201)
   const pane = $("pane");
   pane.scrollTop = 0;
   if (S.sel === "summary") return S.scanning || !S.summary ? renderScanPane() : renderSummaryPane();
@@ -1094,6 +1112,13 @@ function rowsHtml(items, all, byFile, st, perFile) {
     return perFile && f.total > n ? `<div class="fmore muted small">위험도 높은 ${fmt(n)}줄까지만 보임 — 나머지 ${fmt(f.total - n)}건은 <button class="link" data-gofile="${fi}">결과 상세</button>에서</div>` : "";
   }
 }
+// 표의 한 열이 통째로 오탐(또는 맞음)일 때 한 번에 (D-201). 기준(열·항목)과 건수를 단추에 적음
+function colName(col) { const m = /열 '(.*)'\)?$/.exec(col || ""); return m ? `'${m[1]}' 열` : splitLoc(col)[1]; }
+function colCount(x, kind) { const f = fileOf(x.file_index) || {}; return `${fmt(kind === "ok" ? x.col_total : x.col_count)}건${f.truncated ? " 이상" : ""}`; }
+function colBtn(x, kind) {
+  if (!x.col || (kind === "ok" ? x.col_total : x.col_count) < 2) return "";
+  return `<button class="btn sm" data-${kind}="file_col" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(`범위: 이 파일의 ${colName(x.col)}에서 나온 '${x.type_name}' 검출 모두.\n다른 열·다른 항목·다른 파일은 그대로입니다.`)}">${esc(colName(x.col))}의 ${esc(x.type_name)} 모두 ${kind === "ok" ? "맞음" : "오탐"} (${colCount(x, kind)})</button>`;
+}
 function rowHtml(x, all, inGroup) {
   const i = S.rowSeq = (S.rowSeq || 0) + 1;
   const grp = x.group_count > 1, rep = x.repeat_in_file || 0;
@@ -1105,6 +1130,7 @@ function rowHtml(x, all, inGroup) {
         <button class="btn sm" data-fp="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 오탐` : "이 위치만 오탐"}</button>
         ${rep > 1 ? `<button class="btn sm" data-fp="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_value)}">이 파일의 같은 값 모두 오탐 (${fmt(rep)}곳)</button>` : ""}
         ${nType > 1 ? `<button class="btn sm" data-fp="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.file_type)}">이 파일의 ${tn} 모두 오탐 (${fmt(nType)}건)</button>` : ""}
+        ${colBtn(x, "fp")}
         <button class="btn sm" data-fp="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(FP_TIP.value)}">이 값은 항상 제외</button>
         <span class="muted small">오탐으로 처리하면 검출 건수에서 빠지고, 설정 › 예외·오탐에서 되돌릴 수 있습니다</span></div>` : "";
   // 사람 검토 '개인정보 맞음' (D-84): 등급은 그대로 두고 검토 결과만 적는다. 오탐 처리한 줄도 '맞음'으로 바꿀 수 있다
@@ -1112,6 +1138,7 @@ function rowHtml(x, all, inGroup) {
         <button class="btn sm" data-ok="location" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.location)}">${grp ? `'${esc(shortLoc(x.location))}'만 개인정보 맞음` : "이 위치만 개인정보 맞음"}</button>
         ${rep > 1 || grp ? `<button class="btn sm" data-ok="file_value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_value)}">이 파일의 같은 값 모두 맞음${rep > 1 ? ` (${fmt(rep)}곳)` : ""}</button>` : ""}
         ${nTypeAll > 1 ? `<button class="btn sm" data-ok="file_type" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.file_type)}">이 파일의 ${tn} 모두 맞음 (${fmt(nTypeAll)}건)</button>` : ""}
+        ${colBtn(x, "ok")}
         <button class="btn sm" data-ok="value" data-fi="${x.file_index}" data-seq="${x.seq}" title="${esc(OK_TIP.value)}">이 값은 어디서나 맞음</button>
         <span class="muted small">사람이 확인한 결과를 따로 적습니다(등급은 그대로). '의심'만 있던 파일은 '검출'이 됩니다</span></div>` : "";
   const loc = grp ? locSummary(x.group_locations, x.group_count) : x.location;
@@ -1301,6 +1328,7 @@ async function loadRows(fileIndex, all) {
   const unit = byFile ? `개 파일 (${r.grouped ? "같은 값 묶음 " : "검출 "}${fmt(r.total_all || 0)}${r.grouped ? "줄" : "건"})` : r.grouped ? "줄(같은 값 묶음)" : "건";
   $("pgTop").innerHTML = $("pgBot").innerHTML = pagerHtml(page, last, from, to, units, unit);
   stickHead("#pane .filters.sticky");
+  if (S.rv) paintReview();
 }
 // 표 제목도 거름 상자 바로 아래에 고정 (거름 상자는 위에 고정, 0.5.27·D-123)
 function stickHead(sel) {
@@ -1332,6 +1360,7 @@ async function renderFilePane(index) {
   const head = `<div class="pane-head"><div class="ttl">
       <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
       <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div></div>
+      ${f.total && !S.scanning ? `<button class="btn" id="btnReview" title="한 건씩 보며 글쇠로 맞음·오탐을 고릅니다 (O 맞음 · X 오탐 · ↓ 건너뛰기 · Ctrl+Z 되돌리기)">연속 검토</button>` : ""}
       <button class="btn" data-open="${esc(f.path)}">파일 열기</button>
       <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button>
       ${f.status !== "removed" ? `<div class="menu-wrap"><button class="btn primary" id="btnFileAct" aria-haspopup="true" aria-expanded="false">조치 ▾</button>
@@ -1358,15 +1387,113 @@ async function renderFilePane(index) {
       <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${msgHtml(z.reason)}</li>`).join("")}</ul></details>` : "";
   const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(partialLong(f.partial))}</div>` : "";
   const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
-  $("pane").innerHTML = head + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
+  $("pane").innerHTML = head + `<div class="rvbar" id="rvBar" hidden></div>` + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
     filtersHtml({ sort: true, sticky: true }) +
     `<div class="tbl"><div id="pgTop"></div>${tableHead(false)}<div id="rows"></div><div id="pgBot"></div>
       <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span></div></div>`;
   bindPane();
   S.pane.loadPage = () => loadRows(index, false);
   bindFilters(() => { S.pane.page = 1; return loadRows(index, false); });
+  if ($("btnReview")) $("btnReview").onclick = startReview;
   await loadRows(index, false);
 }
+
+// ------------------------------------------------------------------ 연속 검토 (D-201)
+// 한 건씩 글쇠로 고르고 바로 다음 건으로. 고른 것은 그때그때 저장하고, 파일은 [검토 마침] 때 한 번만 다시 검사해 건수에 반영한다
+async function startReview() {
+  if (S.scanning) return;
+  S.rv = { fi: S.sel, i: 0, marks: new Map(), hist: [], q: Promise.resolve(), was: S.pane.review || "", busy: true };
+  S.pane.review = "todo"; S.pane.page = 1;
+  try { await renderPane(); } finally { if (S.rv) S.rv.busy = false; }
+}
+const rvRows = () => [...document.querySelectorAll("#rows [data-row]")];
+const rvCount = (v) => S.rv.hist.reduce((n, h) => n + (h.v === v ? h.seqs.length : 0), 0);
+function paintReview() {
+  const rv = S.rv, bar = $("rvBar"), rows = rvRows();
+  if (!bar) return;
+  rv.i = Math.max(0, Math.min(rv.i, rows.length - 1));
+  bar.hidden = false;
+  bar.innerHTML = `<strong>연속 검토</strong><span class="rvkeys"><kbd>O</kbd> 맞음 <kbd>X</kbd> 오탐 <kbd>↓</kbd> 건너뛰기 <kbd>↑</kbd> 이전 <kbd>Enter</kbd> 자세히 <kbd>Ctrl+Z</kbd> 되돌리기 <kbd>Esc</kbd> 마침</span>
+    <span class="grow"></span><span id="rvCnt">맞음 ${fmt(rvCount("ok"))} · 오탐 ${fmt(rvCount("fp"))}</span>
+    <button class="btn sm" data-rv="ok">맞음</button><button class="btn sm" data-rv="fp">오탐</button><button class="btn sm" data-rv="undo" ${rv.hist.length ? "" : "disabled"}>되돌리기</button><button class="btn sm primary" data-rv="end">검토 마침</button>`;
+  bar.querySelectorAll("[data-rv]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); reviewKey(b.dataset.rv); }));
+  rows.forEach((r, n) => {
+    const x = (S.pageRows || [])[n], v = x && rv.marks.get(x.seq);
+    r.classList.toggle("rvcur", n === rv.i);
+    const old = r.querySelector(".rvmark"); if (old) old.remove();
+    if (v) r.firstElementChild.insertAdjacentHTML("afterbegin", `<span class="rvmark ${v}">${v === "ok" ? "맞음" : "오탐"}</span> `);
+  });
+  if (rows[rv.i]) rows[rv.i].scrollIntoView({ block: "center" });
+}
+async function reviewKey(k) {
+  const rv = S.rv; if (!rv || rv.busy) return;
+  if (k === "end") return finishReview();
+  if (k === "undo") return reviewUndo();
+  const rows = rvRows(), x = (S.pageRows || [])[rv.i];
+  if (rows.length !== (S.pageRows || []).length) return;       // 화면을 다시 그리는 중 — 보이지 않는 줄에 적지 않게
+  if (k === "open") { if (rows[rv.i]) rows[rv.i].click(); return; }
+  if (k === "prev") { if (rv.i > 0) { rv.i--; paintReview(); } else if (S.pane.page > 1) { S.pane.page--; rv.i = 1e9; rv.busy = true; try { await S.pane.loadPage(); } finally { rv.busy = false; } } return; }
+  if (!x) return;
+  if (k === "ok" || k === "fp") {
+    const seqs = x.group_seqs && x.group_seqs.length ? x.group_seqs : [x.seq];      // 묶은 줄은 이 파일의 같은 값 모두
+    const h = { v: k, seqs, key: x.seq, page: S.pane.page, i: rv.i, was: rv.marks.get(x.seq) };
+    rv.marks.set(x.seq, k); rv.hist.push(h);
+    rv.q = rv.q.then(async () => {
+      let r; try { r = await call("review_mark", rv.fi, seqs, k); } catch (_) { r = { error: "저장하지 못했습니다" }; }
+      if (r && r.ok) return;
+      rv.hist = rv.hist.filter((y) => y !== h); h.was ? rv.marks.set(h.key, h.was) : rv.marks.delete(h.key);
+      if (S.rv === rv) paintReview();
+      toast((r && r.error) || "저장하지 못했습니다", 5000);
+    });
+  }
+  if (rv.i < rows.length - 1) { rv.i++; return paintReview(); }
+  const pg = document.querySelector(`#pgBot [data-page="${(S.pane.page || 1) + 1}"]`);
+  if (pg && !pg.disabled) { S.pane.page++; rv.i = 0; rv.busy = true; try { await S.pane.loadPage(); } finally { rv.busy = false; } return; }
+  paintReview(); toast("마지막 건입니다 — [검토 마침]을 누르면 건수에 반영합니다", 4000);
+}
+async function reviewUndo() {
+  const rv = S.rv;
+  if (!rv.hist.length) return toast("이번 검토에서 되돌릴 것이 없습니다", 2500);
+  rv.busy = true;
+  try {
+    await rv.q;
+    const h = rv.hist.pop(); if (!h) return;
+    const r = await call("undo_review");
+    if (!r || r.error) { rv.hist.push(h); return toast((r && r.error) || "되돌리지 못했습니다", 5000); }
+    h.was ? rv.marks.set(h.key, h.was) : rv.marks.delete(h.key);
+    rv.i = h.i;
+    if (S.pane.page !== h.page) { S.pane.page = h.page; await S.pane.loadPage(); } else paintReview();
+  } finally { rv.busy = false; }
+}
+async function finishReview() {
+  const rv = S.rv; if (!rv) return;
+  S.rv = null;
+  const n = rv.hist.length;
+  if (S.sel === rv.fi) S.pane.review = rv.was;          // 보던 거름으로
+  if (n) toast("검토 결과를 반영하는 중…", 60000);
+  await rv.q;
+  if (n) {
+    const r = await call("review_done");
+    if (!r || r.error) return toast((r && r.error) || "반영하지 못했습니다", 5000);
+    S.summary = r.summary;
+    const ok = rv.hist.filter((h) => h.v === "ok").length;
+    toast(`검토를 반영했습니다 — 맞음 ${fmt(ok)} · 오탐 ${fmt(rv.hist.length - ok)}`, 4000);
+    await refreshFiles(true); renderSummaryBar();
+  } else if (S.sel === rv.fi) renderPane();
+}
+// 한글 입력 상태에서도 되도록 글쇠 자리(e.code)로 봄
+const RV_KEYS = { KeyO: "ok", KeyX: "fp", ArrowDown: "next", Space: "next", ArrowUp: "prev", Enter: "open", NumpadEnter: "open", Escape: "end" };
+document.addEventListener("keydown", (e) => {
+  if (!S.rv || e.altKey || e.metaKey) return;
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || "") && e.target.type !== "checkbox") return;
+  if ([...document.querySelectorAll(".scrim")].some((x) => !x.hidden) || [...document.querySelectorAll(".menu")].some((x) => !x.hidden)) return;
+  const k = e.ctrlKey ? (e.code === "KeyZ" && !e.shiftKey ? "undo" : "") : RV_KEYS[e.code];
+  if (!k) return;
+  if (["Enter", "NumpadEnter", "Space"].includes(e.code) && e.target.closest && e.target.closest("button, a")) return;    // 단추에 초점이 있으면 단추 동작
+  e.preventDefault();
+  if (e.repeat && (k === "ok" || k === "fp")) return;           // 길게 눌러 여러 건이 처리되지 않게
+  reviewKey(k);
+});
 
 // ------------------------------------------------------------------ 조치·오탐 (D-31)
 const ACT = {
@@ -1536,7 +1663,10 @@ function watchEncrypt(nFiles) {
   });
 }
 // 확인 창에 대상(파일 이름·항목·건수)을 보여 주기 위한 도움 함수 (3차 검토 ①)
-function rowOf(fi, seq) { return (S.rows || []).concat(S.pageRows || []).find((r) => r.file_index === fi && r.seq === seq); }
+function rowOf(fi, seq) {      // 지금 화면의 줄부터 — 요약의 옛 줄을 먼저 찾아 처리 전 건수가 나오던 것 (D-201)
+  const now = S.sel === "summary" ? [S.rows, S.pageRows] : [S.pageRows, S.rows];
+  return (now[0] || []).concat(now[1] || []).find((r) => r.file_index === fi && r.seq === seq);
+}
 function typeName0(fi, seq) { const r = rowOf(fi, seq); return r ? r.type_name : "같은 항목"; }
 function typeCount0(fi, seq, withFp) {
   // 오탐: 아직 오탐이 아닌 검출 수, 맞음: 오탐 처리한 것까지 (D-127 N-1 — 오탐을 맞음으로 바꿀 때 '0건'으로 보이던 것)
@@ -1545,7 +1675,23 @@ function typeCount0(fi, seq, withFp) {
   return ((f.counts || {})[r.type_id] || 0) + (withFp ? (f.fp_types || {})[r.type_id] || 0 : 0);
 }
 function fileName0(fi) { return (fileOf(fi) || {}).name || ""; }
+// 한 곳·한 파일의 같은 값은 확인 창 없이 바로 처리하고 [되돌리기]를 보여 줌. 넓은 범위(항목·열·모든 파일)는 대상을 보여 주고 확인 (D-201)
+async function markNow(fn, scope, fi, seq, reason = "") {
+  const r = await call(fn, fi, seq, scope, reason);
+  if (r.error) return toast(r.error, 5000);
+  S.summary = r.summary;
+  await refreshFiles(true); renderSummaryBar();
+  toastUndo(`${fn === "mark_finding" ? "오탐으로 처리했습니다" : "개인정보 맞음으로 적었습니다"}${scope === "value" ? ` (파일 ${fmt(r.rescanned)}개 다시 검사)` : ""}`);
+}
+const NO_ASK = ["location", "file_value"];
+function colAskHtml(fi, seq, kind) {
+  const x = rowOf(fi, seq) || {};
+  return `<p><b>이 파일의 ${esc(colName(x.col))}</b>에서 나온 '${esc(x.type_name || "")}' 검출 <b>${colCount(x, kind)}</b>을 모두 ${kind === "ok" ? "개인정보가 맞다고 적습니다" : "오탐으로 처리합니다"}.</p>
+    <p class="muted small">대상: ${esc(fileName0(fi))} · 다른 열·다른 항목·다른 파일은 그대로입니다. 파일 내용이 바뀌면 풀립니다.</p>`;
+}
 function confirmFp(scope, fi, seq) {
+  if (NO_ASK.includes(scope)) return markNow("mark_finding", scope, fi, seq);
+  if (scope === "file_col") return openAct("오탐: 이 열 모두", colAskHtml(fi, seq, "fp"), true, "오탐 처리", false, (reason) => markNow("mark_finding", scope, fi, seq, reason));
   const tname = typeName0(fi, seq);
   const title = scope === "value" ? "오탐: 이 값은 항상 제외" : scope === "file_value" ? "오탐: 이 파일의 같은 값 모두"
     : scope === "file_type" ? `오탐: 이 파일의 ${tname} 모두` : "오탐: 이 위치만";
@@ -1556,15 +1702,11 @@ function confirmFp(scope, fi, seq) {
     : scope === "file_value"
     ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 오탐으로 처리합니다. 다른 파일의 같은 값은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출만 오탐으로 처리합니다. 파일 내용이 바뀌면 다시 검사합니다.</p>";
-  openAct(title, body, true, "오탐 처리", false, async (reason) => {
-    const r = await call("mark_finding", fi, seq, scope, reason);
-    if (r.error) return toast(r.error, 5000);
-    S.summary = r.summary;
-    await refreshFiles(true); renderSummaryBar();
-    toast(`오탐으로 처리했습니다${scope === "value" ? ` (파일 ${fmt(r.rescanned)}개 다시 검사)` : ""}`, 4000);
-  });
+  openAct(title, body, true, "오탐 처리", false, (reason) => markNow("mark_finding", scope, fi, seq, reason));
 }
 function confirmOk(scope, fi, seq) {
+  if (NO_ASK.includes(scope)) return markNow("confirm_finding", scope, fi, seq);
+  if (scope === "file_col") return openAct("개인정보 맞음: 이 열 모두", colAskHtml(fi, seq, "ok"), true, "개인정보 맞음으로 적기", false, (reason) => markNow("confirm_finding", scope, fi, seq, reason));
   const tname = typeName0(fi, seq);
   const title = scope === "value" ? "개인정보 맞음: 이 값은 어디서나" : scope === "file_value" ? "개인정보 맞음: 이 파일의 같은 값 모두"
     : scope === "file_type" ? `개인정보 맞음: 이 파일의 ${tname} 모두`
@@ -1577,13 +1719,7 @@ function confirmOk(scope, fi, seq) {
     : scope === "file" ? "<p>이 파일의 검출(오탐 처리한 것 빼고)을 <b>모두</b> 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출을 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>") +
     "<p class='muted small'>프로그램이 매긴 등급은 그대로 두고 '검토 결과'만 적습니다. '의심'만 있던 파일은 '검출'로 바뀝니다. 같은 대상의 오탐 처리는 풀립니다. 설정 › 예외·오탐에서 취소할 수 있습니다.</p>";
-  openAct(title, body, true, "개인정보 맞음으로 적기", false, async (reason) => {
-    const r = await call("confirm_finding", fi, seq, scope, reason);
-    if (r.error) return toast(r.error, 5000);
-    S.summary = r.summary;
-    await refreshFiles(true); renderSummaryBar();
-    toast(`개인정보 맞음으로 적었습니다${scope === "value" ? ` (파일 ${fmt(r.rescanned)}개 다시 검사)` : ""}`, 4000);
-  });
+  openAct(title, body, true, "개인정보 맞음으로 적기", false, (reason) => markNow("confirm_finding", scope, fi, seq, reason));
 }
 async function loadExceptions() {
   const ex = await call("list_exceptions");
@@ -1593,13 +1729,15 @@ async function loadExceptions() {
   $("exValCount").textContent = `${fmt(ex.values.length)}개`;
   $("exValues").innerHTML = ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`;
   // 이 파일의 이 항목 모두(D-127)는 위치 단위 오탐 목록 맨 위에 한 줄씩
-  const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`));
+  const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`))
+    .concat((ex.file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_cols", `${v.sha}|${v.type_id}|${v.col}`)));
   $("exLocCount").textContent = `${fmt(ex.locations.length + fts.length)}개`;
   $("exLocs").innerHTML = fts.concat(ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`))).join("") || `<p class="muted small">없음</p>`;
   $("exFileCount").textContent = `${fmt(ex.files.length)}개`;
   const oks = [].concat(
     (ex.ok_values || []).map((v) => row(`이 값은 어디서나: ${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "ok_values", v.hash)),
     (ex.ok_file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_types", `${v.sha}|${v.type_id}`)),
+    (ex.ok_file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_cols", `${v.sha}|${v.type_id}|${v.col}`)),
     (ex.ok_locations || []).map((v) => row(`이 위치: ${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_locations", `${v.sha}|${v.type_id}|${v.location}`)),
     (ex.ok_files || []).map((v) => row(`파일 전체: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_files", v.sha)));
   $("exOkCount").textContent = `${fmt(oks.length)}개`;

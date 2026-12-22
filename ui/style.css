@@ -450,3 +450,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   .updbar { flex-wrap: nowrap; padding-top: 4px; padding-bottom: 4px; }
   .topbar { min-height: 0; padding-top: 4px; padding-bottom: 4px; }
 }
+
+/* 연속 검토 (D-201) */
+.rvbar { position: sticky; bottom: -8px; order: 9; z-index: 8; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); }
+.rvbar .grow { flex: 1; } .rvkeys { color: var(--muted); font-size: 12px; }
+.rvbar kbd { display: inline-block; font: inherit; font-weight: 700; color: var(--text); background: var(--surface); border: 1px solid var(--line2); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
+.tbl .tr.rvcur { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--sel); }
+.rvmark { display: inline-block; font-size: 12px; font-weight: 700; border-radius: 5px; padding: 0 6px; }
+.rvmark.ok { background: var(--danger-soft); color: var(--danger); } .rvmark.fp { background: var(--surface2); color: var(--muted); border: 1px dashed var(--line2); }
+.toast.act.show { pointer-events: auto; } .toast .btn { margin-left: 8px; }

@@ -54,6 +54,10 @@ def exc_sig(exc: dict, size: int) -> str:
     okf = [x for x in exc.get("ok_files", []) if x.get("size") == size]
     ft = [x for x in exc.get("file_types", []) if x.get("size") == size]
     okt = [x for x in exc.get("ok_file_types", []) if x.get("size") == size]
+    fc = [x for x in exc.get("file_cols", []) if x.get("size") == size]
+    okc = [x for x in exc.get("ok_file_cols", []) if x.get("size") == size]
+    if fc or okc:                       # 이 열의 이 항목 모두 (D-201) — 없으면 지문이 예전과 같게
+        return _h({"l": locs, "f": files, "okl": okl, "okf": okf, "ft": ft, "okt": okt, "fc": fc, "okc": okc})
     if ft or okt:                       # 이 파일의 이 항목 모두 (D-127) — 없으면 지문이 예전과 같게
         return _h({"l": locs, "f": files, "okl": okl, "okf": okf, "ft": ft, "okt": okt})
     if okl or okf:                      # 검토 '맞음'이 없으면 지문이 예전과 같게 (D-84)

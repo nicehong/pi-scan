@@ -398,6 +398,38 @@ def run(out, exe):
             check("검토 결과 거름 상자", page.is_visible("#fReview"))
             app.shot("2_file")
 
+            # 연속 검토·되돌리기·열 단위 (D-201)
+            fp_ok = "(() => { const f = fileOf(%d); return [f.fp_count || 0, f.ok_count || 0]; })()" % fi
+            page.click("#btnReview")
+            wait_js(page, "S.rv && !document.querySelector('#rvBar').hidden", 10)
+            for k in ("x", "o", "ArrowDown", "x"):
+                page.keyboard.press(k)
+            page.keyboard.press("Control+z")
+            wait_js(page, "S.rv.hist.length === 2 && !S.rv.busy", 10)
+            page.evaluate("S.rv.q")
+            check("연속 검토: 글쇠로 고르고 다음 줄로, Ctrl+Z", page.evaluate("[S.rv.i, S.rv.marks.size]") == [3, 2]
+                  and page.evaluate(fp_ok) == [0, 0], page.evaluate("[S.rv.i, S.rv.marks.size]"))
+            app.shot("2a_review")
+            page.keyboard.press("Escape")
+            wait_js(page, f"!S.rv && {fp_ok}[0] > 0 && {fp_ok}[1] > 0", 30)
+            check("[검토 마침] 뒤 건수 반영", True, page.evaluate(fp_ok))
+            page.evaluate("undoReview()")
+            page.evaluate("undoReview()")
+            time.sleep(0.5)
+            wait_js(page, f"{fp_ok}.join() === '0,0'", 30)
+            check("검토 되돌리기", True)
+            wait_js(page, "(S.pageRows || []).some(x => x.col && x.col_count > 1 && !x.fp)"
+                    " && document.querySelectorAll('#rows [data-row]').length === S.pageRows.length", 10)
+            page.evaluate("document.querySelectorAll('#rows [data-row]')[S.pageRows.findIndex(x => x.col && x.col_count > 1 && !x.fp)].click()")
+            n = page.evaluate("S.pageRows.find(x => x.col && x.col_count > 1 && !x.fp).col_count")
+            page.click("[data-more]:not([hidden]) [data-fp=file_col]")
+            page.wait_for_selector("#actScrim:not([hidden])", timeout=10000)
+            page.click("#actOk")
+            wait_js(page, f"{fp_ok}[0] === {n}", 30)
+            page.click("#btnUndo")
+            wait_js(page, f"{fp_ok}[0] === 0", 30)
+            check("이 열 모두 오탐·되돌리기", True, f"{n}건")
+
             # 끌다가 취소: 강조(검사 대상 칸)가 남지 않아야 함 (사용자 제보 2026-12-02, D-106). 끌기가 창 밖에서 끝나면
             # 끝 신호가 오지 않을 수 있어(CDP 의 dragCancel 도 아무 신호를 주지 않음), 끝 신호 없이 시작 신호만 낸 뒤
             # ① 마우스를 움직이면 바로 ② 그냥 두어도 잠시 뒤 사라지는지 실제 창(WebView2)에서 확인

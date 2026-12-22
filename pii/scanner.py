@@ -200,12 +200,23 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         ok_files = [x for x in exc.get("ok_files", []) if x["size"] == st.st_size]
         fp_types = [x for x in exc.get("file_types", []) if x["size"] == st.st_size]          # D-127
         ok_types = [x for x in exc.get("ok_file_types", []) if x["size"] == st.st_size]
+        fp_cols = [x for x in exc.get("file_cols", []) if x["size"] == st.st_size]            # D-201
+        ok_cols = [x for x in exc.get("ok_file_cols", []) if x["size"] == st.st_size]
+        if fp_cols or ok_cols:
+            from .actions import col_key
         _okf: list = []
 
         def type_rule(rules, type_id):
             """이 파일의 이 항목 모두 규칙 — 사유(빈 글자일 수 있음) 또는 None. 항목이 맞는 규칙이 있을 때만 SHA를 계산."""
             for x in rules:
                 if x["type_id"] == type_id and x["sha"] == sha.get():
+                    return x.get("reason") or ""
+            return None
+
+        def col_rule(rules, f):
+            """이 파일·이 열의 이 항목 모두 규칙 (D-201) — 사유 또는 None."""
+            for x in rules:
+                if x["type_id"] == f.type_id and x["col"] == col_key(f.location) and x["sha"] == sha.get():
                     return x.get("reason") or ""
             return None
 
@@ -425,7 +436,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 f.record_id = seg.record_id
                 # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
                 # 판단 순서: 값 항상 제외 > 이 위치 오탐 > 이 위치 맞음 > 이 파일의 이 항목 모두 오탐 (위치 단위가 항목 단위보다 앞섬)
-                loc_ok = None
+                loc_ok = col_ok = None
                 if f.vh and f.vh in fp_values:
                     f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
                 else:
@@ -434,8 +445,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                         f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
                     else:
                         loc_ok = loc_rule(ok_locs, f)
-                        r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok else None
-                        if r_t is not None:
+                        # 위치 > 열 > 항목 순서 (D-201)
+                        r_c = col_rule(fp_cols, f) if fp_cols and not loc_ok else None
+                        col_ok = col_rule(ok_cols, f) if ok_cols and not loc_ok and r_c is None else None
+                        r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok and r_c is None and col_ok is None else None
+                        if r_c is not None:
+                            f.fp = "오탐(이 열의 이 항목 모두)" + (f" — {r_c}" if r_c else "")
+                        elif r_t is not None:
                             f.fp = "오탐(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
                 if f.fp:
                     res["fp_count"] += 1
@@ -449,6 +465,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
                 elif loc_ok:
                     f.ok = "개인정보 맞음(이 위치)" + (f" — {loc_ok['reason']}" if loc_ok.get("reason") else "")
+                elif col_ok is not None:
+                    f.ok = "개인정보 맞음(이 열의 이 항목 모두)" + (f" — {col_ok}" if col_ok else "")
                 elif ok_types and type_rule(ok_types, f.type_id) is not None:
                     r_t = type_rule(ok_types, f.type_id)
                     f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
@@ -2011,8 +2029,20 @@ class Scanner:
                 item["group_count"] = len(seqs)
             page.append(item)
         vidx = self._value_index()
+        from .actions import col_key
+        cols: dict = {}                                  # 파일별 (항목, 열) → [오탐 아닌 건수, 전체] (D-201)
         for x in page:
             f = self.files[x["file_index"]]
+            x["col"] = col_key(x["location"])
+            if x["col"]:
+                fi = x["file_index"]
+                if fi not in cols:
+                    cc = cols[fi] = {}
+                    for y in f["findings"]:
+                        n = cc.setdefault((y["type_id"], col_key(y["location"])), [0, 0])
+                        n[0] += not is_fp(y)
+                        n[1] += 1
+                x["col_count"], x["col_total"] = cols[fi][(x["type_id"], x["col"])]
             # 같은 레코드의 다른 검출 (결합 판단 표시용)
             same = [{"type_name": y["type_name"], "masked": y["masked"], "location": y["location"]}
                     for j, y in enumerate(f["findings"]) if y["record_id"] == x["record_id"] and j != x["seq"]
@@ -2144,6 +2174,14 @@ class Scanner:
         k = gkey(x)
         return [i for i, y in enumerate(f["findings"])
                 if y["type_id"] == x["type_id"] and gkey(y) == k and (include_fp or not is_fp(y))]
+
+    def same_col(self, file_index: int, seq: int) -> list:
+        """이 파일의 같은 열에서 같은 항목으로 나온 검출 번호들(기록된 상세 안에서). 열을 알 수 없으면 빈 목록 (D-201)."""
+        from .actions import col_key
+        f = self.files[int(file_index)]
+        x = f["findings"][int(seq)]
+        c = col_key(x["location"])
+        return [i for i, y in enumerate(f["findings"]) if y["type_id"] == x["type_id"] and col_key(y["location"]) == c] if c else []
 
     def top_findings(self, n: int = 20) -> list[dict]:
         """요약 표: 파일 1개면 앞 20건, 여러 개면 위험도 높은 순 20건 (6.3)."""
