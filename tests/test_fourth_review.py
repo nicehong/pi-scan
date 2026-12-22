@@ -123,7 +123,8 @@ class FileTypeRule(_AppData):
         with mock.patch.object(A, "file_sha256", sha), mock.patch.object(A, "save", save):
             api.mark_finding(fi, seq, "file_type", "")
         # 지문: 기록할 때 1번 + 그 파일을 다시 검사할 때 1번 — 건수와 상관없이 (전에는 건마다 1번)
-        self.assertEqual((calls["sha"], calls["save"]), (2, 1))
+        self.assertLessEqual(calls["sha"], 2)          # 바로 앞과 같은 파일이면 1번 (D-201)
+        self.assertEqual(calls["save"], 1)
         # 이 파일의 같은 값 모두: 같은 값 5번
         self.w("값.txt", "담당 010-5234-5678\n" * 5)
         api2 = self.scan(folder=os.path.join(self.d, "값.txt"))
@@ -133,12 +134,14 @@ class FileTypeRule(_AppData):
             r = api2.mark_finding(g["index"], 0, "file_value", "")
         self.assertTrue(r.get("ok"), r)
         self.assertEqual(api2._scanner.files[0]["fp_count"], 5)
-        self.assertEqual((calls["sha"], calls["save"]), (2, 1))
+        self.assertLessEqual(calls["sha"], 2)          # 바로 앞과 같은 파일이면 1번 (D-201)
+        self.assertEqual(calls["save"], 1)
         calls.update(sha=0, save=0)
         with mock.patch.object(A, "file_sha256", sha), mock.patch.object(A, "save", save):
             api2.confirm_finding(g["index"], 0, "file_value", "")
         self.assertEqual(api2._scanner.files[0]["ok_count"], 5)
-        self.assertEqual((calls["sha"], calls["save"]), (2, 1))
+        self.assertLessEqual(calls["sha"], 2)          # 바로 앞과 같은 파일이면 1번 (D-201)
+        self.assertEqual(calls["save"], 1)
 
     def test_unprocessed_first_in_cap(self):
         # IP 20건 뒤에 휴대전화 3건, 상한 10 — IP 를 모두 오탐 처리하면 남은 휴대전화가 상세에 보여야 함

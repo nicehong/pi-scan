@@ -122,6 +122,8 @@ class Api:
     def __init__(self, mode: str):
         self._mode = mode
         self._scanner = Scanner()
+        self._undo: list = []                    # 되돌릴 검토 판단 (이번 실행 동안만, D-201)
+        self._review_dirty: set = set()          # 연속 검토로 저장했지만 아직 결과에 반영하지 않은 파일
         self._window = None
         self._events: list = []          # 브라우저 모드용 콜백 대기열
         self._lock = threading.Lock()
@@ -261,6 +263,9 @@ class Api:
                 return ("검사가 진행 중입니다. 닫으면 검사를 멈춥니다.\n\n지금까지 끝난 파일의 결과는 보관되며, 다음에 켜서 "
                         "[이어서 검사]를 누르면 나머지 파일만 검사합니다.\n\n그래도 닫을까요?")
             return ("검사가 진행 중입니다. 닫으면 검사를 멈추며, 결과 보관이 꺼져 있어 이번 결과는 남지 않습니다.\n\n그래도 닫을까요?")
+        if self._review_dirty:             # 연속 검토 중 (D-201) — 큰 파일이면 오래 걸리므로 여기서 다시 검사하지 않고 알림
+            return ("연속 검토 중입니다. 고른 맞음·오탐은 저장되었지만 결과 건수에는 아직 반영하지 않았습니다. [검토 마침]을 누르면 "
+                    "반영되고, 지금 닫으면 다음에 검사할 때 반영됩니다.\n\n그래도 닫을까요?")
         keep = cfg.load().get("keep_last_result", True)
         if self._unsaved and keep:
             self._flush_save(15)           # 뒤에서 보관 중이면 끝날 때까지 (끝나자마자 닫을 때 잘못 묻던 문제, 0.5.14 화면 시험)
@@ -458,6 +463,7 @@ class Api:
                 previous = lambda fp: snap(fp, "prev")      # noqa: E731
             compare_base = lambda: self._base_from(snap(None, "cmp"))   # noqa: E731
         self._events.clear()
+        self._review_dirty.clear()                  # 새 검사가 검토 판단까지 다시 적용함 (D-201)
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous,
                             compare_base=compare_base)
         self._start_autosave()
@@ -673,6 +679,8 @@ class Api:
             return {"error": "지원하지 않는 형식입니다."}
         if not self._scanner.files:
             return {"error": "저장할 검사 결과가 없습니다."}
+        if self._review_dirty and not self._scanner.running:
+            self._review_apply(list(self._review_dirty))     # 연속 검토 중이면 판단을 먼저 결과에 반영 (D-201)
         name = time.strftime(f"PI-Scan_{'요약보고서' if fmt == 'pdf' else '검사결과'}_%Y%m%d_%H%M.{fmt}")
         if self._window is not None:
             r = self._window.create_file_dialog(_dialog_type("save"), save_filename=name, file_types=(EXPORT_TYPES[fmt],))
@@ -701,6 +709,8 @@ class Api:
             return {"error": "암호화 보관이 끝난 뒤 조치할 수 있습니다."}
         if action not in ("wipe", "recycle", "keep", "false_positive", "unexcept", "rescan"):
             return {"error": "알 수 없는 조치입니다."}
+        if self._review_dirty:
+            self._review_apply(list(self._review_dirty))     # (D-201)
         results, rescan = [], []
         for i in [int(x) for x in indices or []]:
             if not 0 <= i < len(self._scanner.files):
@@ -860,72 +870,103 @@ class Api:
             return {"error": "검출을 찾을 수 없습니다."}
         return self._scanner.reveal(fi, sq)
 
+    # ------------------------------------------------------------ 사람 검토 (D-84·D-201)
+    _UNDO_MAX = 100
+
     def mark_finding(self, file_index, seq, scope, reason=""):
-        """검출 하나를 오탐 처리: scope = location(이 파일·이 위치) / value(이 값은 어디서나 제외)"""
-        from pii import actions as A
-        if self._scanner.running:
-            return {"error": "검사 중에는 처리할 수 없습니다."}
-        fi, sq = int(file_index), int(seq)
-        f = self._scanner.files[fi]
-        x = f["findings"][sq]
-        try:
-            if scope == "value":
-                A.mark_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
-                targets = [g["index"] for g in self._scanner.files
-                           if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
-            elif scope == "file_type":
-                # 이 파일의 같은 항목(예: IP 주소) 모두 오탐 — 규칙 한 줄(지문 계산·저장 한 번, 상세 상한 뒤 검출까지). 다른 항목·파일은 그대로 (D-127)
-                A.mark_file_type(f["path"], x["type_id"], reason)
-                targets = [fi]
-            elif scope == "file_value":
-                # 이 파일 안에서 같은 값인 검출을 모두 '이 위치 오탐'으로 (B-01 ④) — 지문 계산·저장 한 번 (D-127). 다른 파일은 그대로
-                items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"])
-                         for j in self._scanner.same_value_seqs(fi, sq)]
-                A.mark_locations(f["path"], items, reason)
-                targets = [fi]
-            else:
-                A.mark_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
-                targets = [fi]
-        except (OSError, ValueError) as e:
-            return {"error": f"처리하지 못했습니다 ({e})"}
-        self._scanner.rescan(targets)
-        self._persist()
-        return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
+        """검출 하나를 오탐 처리: scope = location(이 파일·이 위치) / file_value(이 파일의 같은 값) / file_col(이 열의 이 항목) /
+        file_type(이 파일의 이 항목) / value(이 값은 어디서나 제외)"""
+        return self._review("fp", file_index, seq, scope, reason)
 
     def confirm_finding(self, file_index, seq, scope, reason=""):
-        """사람 검토 '개인정보 맞음' (D-84): scope = location(이 위치) / file_value(이 파일의 같은 값 모두) /
-        value(이 값은 어디서나) / file(이 파일 전체). 등급은 그대로 두고 검토 결과만 적는다. 같은 대상의 오탐 처리는 지운다."""
+        """사람 검토 '개인정보 맞음' (D-84): scope = mark_finding 과 같고 file(이 파일 전체)이 더 있음.
+        등급은 그대로 두고 검토 결과만 적는다. 같은 대상의 오탐 처리는 지운다."""
+        return self._review("ok", file_index, seq, scope, reason)
+
+    def review_mark(self, file_index, seqs, verdict):
+        """연속 검토 (D-201): 여러 위치를 오탐(fp)·맞음(ok)으로 바로 저장하되, 파일은 [검토 마침] 때 한 번만 다시 검사한다."""
+        return self._review("fp" if verdict == "fp" else "ok", file_index, seqs, "location", "", later=True)
+
+    def _review(self, verdict, file_index, seq, scope, reason="", later=False):
         from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
-        fi, sq = int(file_index), int(seq or 0)
-        f = self._scanner.files[fi]
+        fp = verdict == "fp"
         try:
+            fi = int(file_index)
+            seqs = [int(i) for i in (seq if isinstance(seq, (list, tuple)) else [seq or 0])]
+            f = self._scanner.files[fi]
+            path, targets = f["path"], [fi]
+            before = A.snapshot()
             if scope == "file":
-                A.confirm_file(f["path"], reason)
-                targets = [fi]
+                if fp:
+                    return {"error": "알 수 없는 범위입니다."}
+                A.confirm_file(path, reason)
+                label = "파일 전체"
             else:
-                x = f["findings"][sq]
+                x = f["findings"][seqs[0]]
+                label = f"{x['type_name']} {x['masked']}"
                 if scope == "value":
-                    A.confirm_value(x.get("vh", ""), x["type_id"], x["masked"], f["path"], reason)
+                    (A.mark_value if fp else A.confirm_value)(x.get("vh", ""), x["type_id"], x["masked"], path, reason)
                     targets = [g["index"] for g in self._scanner.files
                                if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
-                elif scope == "file_type":       # 이 파일의 같은 항목 모두 '개인정보 맞음' — 규칙 한 줄 (D-127)
-                    A.confirm_file_type(f["path"], x["type_id"], reason)
-                    targets = [fi]
-                elif scope == "file_value":
-                    items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"])
-                             for j in self._scanner.same_value_seqs(fi, sq, include_fp=True)]
-                    A.confirm_locations(f["path"], items, reason)
-                    targets = [fi]
+                elif scope == "file_type":
+                    # 이 파일의 같은 항목(예: IP 주소) 모두 — 규칙 한 줄(지문 계산·저장 한 번, 상세 상한 뒤 검출까지) (D-127)
+                    (A.mark_file_type if fp else A.confirm_file_type)(path, x["type_id"], reason)
+                    label = f"{x['type_name']} 모두"
+                elif scope == "file_col":            # 이 열의 이 항목 모두 — 규칙 한 줄 (D-201)
+                    col = A.col_key(x["location"])
+                    (A.mark_file_col if fp else A.confirm_file_col)(path, x["type_id"], col, reason)
+                    label = f"{x['type_name']} — {col} 모두"
                 else:
-                    A.confirm_location(f["path"], x["type_id"], x["location"], x["masked"], reason)
-                    targets = [fi]
-        except (OSError, ValueError, IndexError) as e:
+                    # file_value: 이 파일 안에서 같은 값인 검출 모두 (B-01 ④), location: 고른 위치들 — 지문 계산·저장 한 번 (D-127)
+                    js = self._scanner.same_value_seqs(fi, seqs[0], include_fp=not fp) if scope == "file_value" else seqs
+                    items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"]) for j in js]
+                    (A.mark_locations if fp else A.confirm_locations)(path, items, reason)
+            ch = A.changes(before)
+        except (OSError, ValueError, IndexError, TypeError) as e:
             return {"error": f"처리하지 못했습니다 ({type(e).__name__})"}
+        paths = [self._scanner.files[t]["path"] for t in targets]
+        self._undo.append({"ch": ch, "path": path, "paths": paths, "label": label})
+        del self._undo[:-self._UNDO_MAX]
+        if later:
+            self._review_dirty.update(paths)
+            return {"ok": True, "undo": len(self._undo)}
+        return self._review_apply(paths)
+
+    def _review_apply(self, paths):
+        """판단을 결과에 반영: 해당 파일만 다시 검사한다."""
+        want = set(paths)
+        targets = [g["index"] for g in self._scanner.files if g["path"] in want and g["status"] != "removed"]
         self._scanner.rescan(targets)
+        self._review_dirty -= want
         self._persist()
-        return {"ok": True, "rescanned": len(targets), "summary": self._scanner.summary()}
+        return {"ok": True, "rescanned": len(targets), "undo": len(self._undo), "summary": self._scanner.summary()}
+
+    def review_done(self):
+        """[검토 마침]: 연속 검토한 파일을 한 번 다시 검사해 건수·상태에 반영한다."""
+        if self._scanner.running:
+            return {"error": "검사 중에는 처리할 수 없습니다."}
+        return self._review_apply(list(self._review_dirty))
+
+    def undo_review(self):
+        """마지막 검토 판단 하나를 되돌린다. 그 판단이 바꾼 것만 거꾸로 하므로 다른 판단은 그대로다 (D-201)."""
+        from pii import actions as A
+        if self._scanner.running:
+            return {"error": "검사 중에는 처리할 수 없습니다."}
+        if not self._undo:
+            return {"error": "되돌릴 검토가 없습니다."}
+        u = self._undo.pop()
+        try:
+            A.revert(u["ch"], u["path"], u["label"])
+        except (OSError, ValueError) as e:
+            self._undo.append(u)
+            return {"error": f"되돌리지 못했습니다 ({type(e).__name__})"}
+        if set(u["paths"]) <= self._review_dirty:          # 연속 검토 중이라 아직 결과에 반영하지 않은 판단
+            return {"ok": True, "undo": len(self._undo), "label": u["label"], "pending": True}
+        r = self._review_apply(u["paths"])
+        r["label"] = u["label"]
+        return r
 
     def list_exceptions(self):
         from pii import actions as A
@@ -936,7 +977,8 @@ class Api:
 
     def remove_exception(self, kind, ident):
         from pii import actions as A
-        if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types"):
+        if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types",
+                        "file_cols", "ok_file_cols"):
             return {"error": "알 수 없는 예외 종류"}
         r = A.remove_exception(kind, ident)
         rescanned = 0

@@ -28,7 +28,9 @@ ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle
                 "unexcept": "예외 해제", "rescan": "다시 검사",
                 "ok_location": "검토: 이 위치 개인정보 맞음", "ok_value": "검토: 이 값 어디서나 개인정보 맞음",
                 "ok_file": "검토: 이 파일 전체 개인정보 맞음", "unconfirm": "검토 확인 취소",
-                "fp_file_type": "오탐: 이 파일의 이 항목 모두", "ok_file_type": "검토: 이 파일의 이 항목 모두 개인정보 맞음"}
+                "fp_file_type": "오탐: 이 파일의 이 항목 모두", "ok_file_type": "검토: 이 파일의 이 항목 모두 개인정보 맞음",
+                "fp_file_col": "오탐: 이 열의 이 항목 모두", "ok_file_col": "검토: 이 열의 이 항목 모두 개인정보 맞음",
+                "undo": "검토 되돌리기"}
 
 
 # ------------------------------------------------------------------ 저장소
@@ -39,7 +41,8 @@ def _path() -> str:
 def _empty() -> dict:
     return {"v": 1, "files": [], "locations": [], "values": [], "history": [],
             "ok_files": [], "ok_locations": [], "ok_values": [],      # 사람 검토 '개인정보 맞음' (D-84)
-            "file_types": [], "ok_file_types": []}                    # 이 파일(크기+SHA)의 이 항목 모두 (D-127)
+            "file_types": [], "ok_file_types": [],                    # 이 파일(크기+SHA)의 이 항목 모두 (D-127)
+            "file_cols": [], "ok_file_cols": []}                      # 이 파일의 이 열에서 나온 이 항목 모두 (D-201)
 
 
 def load() -> dict:
@@ -134,6 +137,20 @@ def file_sha256(path: str) -> str:
     return h.hexdigest()
 
 
+_sha_last: tuple = ()
+
+
+def _rule_sha(path: str) -> str:
+    """검토 규칙용 파일 지문: 바로 앞과 같은 파일(크기·고친 때가 같음)이면 다시 계산하지 않음 — 연속 검토에서 건마다 큰 파일을 읽지 않게 (D-201)."""
+    global _sha_last
+    st = os.stat(long_path(path))
+    key = (path, st.st_size, st.st_mtime_ns)
+    last = _sha_last
+    if not last or last[0] != key:
+        last = _sha_last = (key, file_sha256(path))
+    return last[1]
+
+
 def _user() -> str:
     try:
         return getpass.getuser()
@@ -180,6 +197,10 @@ def exceptions_for_scan() -> dict:
                        for x in d["file_types"]],
         "ok_file_types": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "reason": x.get("reason", "")}
                           for x in d["ok_file_types"]],
+        "file_cols": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "col": x["col"], "reason": x.get("reason", "")}
+                      for x in d["file_cols"]],
+        "ok_file_cols": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "col": x["col"], "reason": x.get("reason", "")}
+                         for x in d["ok_file_cols"]],
     }
 
 
@@ -216,7 +237,7 @@ def mark_locations(path: str, items: list, reason: str = "") -> dict:
     if not items:
         return {"ok": True}
     size = os.path.getsize(long_path(path))
-    sha = file_sha256(path)
+    sha = _rule_sha(path)
     with _lock:
         d = load()
         for type_id, location, masked in items:
@@ -244,12 +265,14 @@ def _file_type_rule(path: str, type_id: str, reason: str, kind: str) -> dict:
     other = "ok_file_types" if kind == "file_types" else "file_types"
     other_loc = "ok_locations" if kind == "file_types" else "locations"
     size = os.path.getsize(long_path(path))
-    sha = file_sha256(path)
+    sha = _rule_sha(path)
     same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
     with _lock:
         d = load()
         d[other] = [x for x in d[other] if not same(x)]
         d[other_loc] = [x for x in d[other_loc] if not same(x)]
+        other_col = "ok_file_cols" if kind == "file_types" else "file_cols"
+        d[other_col] = [x for x in d[other_col] if not same(x)]
         d[kind] = [x for x in d[kind] if not same(x)]
         d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "reason": reason,
                         "at": _now(), "user": _user()})
@@ -265,6 +288,85 @@ def mark_file_type(path: str, type_id: str, reason: str = "") -> dict:
 
 def confirm_file_type(path: str, type_id: str, reason: str = "") -> dict:
     return _file_type_rule(path, type_id, reason, "ok_file_types")
+
+
+_ROW_CSV = re.compile(r"^(\d+)행(, (?:열 '.*'|\d+열))$")
+_ROW_SHEET = re.compile(r"^(시트 '.*' )(\d+)행( [A-Z]+열(?: \(열 '.*'\))?)$")
+_LOC_SEP = " › "
+
+
+def col_key(location: str) -> str:
+    """표의 위치에서 행 번호만 뺀 '열' 이름 (D-201). CSV '3행, 열 '전화'' → ', 열 '전화'', 엑셀 '시트 '명단' 3행 C열 …' → '시트 '명단' C열 …'.
+    압축 안의 표는 안의 경로까지 포함. 열을 알 수 없는 위치(본문·문서 표 등)는 빈 글자 — 열 단위로 처리하지 않는다."""
+    pre, sep, last = location.rpartition(_LOC_SEP)
+    m = _ROW_CSV.match(last)
+    if m:
+        return pre + sep + m.group(2).lstrip(", ")
+    m = _ROW_SHEET.match(last)
+    return pre + sep + m.group(1).rstrip() + m.group(3) if m else ""
+
+
+def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str) -> dict:
+    """이 파일(크기+SHA)의 이 열에서 이 항목으로 검출된 것 모두 오탐(file_cols) 또는 맞음(ok_file_cols) — 규칙 한 줄 (D-201).
+    같은 열의 반대 판단(열·위치 단위)은 지운다. 다른 열·다른 항목은 그대로."""
+    if not col:
+        raise ValueError("열을 알 수 없는 위치")
+    other = "ok_file_cols" if kind == "file_cols" else "file_cols"
+    other_loc = "ok_locations" if kind == "file_cols" else "locations"
+    size = os.path.getsize(long_path(path))
+    sha = _rule_sha(path)
+    same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
+    with _lock:
+        d = load()
+        for k in (kind, other):
+            d[k] = [x for x in d[k] if not (same(x) and x["col"] == col)]
+        d[other_loc] = [x for x in d[other_loc] if not (same(x) and col_key(x["location"]) == col)]
+        d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "col": col, "reason": reason,
+                        "at": _now(), "user": _user()})
+        _history(d, "fp_file_col" if kind == "file_cols" else "ok_file_col", path,
+                 detail=f"{_tname(type_id)} — {col} 모두" + (f" — {reason}" if reason else ""))
+        save(d)
+    return {"ok": True}
+
+
+def mark_file_col(path: str, type_id: str, col: str, reason: str = "") -> dict:
+    return _file_col_rule(path, type_id, col, reason, "file_cols")
+
+
+def confirm_file_col(path: str, type_id: str, col: str, reason: str = "") -> dict:
+    return _file_col_rule(path, type_id, col, reason, "ok_file_cols")
+
+
+# ------------------------------------------------------------------ 되돌리기 (D-201)
+_RULE_KINDS = ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types",
+               "file_cols", "ok_file_cols")
+
+
+def snapshot() -> dict:
+    d = load()
+    return {k: d[k] for k in _RULE_KINDS}
+
+
+def changes(before: dict) -> dict:
+    """before 이후 더해진·지워진 규칙. 되돌릴 때 이것만 거꾸로 하므로 그 사이의 다른 판단은 건드리지 않는다."""
+    now, out = snapshot(), {}
+    for k in _RULE_KINDS:
+        b, n = {json.dumps(x, sort_keys=True) for x in before[k]}, {json.dumps(x, sort_keys=True) for x in now[k]}
+        if b != n:
+            out[k] = ([x for x in now[k] if json.dumps(x, sort_keys=True) not in b],
+                      [x for x in before[k] if json.dumps(x, sort_keys=True) not in n])
+    return out
+
+
+def revert(ch: dict, path: str, label: str) -> dict:
+    with _lock:
+        d = load()
+        for k, (added, gone) in ch.items():
+            d[k] = [x for x in d[k] if x not in added]
+            d[k] += [x for x in gone if x not in d[k]]
+        _history(d, "undo", path, detail=label)
+        save(d)
+    return {"ok": True}
 
 
 def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str = "") -> dict:
@@ -286,7 +388,7 @@ def confirm_locations(path: str, items: list, reason: str = "") -> dict:
     if not items:
         return {"ok": True}
     size = os.path.getsize(long_path(path))
-    sha = file_sha256(path)
+    sha = _rule_sha(path)
     with _lock:
         d = load()
         for type_id, location, masked in items:
@@ -348,6 +450,11 @@ def remove_exception(kind: str, ident: str) -> dict:
         elif kind in ("values", "ok_values"):
             gone = [x for x in d[kind] if x["hash"] == ident]
             d[kind] = [x for x in d[kind] if x["hash"] != ident]
+        elif kind in ("file_cols", "ok_file_cols"):
+            sha, type_id, col = ident.split("|", 2)
+            hit = lambda x: x["sha"] == sha and x["type_id"] == type_id and x["col"] == col          # noqa: E731
+            gone = [x for x in d[kind] if hit(x)]
+            d[kind] = [x for x in d[kind] if not hit(x)]
         elif kind in ("file_types", "ok_file_types"):
             sha, type_id = ident.split("|", 1)
             gone = [x for x in d[kind] if x["sha"] == sha and x["type_id"] == type_id]
@@ -359,7 +466,7 @@ def remove_exception(kind: str, ident: str) -> dict:
             d[kind] = [x for x in d[kind] if not match(x)]
         ok_kind = kind.startswith("ok_")
         for g in gone:
-            what = (f"{_tname(g['type_id'])} " + (g.get("masked") or "모두") if g.get("type_id")
+            what = (f"{_tname(g['type_id'])} " + (g.get("masked") or (f"— {g['col']} 모두" if g.get("col") else "모두")) if g.get("type_id")
                     else ("파일 전체" if ok_kind else FILE_STATUS_LABEL.get(g.get("status", ""), "")))
             _history(d, "unconfirm" if ok_kind else "unexcept", g.get("path") or g.get("first_path", ""),
                      detail=f"{what} " + ("'개인정보 맞음' 확인을 취소" if ok_kind else "예외를 해제"))
@@ -373,7 +480,8 @@ def list_exceptions() -> dict:
             "values": [{k: v for k, v in x.items()} for x in d["values"]],
             "ok_files": d["ok_files"], "ok_locations": d["ok_locations"],
             "ok_values": [{k: v for k, v in x.items()} for x in d["ok_values"]],
-            "file_types": d["file_types"], "ok_file_types": d["ok_file_types"]}
+            "file_types": d["file_types"], "ok_file_types": d["ok_file_types"],
+            "file_cols": d["file_cols"], "ok_file_cols": d["ok_file_cols"]}
 
 
 def history() -> list:
