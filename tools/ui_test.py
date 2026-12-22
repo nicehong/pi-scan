@@ -267,6 +267,19 @@ def many_files(page, app):
         wait_js(page, "document.querySelector('#pgTop .pg-cnt')", 30)
         cnt = page.text_content("#pgTop .pg-cnt")
         check("전체 발견 위치: 파일 20개씩 쪽", cnt.startswith("1~20 / 131개 파일"), cnt)
+        # 칸 너비 조절 (D-208): 위치 칸은 내용만큼, 끌면 바뀌고, Home 이면 처음으로
+        widths = "[...document.querySelectorAll('#pane .tbl .th > span')].map(e => Math.round(e.getBoundingClientRect().width))"
+        if page.evaluate("getComputedStyle(document.querySelector('#pane .tbl .th')).display !== 'none'"):
+            w0 = page.evaluate(widths)
+            b = page.locator(".colgrip[data-col=loc]").bounding_box()
+            x, y = b["x"] + 5, b["y"] + b["height"] / 2
+            page.mouse.move(x, y); page.mouse.down(); page.mouse.move(x - 10, y); page.mouse.move(x - 20, y); page.mouse.up()
+            w1 = page.evaluate(widths)
+            page.focus(".colgrip[data-col=loc]"); page.keyboard.press("Home")
+            w2 = page.evaluate(widths)
+            check("칸 너비: 끌면 바뀌고 Home 이면 처음으로", abs(w0[2] - w1[2] - 20) <= 2 and w2 == w0 and w0[4] >= 118, f"{w0} → {w1} → {w2}")
+        else:
+            check("칸 너비: 좁은 창에서는 칸 제목 숨김", True)
         grouped = page.is_checked("#fGroup")
         page.uncheck("#fGroup")
         wait_js(page, "document.querySelector('#pgTop .pg-cnt').textContent.includes('검출 1,')", 30)

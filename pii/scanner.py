@@ -6,6 +6,7 @@ import logging
 import multiprocessing
 from multiprocessing.reduction import ForkingPickler
 import os
+import re
 import stat
 import threading
 import time
@@ -14,7 +15,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import Detector, TYPE_NAMES, lot_header_line, example_heading
+from .detectors import CASE_ADMIN, Detector, TYPE_NAMES, lot_header_line, example_heading, example_title
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
@@ -40,6 +41,9 @@ _cache: dict = {}
 
 
 EXAMPLE_SPAN = 3      # 예시 제목 줄 뒤로 예시로 보는 줄 수 (빈 줄은 세지 않음) — D-179
+EXAMPLE_ROWS = 30     # 예시 표에서 예시로 보는 행 수 — 더 길면 실제 자료일 수 있어 다시 검사 (D-207)
+EXAMPLE_CELLS = 150   # 칸마다 한 줄로 나오는 문서(HWPX)·줄로 풀린 PDF 표의 한도
+_HANGUL = re.compile(r"[가-힣]")
 
 
 def _ctx_line(text: str) -> str:
@@ -58,16 +62,40 @@ def _page_key(seg) -> tuple:
     return getattr(seg, "zidx", -1), getattr(seg, "zj", -1), getattr(seg, "ctx_page", -1)
 
 
-def _example_step(ex_left: list, text: str, can_start: bool = True) -> bool:
+def _example_reset() -> list:
+    """예시 상태: [남은 줄 수, 표 제목인가, 지금 예시로 보는 표, 그 표에서 지난 단위 수, 제목이 든 한 칸짜리 표]"""
+    return [0, False, None, 0, None]
+
+
+def _example_step(ex: list, seg) -> bool:
     """이 줄이 예시 문맥인지 돌려주고 상태를 넘긴다. 짧은 '〈예시〉' 줄 자체는 예시 문맥 시작, 그 뒤 빈 줄이 아닌 3줄까지 (D-179).
-    표 행(칸 정보가 있는 행)은 제목을 시작하지 않음 — '예시 | 010-0000-0000' 행 뒤 실제 행을 지우지 않게 (D-182, H-04)"""
+    표 행(칸 정보가 있는 행)은 제목을 시작하지 않음 — '예시 | 010-0000-0000' 행 뒤 실제 행을 지우지 않게 (D-182, H-04).
+    '< (예시) 가명처리 방법 >'·'작성 예시' 같은 표 제목이면 바로 뒤에 오는 표가 끝날 때까지 (D-207, 사용자 제보 2026-12-22)."""
+    text = seg.text
     if not text or not text.strip():
         return False
-    if can_start and example_heading(text):
-        ex_left[0] = EXAMPLE_SPAN
+    tid = seg.tbl if seg.tbl >= 0 else (seg.base if seg.cells else None)          # 이 줄이 든 표 (표 밖이면 None)
+    if ex[2] is not None:                                  # 예시 표 안
+        if tid == ex[2] and ex[3] < (EXAMPLE_ROWS if seg.cells else EXAMPLE_CELLS):
+            ex[3] += 1
+            return True
+        ex[:] = _example_reset()                           # 표가 끝났거나 너무 긺 — 그 뒤는 실제 자료로 봄
+    elif ex[0] > 0 and ex[1] and tid is not None and tid != ex[4]:
+        ex[2], ex[3] = tid, 1                              # 표 제목 바로 뒤의 표
         return True
-    if ex_left[0] > 0:
-        ex_left[0] -= 1
+    if (not seg.cells or len(seg.cells) == 1) and example_heading(text):
+        title = example_title(text)
+        if not seg.cells or title:
+            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid]
+            return True
+    if ex[0] > 0:
+        if ex[4] is not None and tid == ex[4] and seg.cells:
+            ex[:] = _example_reset()                       # 제목 줄과 같은 표의 다음 행 — 지금처럼 예시로 보지 않음
+            return False
+        if ex[1] and tid is None and ex[3] < EXAMPLE_CELLS and not _HANGUL.search(text):
+            ex[3] += 1                                     # PDF: 표가 줄로 풀려 나옴 — 한글 없는 줄(번호·암호화 값)은 줄 수를 세지 않음
+            return True
+        ex[0] -= 1
         return True
     return False
 
@@ -260,7 +288,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sens_tags: set = set()
         segs = 0
         recent: list[str] = []
-        ex_left = [0]                                # '〈예시〉' 같은 짧은 제목 줄 뒤 몇 줄은 예시 문맥 (D-179)
+        ex_left = _example_reset()                                # '〈예시〉' 같은 짧은 제목 줄 뒤 몇 줄은 예시 문맥 (D-179)
         ctx_z = [None]                               # 앞 줄 문맥이 속한 쪽 (D-182)
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
@@ -344,9 +372,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
                 if _page_key(seg) != ctx_z[0]:
                     recent = []
-                    ex_left[0] = 0
+                    ex_left[:] = _example_reset()
                     ctx_z[0] = _page_key(seg)
-                skip_ex = _example_step(ex_left, seg.text, not seg.cells)
+                skip_ex = _example_step(ex_left, seg)
                 if not seg.cells:
                     recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
@@ -359,19 +387,19 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if mkey != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
                 member = mkey
                 recent = []
-                ex_left[0] = 0
+                ex_left[:] = _example_reset()
                 lot_hdr[:] = ["", 0]
             pkey = _page_key(seg)
             if pkey != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
                 if ctx_z[0] is not None:
                     recent = []
-                    ex_left[0] = 0
+                    ex_left[:] = _example_reset()
                 ctx_z[0] = pkey
             if pkey != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
                 lot_hdr_z[0] = pkey
                 lot_hdr[:] = ["", 0]
             if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
-                skip_ex = _example_step(ex_left, seg.text, not seg.cells)
+                skip_ex = _example_step(ex_left, seg)
                 if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
                     recent.append("" if skip_ex else _ctx_line(seg.text))
                     del recent[:-6]
@@ -386,7 +414,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     break
             found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
                              lot_hdr=lot_hdr[0] if not seg.cells else "")
-            in_example = _example_step(ex_left, seg.text, not seg.cells)
+            in_example = _example_step(ex_left, seg)
             if found and in_example:
                 n_ex = sum(1 for f in found if f.type_id != "masked")
                 if n_ex and det.dropped is not None:
@@ -723,7 +751,40 @@ def _track_lot(state: list, text: str) -> None:
             state[0], state[1] = "", 0
 
 
+_PLATE_CASE = re.compile(r"(\d\d)([가-힣])\*\*\d\d")
+CASE_MIN = 5                # 이 건수 이상이고
+CASE_SHARE = 0.8            # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록
+
+
+def _drop_case_numbers(res: dict) -> None:
+    """차량 표지 없는 '번호판 모양' 값이 한 파일에 여러 건인데 글자가 거의 다 구·누·두면 법원 행정사건 번호다 (D-209, 사용자 결과 2026-12-22).
+    번호판 글자는 32가지가 고르게 섞여, 진짜 번호판 5건 이상이 이렇게 몰릴 확률은 십만 분의 1보다 작다."""
+    if res["counts"].get("vehicle", 0) < CASE_MIN or res.get("truncated"):
+        return
+    rows = [(x, _PLATE_CASE.fullmatch(x["masked"])) for x in res["findings"]
+            if x["type_id"] == "vehicle" and not x.get("fp") and not x.get("ok") and not any("키워드" in e for e in x["evidence"])]
+    this_year = time.localtime().tm_year % 100
+    hit = [x for x, m in rows if m and m.group(2) in CASE_ADMIN and (int(m.group(1)) <= this_year or int(m.group(1)) >= 48)]
+    if len(hit) < CASE_MIN or len(hit) < CASE_SHARE * len(rows):
+        return
+    gone = {id(x) for x in hit}
+    res["findings"] = [x for x in res["findings"] if id(x) not in gone]
+    for x in hit:
+        res["counts"]["vehicle"] -= 1
+        res["grade_counts"][x["grade"]] -= 1
+    if not res["counts"]["vehicle"]:
+        del res["counts"]["vehicle"]
+    res["max_risk"] = max((x["risk"] for x in res["findings"] if not x.get("fp")), key=RISK_ORDER.get, default="")
+    dd = res.setdefault("dropped", {})
+    dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + len(hit)
+    if res.get("is_pii_file"):                             # '개인정보파일 가능성' 이유에서도 뺌
+        left = [p for p in (res.get("pii_file_reason") or "").split(", ") if not p.startswith(TYPE_NAMES["vehicle"])]
+        res["pii_file_reason"], res["is_pii_file"] = ", ".join(left), bool(left)
+
+
 def _finish(res: dict, t0: float) -> dict:
+    if "_part" not in res and res["status"] not in ("cannot", "excepted", "removed"):
+        _drop_case_numbers(res)
     if res["status"] not in ("cannot", "excepted", "removed"):
         g = res["grade_counts"]
         if g["sure"] or g["likely"]:

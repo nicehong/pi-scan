@@ -25,7 +25,7 @@ FORMAT = 2                 # 2: 첫 줄 머리(요약) + 파일마다 한 줄 (D
 NAME = "last_result.json.gz"
 
 # 파일 하나의 검사 결과에 영향을 주지 않는 설정 — 바뀌어도 지난 결과를 다시 쓸 수 있다
-NO_EFFECT = {"theme", "list_width", "allow_reveal", "workers", "keep_last_result", "reuse_unchanged",
+NO_EFFECT = {"theme", "list_width", "col_widths", "allow_reveal", "workers", "keep_last_result", "reuse_unchanged",
              "include_subfolders", "exclude_dirs"}
 
 

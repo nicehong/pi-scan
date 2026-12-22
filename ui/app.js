@@ -972,6 +972,7 @@ async function renderSummaryPane() {
     $("rows").innerHTML = rowsHtml(r.items, true, byFile, S.pane, per) || `<div class="empty">조건에 맞는 검출이 없습니다</div>`;
     if (byFile) openFirstFile();
     stickHead("#sumFilters");                  // 요약에서도 거름 상자·표 제목을 위에 고정 (2차 심층 QA ⑦, D-123)
+    applyCols();
     S.rows = r.items;
     const restFiles = byFile ? Math.max(0, (r.total_files || 0) - SUM_FILES) : 0;
     $("sumMore").innerHTML = restFiles ? `<div class="fmore">그 밖의 검출 파일 ${fmt(restFiles)}개 — <button class="btn sm" data-allrows>전체 발견 위치 보기</button></div>` : "";
@@ -988,8 +989,75 @@ async function renderSummaryPane() {
   $("sumMore").onclick = (e) => { if (e.target.closest("[data-allrows]")) goAll(); };
 }
 function tableHead(all) {
-  return `<div class="th"><span>등급</span><span>항목</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값</span><span>근거</span></div>`;
+  const grip = (k, n) => `<button class="colgrip" data-col="${k}" aria-label="${n} 칸 너비 조절" title="끌어서 '${n}' 칸 너비를 바꿉니다 · 두 번 누르면 내용에 맞춤"></button>`;
+  return `<div class="th"><span>등급${grip("grade", "등급")}</span><span>항목${grip("type", "항목")}</span><span>${all && S.byFile === false ? "파일 · 위치" : "위치"}${grip("loc", "위치")}</span><span title="줄을 펼쳐 [검출 값 보기]로 한 건씩 확인할 수 있습니다">가린 값${grip("val", "가린 값")}</span><span>근거</span></div>`;
 }
+// ------------------------------------------------------------------ 결과 표의 칸 너비 (D-208)
+const COLS = ["grade", "type", "loc", "val"], COL_MIN = 60, LAST_COL_MIN = 120;
+let saveColT;
+// 손잡이로 정한 너비가 있으면 그대로(창이 좁으면 근거 칸이 남게 줄임), 없으면 '위치'는 보이는 내용만큼만 — 남는 자리는 근거가 씀
+function applyCols() {
+  const tbl = document.querySelector("#pane .tbl"), th = tbl && tbl.querySelector(".th");
+  if (!th || getComputedStyle(th).display === "none") return;
+  const w = (S.settings || {}).col_widths || {}, cells = [...th.children];
+  COLS.forEach((k) => tbl.style.removeProperty("--cw-" + k));
+  const cs = getComputedStyle(th), total = th.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 8 * COLS.length;
+  const now = COLS.map((k, i) => cells[i].getBoundingClientRect().width);
+  const want = COLS.map((k, i) => w[k] || (k === "loc" ? Math.min(now[i], fitCol(tbl, i)) : now[i]));
+  let over = want.reduce((a, b) => a + b, 0) + LAST_COL_MIN - total;
+  for (const i of [2, 3, 1, 0]) if (over > 0) { const cut = Math.min(over, Math.max(0, want[i] - COL_MIN)); want[i] -= cut; over -= cut; }
+  COLS.forEach((k, i) => tbl.style.setProperty("--cw-" + k, Math.round(want[i]) + "px"));
+}
+// 한 칸이 가질 수 있는 가장 큰 너비: 근거 칸을 최소로 줄인 만큼까지 — 다른 칸을 찌그러뜨리지 않음
+function colRoom(th, i) { const w = (n) => th.children[n].getBoundingClientRect().width; return w(i) + Math.max(0, w(COLS.length) - LAST_COL_MIN); }
+// 그 칸에서 지금 보이는 줄의 가장 긴 내용 너비 (내용을 잘라 보여 주므로 글자 너비를 따로 잼)
+function fitCol(tbl, i) {
+  let m = 90;
+  const r = document.createRange();
+  tbl.querySelectorAll(".th, #rows .tr").forEach((row) => {
+    const c = row.children[i];
+    if (!c || !c.getClientRects().length) return;
+    const wrap = getComputedStyle(c), pad = parseFloat(wrap.paddingLeft) || 0;
+    const parts = row.classList.contains("th") ? [c.firstChild] : c.children.length ? [...c.children] : [c];
+    parts.forEach((x) => { r.selectNodeContents(x); m = Math.max(m, r.getBoundingClientRect().width + pad); });
+  });
+  return Math.ceil(m) + 6;
+}
+function saveCols(w) {
+  S.settings = Object.assign({}, S.settings, { col_widths: w });
+  applyCols();
+  clearTimeout(saveColT);
+  saveColT = setTimeout(async () => { try { S.settings = await call("save_settings", S.settings); } catch (_) { /* 저장 못 해도 지금 화면은 유지 */ } }, 300);
+}
+function setCol(k, v, max) { return Object.assign({}, S.settings.col_widths, { [k]: Math.round(Math.max(COL_MIN, Math.min(v, max))) }); }
+document.addEventListener("pointerdown", (e) => {
+  const g = e.target.closest && e.target.closest(".colgrip");
+  if (!g || e.button !== 0) return;
+  e.preventDefault(); g.focus({ preventScroll: true }); g.setPointerCapture(e.pointerId);
+  const x0 = e.clientX, w0 = g.parentElement.getBoundingClientRect().width, k = g.dataset.col, max = colRoom(g.closest(".th"), COLS.indexOf(k));
+  let last = null;
+  g.classList.add("drag"); document.body.classList.add("resizing");
+  const move = (ev) => { if (last === null && Math.abs(ev.clientX - x0) < 3) return; last = setCol(k, w0 + ev.clientX - x0, max); S.settings = Object.assign({}, S.settings, { col_widths: last }); applyCols(); };
+  const up = () => {
+    g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); g.removeEventListener("pointercancel", up);
+    g.classList.remove("drag"); document.body.classList.remove("resizing");
+    if (last) saveCols(last);
+  };
+  g.addEventListener("pointermove", move); g.addEventListener("pointerup", up); g.addEventListener("pointercancel", up);
+});
+document.addEventListener("dblclick", (e) => {
+  const g = e.target.closest && e.target.closest(".colgrip"); if (!g) return;
+  const i = COLS.indexOf(g.dataset.col);
+  saveCols(setCol(COLS[i], fitCol(g.closest(".tbl"), i), colRoom(g.closest(".th"), i)));
+});
+document.addEventListener("keydown", (e) => {
+  const g = e.target.closest && e.target.closest(".colgrip"); if (!g) return;
+  const cur = g.parentElement.getBoundingClientRect().width, step = e.shiftKey ? 60 : 20;
+  if (e.key === "Home") { e.preventDefault(); saveCols({}); return; }          // 모든 칸을 처음(자동)으로
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault(); saveCols(setCol(g.dataset.col, cur + (e.key === "ArrowRight" ? step : -step), colRoom(g.closest(".th"), COLS.indexOf(g.dataset.col))));
+});
+window.addEventListener("resize", () => applyCols());
 // '첫 위치만 오탐'이 무슨 뜻인지 불분명하다는 지적 (D-118 ③): 묶인 줄의 맨 앞 위치를 버튼에 직접 적음
 function shortLoc(loc) {
   const [, pos] = splitLoc(loc || "");
@@ -1330,6 +1398,7 @@ async function loadRows(fileIndex, all) {
   const unit = byFile ? `개 파일 (${r.grouped ? "같은 값 묶음 " : "검출 "}${fmt(r.total_all || 0)}${r.grouped ? "줄" : "건"})` : r.grouped ? "줄(같은 값 묶음)" : "건";
   $("pgTop").innerHTML = $("pgBot").innerHTML = pagerHtml(page, last, from, to, units, unit);
   stickHead("#pane .filters.sticky");
+  applyCols();
   if (S.rv) paintReview();
 }
 // 표 제목도 거름 상자 바로 아래에 고정 (거름 상자는 위에 고정, 0.5.27·D-123)

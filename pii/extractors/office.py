@@ -254,6 +254,9 @@ def _span_for(spans, pos):
     return None
 
 
+_HP_P_OPEN = re.compile(r"<hp:p[ >]")
+
+
 def extract_hwpx(path: str, settings: dict):
     zf = _open_zip(path)
     with zf:
@@ -265,6 +268,7 @@ def extract_hwpx(path: str, settings: dict):
         if not secs:
             raise CannotScan("한글(HWPX) 문서 구조가 아님")
         pno = rid = 0
+        tno = -1
         xmls = [zf.read(name).decode("utf-8", "replace") for name in secs]
         page_spans, paged = hwpx_page_spans(xmls)
         from .pages import PageEstimator
@@ -274,10 +278,14 @@ def extract_hwpx(path: str, settings: dict):
             tbl_marks = [(m.start(), 1) for m in re.finditer(r"<hp:tbl\b", xml)] + \
                         [(m.start(), -1) for m in re.finditer(r"</hp:tbl>", xml)]
             tbl_marks.sort()
-            depth, mi = 0, 0
+            depth, mi, closed = 0, 0, -1
             for m in _HP_P.finditer(xml):              # 가장 안쪽 문단 기준 (중복 추출 방지)
                 while mi < len(tbl_marks) and tbl_marks[mi][0] < m.start():
+                    if tbl_marks[mi][1] > 0 and depth == 0 and (closed < 0 or _HP_P_OPEN.search(xml, closed, tbl_marks[mi][0])):
+                        tno += 1                        # 한 문단에 나란히 놓인 표들은 한 묶음 (D-207)
                     depth += tbl_marks[mi][1]
+                    if depth == 0:
+                        closed = tbl_marks[mi][0]
                     mi += 1
                 pno += 1
                 t = _unescape(_TAG.sub("", "".join(_HP_T.findall(m.group(1)))))
@@ -293,6 +301,6 @@ def extract_hwpx(path: str, settings: dict):
                             pages = sp[2] if sp[0] == m.start() else [(0, sp[2][0][1])]
                     elif est is not None:               # 줄 배치 정보가 없으면 글자 양으로 '약 N쪽' (D-55)
                         pages = est.paragraph(t)
-                    yield Segment(label, t, rid, "문단", pages=pages, pages_approx=est is not None)
+                    yield Segment(label, t, rid, "문단", pages=pages, pages_approx=est is not None, tbl=tno if depth > 0 else -1)
                 elif est is not None:
                     est.empty()

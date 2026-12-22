@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pii.detectors import Detector  # noqa: E402
 from pii.settings import ALL_TYPES  # noqa: E402
 
-CORP = "120111-5234567"      # 합성: 형식만 외국인등록번호와 같고 일곱째 자리가 5
+CORP = "120111-5234576"      # 합성: 형식만 외국인등록번호와 같고 일곱째 자리가 5
 
 
 def frn(text):
@@ -36,7 +36,7 @@ class CorpLabelIsNotForeign(unittest.TestCase):
         self.assertEqual(frn(f"등록번호 {CORP}"), ["frn"])
 
 
-RRN_LABELED = "900101-1234567"   # 합성 주민등록번호 형식 (주민 표지가 있으면 주민번호로 검출)
+RRN_LABELED = "900101-1234576"   # 합성 주민등록번호 형식 (주민 표지가 있으면 주민번호로 검출)
 
 
 def rrn(text):
@@ -62,7 +62,7 @@ class CorpLabelBoundary(unittest.TestCase):
 class NearestLabelWins(unittest.TestCase):
     """같은 창에 외국인·법인 표지가 함께 있으면 번호에 더 가까운 표지를 따른다 (D-137 결정)."""
 
-    FOREIGN = "111111-5234567"  # 합성: 외국인 번호 형식 (일곱째 자리 5)
+    FOREIGN = "111111-5234576"  # 합성: 외국인 번호 형식 (일곱째 자리 5)
 
     def test_corp_label_nearest_wins_over_foreign_label(self):
         # '외국인등록번호' 뒤에 '법인등록번호'가 바로 붙은 번호는 법인 번호

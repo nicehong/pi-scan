@@ -77,10 +77,11 @@ class Corp(unittest.TestCase):
 
     def test_frn_shape_in_corp_column(self):
         # 법인 검증식·외국인 검증식에 모두 맞는 값: 둘 다 버리던 구멍(BMT 재측정)은 막혀 있어야 한다.
-        # 2026-12-04 사용자 결정(D-157): 법인 열·법인 표지라도 외국인 검증식이 맞으면 개인정보 우선 — 외국인 '의심' 하나만
+        # 2026-12-04 D-157 은 외국인 '의심'으로 남겼으나, 2026-12-22 사용자 제보로 바꿈(D-207): 등기관서·법인 종류 모양과 법인 검증식,
+        # 법인 표지가 모두 맞으면 법인번호 — 법인 항목을 켰을 때만 보인다
         v = next(x for x in (corp(f"1201117{i:05d}") for i in range(2000)) if frn_checksum(x.replace("-", "")))
-        self.assertEqual(self._t(v, header="법인등록번호"), [("frn", "suspect")])
-        self.assertEqual(self._t(f"법인등록번호 {v}"), [("frn", "suspect")])
+        self.assertEqual(self._t(v, header="법인등록번호"), [("corp", "likely")])
+        self.assertEqual(self._t(f"법인등록번호 {v}"), [("corp", "likely")])
         self.assertEqual(self._t(f"외국인등록번호 {v}")[0][0], "frn")
 
     def test_lot_context_not_corp(self):
