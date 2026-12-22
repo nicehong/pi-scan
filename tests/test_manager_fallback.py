@@ -596,8 +596,9 @@ class PauseAutosaveTest(_ScanCleanup):
         real_save = session_store.save
 
         def tracked_save(snap):
-            saves.append(len(snap["files"]))
-            return real_save(snap)
+            ok = real_save(snap)
+            saves.append(len(snap["files"]))          # 다 쓴 뒤에 셈 — 먼저 세면 느린 디스크에서 바뀌기 전 보관본을 읽음 (0.5.45 빌드 서버 실패)
+            return ok
 
         try:
             with mock.patch.object(session_store, "save", side_effect=tracked_save):
