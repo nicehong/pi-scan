@@ -884,10 +884,11 @@ _MEDIA_EXT = frozenset(IMAGE_EXT) | frozenset(VIDEO_EXT)
 
 
 class _Feed:
-    """찾는 대로 검사에 넘기는 파일 줄 (D-198). 글자 인식·화면 읽기로 오래 걸리는 이미지·동영상은 문서·표 뒤로 미룬다."""
+    """찾는 대로 검사에 넘기는 파일 줄 (D-198). 오래 걸리는 것은 뒤로 미룬다: 문서·표 → 압축(D-212) → 이미지·동영상(글자 인식·화면 읽기)."""
 
     def __init__(self):
         self._fast: deque = deque()
+        self._arch: deque = deque()
         self._slow: deque = deque()
         self._lock = threading.Lock()
         self.found = threading.Event()
@@ -896,6 +897,7 @@ class _Feed:
         self.error: Optional[Exception] = None
         self.count = 0
         self.media = 0                     # 찾은 이미지·동영상 수
+        self.arch = 0                      # 찾은 압축 파일 수
 
     def run(self, scanner):
         try:
@@ -913,27 +915,29 @@ class _Feed:
             if ext in _MEDIA_EXT:
                 self._slow.append(p)
                 self.media += 1
+            elif ext in ARCHIVE_EXT:
+                self._arch.append(p)
+                self.arch += 1
             else:
                 self._fast.append(p)
             self.count += 1
         self.found.set()
 
     def pop(self):
-        """(파일, 이미지·동영상인지) — 지금 넘길 것이 없으면 (None, False)"""
+        """(파일, 차례: 0 문서 · 1 압축 · 2 이미지·동영상) — 지금 넘길 것이 없으면 (None, 0)"""
         with self._lock:
-            if self._fast:
-                return self._fast.popleft(), False
-            if self._slow:
-                return self._slow.popleft(), True
-        return None, False
+            for turn, q in enumerate((self._fast, self._arch, self._slow)):
+                if q:
+                    return q.popleft(), turn
+        return None, 0
 
     def peek(self) -> list:
         with self._lock:
-            return list(self._fast) + list(self._slow)
+            return list(self._fast) + list(self._arch) + list(self._slow)
 
     def active(self) -> bool:
         # done 을 먼저 읽음 — 마지막 파일을 넣은 뒤 done 이 서므로 놓치는 파일이 없음
-        return not self.done or bool(self._fast or self._slow)
+        return not self.done or bool(self._fast or self._arch or self._slow)
 
 
 class Scanner:
@@ -961,8 +965,8 @@ class Scanner:
         self._reading = False         # 차례로 검사: 파일 하나를 읽는 중
         self.total = 0
         self._feed = None
-        self._media_mark = None      # 이미지·동영상 차례가 시작된 때 (경과 초, 그때까지 끝난 이미지·동영상 수)
-        self._media_done = 0
+        self._late_mark = {}         # 압축(1)·이미지·동영상(2) 차례가 시작된 때 {차례: (경과 초, 그때까지 끝난 그 종류 수)}
+        self._late_done = {1: 0, 2: 0}
         self.started_at = self.finished_at = 0.0
         self.listed = 0
         self.paused_total = 0.0
@@ -1302,11 +1306,11 @@ class Scanner:
                     last_tick = now
                     on_progress(self.progress())
 
-            # 파일이 1~2개라도 나눠 검사할 수 있는 형식이 있으면 병렬로 (D-77·D-78)
-            from .partscan import splittable
+            # 파일이 1~2개라도 나눠 검사할 수 있는 큰 파일이 있으면 병렬로 (D-77·D-78). 금방 끝나는 작은 표·글은 작업자를 띄우지 않음 (D-212)
+            from .partscan import needs_workers, splittable
             if self.cancel_event.is_set():
                 pass                       # 목록을 시작하자마자 중지 — 작업자를 띄우지 않음 (D-199)
-            elif workers <= 1 or (feed.done and feed.count <= 2 and not any(splittable(p) for p in feed.peek())):
+            elif workers <= 1 or (feed.done and feed.count <= 2 and not any(needs_workers(p) for p in feed.peek())):
                 # 파일 하나를 오래 읽는 동안에도 경과 시간·진행 정도가 바뀌도록 1초마다 알린다
                 # (사용자 제보 2026-12-02: 250MB 동영상 하나를 검사하는 동안 '경과 0초'에 멈춰 보임, D-91)
                 beat_stop = threading.Event()
@@ -1403,12 +1407,13 @@ class Scanner:
                 on_done(self.summary())
 
     def _take(self, feed):
-        """다음에 검사할 파일 (없으면 None). 이미지·동영상 차례가 오면 남은 시간 어림의 기준을 새로 잡는다."""
-        p, media = feed.pop()
-        if p is not None and not media:
-            self._media_mark = None                  # 목록에서 문서가 뒤늦게 더 나옴 — 다시 문서 차례
-        elif media and self._media_mark is None:
-            self._media_mark = (self._elapsed(), self._media_done)
+        """다음에 검사할 파일 (없으면 None). 압축·이미지·동영상 차례가 오면 남은 시간 어림의 기준을 새로 잡는다."""
+        p, turn = feed.pop()
+        if p is not None:
+            for t in [t for t in self._late_mark if t > turn]:
+                del self._late_mark[t]               # 목록에서 앞 차례 파일이 뒤늦게 더 나옴
+            if turn and turn not in self._late_mark:
+                self._late_mark[turn] = (self._elapsed(), self._late_done[turn])
         return p
 
     def _parallel(self, ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes=None, pause_ev=None):
@@ -1662,8 +1667,9 @@ class Scanner:
             res["index"] = len(self.files)
             self.files.append(res)
             self._gen += 1
-            if os.path.splitext(res["path"])[1].lower() in _MEDIA_EXT:
-                self._media_done += 1
+            ext = os.path.splitext(res["path"])[1].lower()
+            if ext in _MEDIA_EXT or ext in ARCHIVE_EXT:
+                self._late_done[2 if ext in _MEDIA_EXT else 1] += 1
         log.info("scan path=%s status=%s elapsed=%.3f err=%s%s", res["path"], res["status"], res.get("elapsed", 0),
                  res.get("error_type", ""), " reused" if res.get("reused") else "")
 
@@ -1722,15 +1728,17 @@ class Scanner:
         """남은 시간 어림(초) 또는 None. 문서를 먼저 검사하므로 이미지·동영상이 남아 있는 동안은 문서 속도로 어림하지 않는다."""
         if feed is None or not feed.done or not done or total <= done:
             return None
-        if not feed.media:
+        last = 2 if feed.media else 1 if feed.arch else 0         # 맨 뒤 차례 — 거기 이르기 전에는 앞 차례 속도로 어림하지 않음
+        if not last:
             return round(self._elapsed() / done * (total - done), 1)
-        if self._media_mark is None:
+        if last not in self._late_mark:
             return None
-        t0, d0 = self._media_mark
-        n = self._media_done - d0                    # 문서가 아니라 실제로 끝난 이미지·동영상 수로 (D-199)
-        if n < min(5, max(1, feed.media // 2)):
+        t0, d0 = self._late_mark[last]
+        many, ended = (feed.media if last == 2 else feed.arch), self._late_done[last]
+        n = ended - d0                               # 문서가 아니라 그 차례에서 실제로 끝난 수로 (D-199)
+        if n < min(5, max(1, many // 2)):
             return None
-        return round((self._elapsed() - t0) / n * max(0, feed.media - self._media_done), 1)
+        return round((self._elapsed() - t0) / n * max(0, many - ended), 1)
 
     def summary(self) -> dict:
         with self.lock:

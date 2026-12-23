@@ -1602,10 +1602,12 @@ const HAS_PII = (f) => f.status === "detected" || f.status === "need_check";
 // 조치 확인 창의 대상 목록 (D-203): 전체를 보여 주고 그 자리에서 뺀다. 위험도 높은 순, 100개씩 쪽, 12개가 넘으면 찾기 칸.
 // 개인정보가 검출되지 않은 파일(미검출·검사 못함)이 섞여 있으면 onlyPii 일 때 처음부터 빼 둔다. skip: 이 조치를 할 수 없는 파일(고를 수 없음)
 const TG_PER = 100;
+const ONLY_SUSPECT = (f) => f.status === "need_check" && (f.total || 0) > 0;      // '확실'·'가능성 높음'도, 사람이 '맞음'으로 적은 것도 없음
 function targetPicker(files, { onlyPii = false, skip = null, onChange = null } = {}) {
   const can = (f) => !(skip && skip.has(f.index));
   const usable = files.filter(can), pii = usable.filter(HAS_PII);
   const mixed = onlyPii && pii.length && pii.length < usable.length;
+  const weak = onlyPii ? pii.filter(ONLY_SUSPECT) : [], weakBox = weak.length && weak.length < files.length;      // '의심'만 있는 파일 (D-212)
   const order = files.slice().sort((a, b) => (can(b) - can(a)) || (HAS_PII(b) - HAS_PII(a)) || (b.a_count || 0) - (a.a_count || 0) || (b.total || 0) - (a.total || 0) || a.path.localeCompare(b.path));
   const on = new Set((mixed ? pii : usable).map((f) => f.index));
   let q = "", page = 1;
@@ -1615,8 +1617,12 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
       ${files.length > 12 ? `<input type="search" id="tgFind" placeholder="파일 이름·경로 찾기" aria-label="대상 파일 찾기">` : ""}
       ${files.length > 1 ? `<button type="button" class="btn sm" id="tgAll">모두 고르기</button><button type="button" class="btn sm" id="tgNone">모두 빼기</button>` : ""}</div>
     <div class="tglist" id="tgList" role="group" aria-label="조치할 파일"></div><div class="tgpage" id="tgPage"></div></div>
-    ${mixed ? `<label class="check" style="margin-top:8px"><input type="checkbox" id="actOnlyPii" checked> 개인정보가 검출된 파일만 조치 (${fmt(pii.length)}개) — 미검출·검사 못함 파일 ${fmt(usable.length - pii.length)}개는 빼기</label>` : ""}`;
+    ${mixed ? `<label class="check" style="margin-top:8px"><input type="checkbox" id="actOnlyPii" checked> 개인정보가 검출된 파일만 조치 (${fmt(pii.length)}개) — 미검출·검사 못함 파일 ${fmt(usable.length - pii.length)}개는 빼기</label>` : ""}
+    ${weakBox ? `<label class="check" style="margin-top:8px"><input type="checkbox" id="actNoWeak"> '의심'만 나온 파일 ${fmt(weak.length)}개는 빼기 — 개인정보가 아닐 수 있어 먼저 확인하는 것이 좋습니다</label>` : ""}`;
   const count = () => {
+    // 목록에서 따로 고르거나 뺐을 때 선택 상자가 실제와 다르게 보이지 않게
+    if ($("actNoWeak")) $("actNoWeak").checked = !weak.some((f) => on.has(f.index));
+    if ($("actOnlyPii")) $("actOnlyPii").checked = !usable.some((f) => !HAS_PII(f) && on.has(f.index));
     const c = chosen(), size = c.reduce((n, f) => n + (f.size || 0), 0), out = files.length - c.length;
     $("tgCount").textContent = `조치할 파일 ${fmt(c.length)}개 (${fmtBytes(size)})${out ? ` · 뺀 파일 ${fmt(out)}개` : ""}`;
     if (onChange) onChange(c);
@@ -1625,7 +1631,7 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
     const l = shown(), last = Math.max(1, Math.ceil(l.length / TG_PER)); page = Math.min(page, last);
     $("tgList").innerHTML = l.slice((page - 1) * TG_PER, page * TG_PER).map((f) => `<label class="tg${can(f) ? "" : " off"}" title="${esc(f.path)}"><input type="checkbox" data-tg="${f.index}" ${on.has(f.index) ? "checked" : ""} ${can(f) ? "" : "disabled"}>
         <span class="tgname">${esc(f.name)}</span><span class="tgpath">${esc(f.path.slice(0, Math.max(0, f.path.length - f.name.length)))}</span>
-        <span class="tgn">${can(f) ? (HAS_PII(f) ? esc(topTypes(f).slice(0, 2).map(([k, v]) => `${typeName(k)} ${fmt(v)}`).join(" · ")) : esc(f.status_label || "")) : "네트워크 위치 — 건너뜀"}</span></label>`).join("") || `<div class="muted small" style="padding:8px">찾는 파일이 없습니다</div>`;
+        ${weakBox && ONLY_SUSPECT(f) ? `<span class="tgweak">'의심'만</span>` : ""}<span class="tgn">${can(f) ? (HAS_PII(f) ? esc(topTypes(f).slice(0, 2).map(([k, v]) => `${typeName(k)} ${fmt(v)}`).join(" · ")) : esc(f.status_label || "")) : "네트워크 위치 — 건너뜀"}</span></label>`).join("") || `<div class="muted small" style="padding:8px">찾는 파일이 없습니다</div>`;
     $("tgPage").innerHTML = last > 1 ? `<button type="button" class="btn sm" data-tgp="-1" ${page <= 1 ? "disabled" : ""}>이전</button><span>${fmt(page)} / ${fmt(last)}쪽 (${fmt(l.length)}개)</span><button type="button" class="btn sm" data-tgp="1" ${page >= last ? "disabled" : ""}>다음</button>` : "";
   };
   const set = (list, yes) => { list.filter(can).forEach((f) => (yes ? on.add(f.index) : on.delete(f.index))); draw(); count(); };
@@ -1634,6 +1640,7 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
     $("tgPage").onclick = (e) => { const b = e.target.closest("[data-tgp]"); if (b) { page += +b.dataset.tgp; draw(); $("tgList").scrollTop = 0; } };
     if ($("tgFind")) $("tgFind").oninput = () => { q = $("tgFind").value.trim().toLowerCase(); page = 1; draw(); const t = q ? "찾은 파일 " : "모두 "; $("tgAll").textContent = t + "고르기"; $("tgNone").textContent = t + "빼기"; };
     if ($("tgAll")) { $("tgAll").onclick = () => set(shown(), true); $("tgNone").onclick = () => set(shown(), false); }
+    if ($("actNoWeak")) $("actNoWeak").onchange = (e) => set(weak, !e.target.checked);
     if ($("actOnlyPii")) $("actOnlyPii").onchange = (e) => set(usable.filter((f) => !HAS_PII(f)), !e.target.checked);
     draw(); count();
   };
@@ -1688,6 +1695,7 @@ $("btnSelAct").onclick = (e) => {
   toggleMenu("btnSelAct", "selActMenu");
 };
 $("selActMenu").onclick = (e) => { const b = e.target.closest("[data-act]"); if (b) { document.querySelectorAll(".menu").forEach((m) => (m.hidden = true)); confirmAction(b.dataset.act, [...S.picked]); } };
+const NOT_KEY = /[^\x20-\x7e]/;          // 자판의 영문·숫자·기호가 아닌 글자
 function confirmEncrypt(files) {
   let pwOk = false;
   const ready = () => { $("actOk").disabled = !pwOk || !pick.chosen().length; };
@@ -1698,15 +1706,16 @@ function confirmEncrypt(files) {
   } });
   const body = `<p>${ACT.encrypt[1]}</p>${pick.html}
     <label class="lbl" for="encPw">비밀번호 (8자 이상, 영문·숫자·특수문자 중 2종류 이상)</label>
-    <input type="password" id="encPw" autocomplete="new-password">
+    <div class="pwrow"><input type="password" id="encPw" autocomplete="new-password"><button type="button" class="btn sm" id="encShow" aria-pressed="false">비밀번호 보기</button></div>
     <label class="lbl" for="encPw2">비밀번호 확인</label>
     <input type="password" id="encPw2" autocomplete="new-password">
+    <p class="capsmsg small" id="encCaps" role="alert" hidden>Caps Lock이 켜져 있습니다 — 영문 대문자로 입력됩니다</p>
+    <p class="muted small" id="encMsg" role="alert"></p>
     ${files.length > 1 ? `<fieldset class="encmode"><legend>압축 파일 만드는 방식</legend>
       <label class="check"><input type="radio" name="encMode" value="each" checked><span><b>파일마다 따로</b> (기본) — 각 파일 옆에 <code>파일이름_암호화.zip</code></span></label>
       <label class="check"><input type="radio" name="encMode" value="bundle" id="encBundle"><span><b>하나로 묶기</b> — 첫 파일의 폴더에 <code>PI-Scan_암호화보관_날짜_시각.zip</code> 1개. 폴더가 달라도 한곳에 모이고, 같은 이름은 (2)를 붙입니다</span></label>
     </fieldset>` : ""}
-    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-Scan은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>
-    <p class="muted small" id="encMsg" role="alert"></p>`;
+    <div class="warnbox"><b>비밀번호를 잊으면 아무도 열 수 없습니다.</b> PI-Scan은 비밀번호를 저장하지 않습니다. 기관의 비밀번호 관리 절차에 따라 따로 보관하세요.<br>근거: 안전성 확보조치 기준 제7조제5항(업무용 PC 저장 시 암호화)</div>`;
   openAct(`암호화 보관 — ${fmt(files.length)}개 파일`, body, true, "암호화 보관", false, async (reason) => {
     const pw = $("encPw").value, pw2 = $("encPw2").value, bundle = $("encBundle") ? $("encBundle").checked : false;
     $("encPw").value = $("encPw2").value = "";
@@ -1730,11 +1739,21 @@ function confirmEncrypt(files) {
   // 확인 단계에서 규칙 미리 알려 주기 (값은 보내지 않고 길이·종류만 화면에서 판단)
   const msg = () => {
     const v = $("encPw").value, kinds = [/[A-Za-z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(v)).length;
-    $("encMsg").textContent = !v ? "" : v.length < 8 ? "8자 이상이어야 합니다" : kinds < 2 ? "영문·숫자·특수문자 중 2종류 이상을 섞어야 합니다"
+    $("encMsg").textContent = !v ? "" : NOT_KEY.test(v) || NOT_KEY.test($("encPw2").value) ? "한글이나 특수한 문자가 들어 있습니다 — 한/영 키를 확인하세요. 다른 압축 프로그램에서 열리지 않을 수 있어 쓸 수 없습니다" : v.length < 8 ? "8자 이상이어야 합니다" : kinds < 2 ? "영문·숫자·특수문자 중 2종류 이상을 섞어야 합니다"
       : $("encPw2").value && $("encPw2").value !== v ? "비밀번호 확인이 다릅니다" : "사용할 수 있는 비밀번호입니다";
-    pwOk = v.length >= 8 && kinds >= 2 && $("encPw2").value === v; ready();     // 틀린 채 닫혀 고른 대상을 다시 고르지 않게 (D-203)
+    pwOk = v.length >= 8 && !NOT_KEY.test(v) && kinds >= 2 && $("encPw2").value === v; ready();     // 틀린 채 닫혀 고른 대상을 다시 고르지 않게 (D-203)
   };
   $("encPw").oninput = msg; $("encPw2").oninput = msg;
+  // 비밀번호 보기·Caps Lock 알림 (D-212): 잘못 친 비밀번호가 두 칸에 똑같이 들어가면 보관본을 열 수 없음
+  $("encShow").onclick = () => {
+    const show = $("encPw").type === "password";
+    $("encPw").type = $("encPw2").type = show ? "text" : "password";
+    $("encShow").textContent = show ? "비밀번호 숨기기" : "비밀번호 보기"; $("encShow").setAttribute("aria-pressed", String(show));
+    $("encPw").focus();
+  };
+  for (const id of ["encPw", "encPw2"]) $(id).onkeydown = $(id).onkeyup = $(id).onmousedown = (e) => {
+    if (e.getModifierState) $("encCaps").hidden = !e.getModifierState("CapsLock");
+  };
   pick.bind();
   setTimeout(() => $("encPw").focus(), 30);
 }
