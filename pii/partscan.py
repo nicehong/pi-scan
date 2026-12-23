@@ -79,6 +79,26 @@ def splittable(path: str) -> bool:
     return ext in (".zip", ".pdf") or ext in BLOCK_RATE or ext in TEXT_EXT   # 동영상은 한 프로세스에서 글자 인식만 동시에 (D-96)
 
 
+ALONE_SEC = 1.0              # 예상 시간이 이보다 짧은 표·글 파일 한두 개는 작업자를 띄우는 시간(리눅스 0.4초, Windows 는 더 김)이 더 듦
+
+
+def needs_workers(path: str) -> bool:
+    """파일이 한두 개뿐일 때 작업자를 띄울지 (D-212). 작은 표·글 파일은 그 자리에서 바로 검사한다.
+    pdf·zip 은 작아도 전처럼 작업자에게 — 외부 엔진 오류나 압축 폭탄이 프로그램까지 멈추지 않게."""
+    from .extractors import TEXT_EXT
+    if not splittable(path):
+        return False
+    ext = os.path.splitext(path)[1].lower()
+    rate = BLOCK_RATE.get(ext, TEXT_RATE if ext in TEXT_EXT else None)
+    if rate is None:
+        return True
+    try:
+        from .extractors.base import long_path
+        return rate * os.path.getsize(long_path(path)) / MB >= ALONE_SEC
+    except OSError:
+        return False
+
+
 VIDEO_OCR_SEC = 0.3          # 바뀐 화면 한 장 글자 인식 (초, 리눅스 4코어 측정)
 
 

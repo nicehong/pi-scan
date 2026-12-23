@@ -527,6 +527,43 @@ def run(out, exe):
             check("뺀 파일은 조치하지 않음", page.evaluate(f"fileOf({other}).status") == "detected")
             app.shot("3_action")
 
+            # 3-1) 암호화 보관 창: 비밀번호 보기·한글 입력 막기·Caps Lock, '의심'만 있는 파일 빼기 (D-212) — 실제로 조치하지는 않음
+            # 시험 자료에는 '의심'만 나온 파일이 없어 화면 쪽 상태만 잠깐 바꿔 봄 (아래에서 목록을 다시 받아 되돌림)
+            page.evaluate("S.files.filter(f => f.status === 'detected').slice(0, 3).forEach(f => (f.status = 'need_check'))")
+            page.evaluate("confirmAction('encrypt', S.files.filter(HAS_PII).map(f => f.index))")
+            page.wait_for_selector("#encPw", timeout=10000)
+            types = "[document.querySelector('#encPw').type, document.querySelector('#encPw2').type].join()"
+            seen = [page.evaluate(types)]
+            for _ in range(2):
+                page.click("#encShow")
+                seen.append(page.evaluate(types))
+            page.fill("#encPw", "비밀번호1234")
+            page.fill("#encPw2", "비밀번호1234")
+            hangul = page.is_disabled("#actOk")
+            page.fill("#encPw", "Synthetic-1234")
+            page.fill("#encPw2", "Synthetic-1234")
+            good = page.is_disabled("#actOk")
+            caps = page.evaluate("""() => { const hid = () => document.querySelector('#encCaps').hidden, r = [hid()];
+                const e = document.querySelector('#encPw2').nextElementSibling; if (!e || e.id !== 'encCaps') return ['자리'];     // 비밀번호 칸 바로 아래 — 작은 창에서도 보이게
+                for (const on of [true, false]) { document.querySelector('#encPw').dispatchEvent(new KeyboardEvent('keydown', {key: 'a', modifierCapsLock: on, bubbles: true})); r.push(hid()); }
+                return r; }""")
+            check("암호화 창: 비밀번호 보기·한글 막기·Caps Lock 알림",
+                  seen == ["password,password", "text,text", "password,password"] and hangul and not good and caps == [True, False, True],
+                  f"{seen} 한글 막힘={hangul} 정상 막힘={good} {caps}")
+            weak = page.evaluate("S.files.filter(ONLY_SUSPECT).length")
+            total = page.evaluate("S.files.filter(HAS_PII).length")
+            on = "document.querySelector('#tgCount').textContent"
+            before = page.evaluate(on)
+            page.check("#actNoWeak")
+            after = page.evaluate(on)
+            page.click("#tgAll")
+            check("조치 창: '의심'만 있는 파일 한 번에 빼기",
+                  weak == 3 and f" {total}개" in before and f" {total - weak}개" in after and not page.is_checked("#actNoWeak"), f"{before} → {after}")
+            page.check("#actNoWeak")
+            app.shot("3b_encrypt")
+            page.click("#actCancel")
+            page.evaluate("refreshFiles(true)")
+
             # 4) 닫기 확인 (Windows 실제 창)
             if exe:
                 page.evaluate("(p) => { S.targets = []; return addTargets([p]); }", os.environ.get("SystemRoot", r"C:\Windows"))

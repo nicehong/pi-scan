@@ -126,8 +126,8 @@ class FeedTest(unittest.TestCase):
         fd = _Feed()
         for p in ("a.png", "b.mp4", "c.txt", "d.zip", "e.JPG", "f.xlsx"):
             fd.put(p)
-        self.assertEqual([fd.pop()[0] for _ in range(6)], ["c.txt", "d.zip", "f.xlsx", "a.png", "b.mp4", "e.JPG"])
-        self.assertEqual(fd.pop(), (None, False))
+        self.assertEqual([fd.pop()[0] for _ in range(6)], ["c.txt", "f.xlsx", "d.zip", "a.png", "b.mp4", "e.JPG"])
+        self.assertEqual(fd.pop(), (None, 0))
         self.assertTrue(fd.active())                 # 목록을 다 만들기 전에는 끝난 것이 아님
         fd.done = True
         self.assertFalse(fd.active())
@@ -152,10 +152,58 @@ class FeedTest(unittest.TestCase):
         self.assertAlmostEqual(sc._eta(fd, 5, 10), 10, delta=0.5)
         fd.media = 4                                 # 이미지·동영상이 남았으면 문서 속도로 어림하지 않음
         self.assertIsNone(sc._eta(fd, 5, 10))
-        sc._media_mark = (5.0, 0)
+        sc._late_mark = {2: (5.0, 0)}
         self.assertIsNone(sc._eta(fd, 9, 10))        # 문서만 더 끝났을 뿐 이미지는 0개 (D-199)
-        sc._media_done = 2                           # 5초에 2개 → 남은 2개는 5초. 이미지가 4개뿐이어도 보임
+        sc._late_done[2] = 2                           # 5초에 2개 → 남은 2개는 5초. 이미지가 4개뿐이어도 보임
         self.assertAlmostEqual(sc._eta(fd, 8, 10), 5, delta=0.5)
+
+    def test_eta_waits_for_archives(self):
+        sc = Scanner()
+        fd = sc._feed = _Feed()
+        sc.started_at = time.time() - 10
+        for p in ("a.txt", "b.txt", "c.zip", "d.7z"):
+            fd.put(p)
+        fd.done = True
+        self.assertIsNone(sc._eta(fd, 2, 4))          # 문서만 끝남 — 압축이 얼마나 걸릴지 아직 모름 (D-212)
+        for _ in range(3):
+            sc._take(fd)
+        t0, d0 = sc._late_mark[1]
+        self.assertEqual(d0, 0)
+        sc._late_mark[1] = (6.0, 0)                  # 4초에 압축 하나
+        sc._late_done[1] = 1
+        self.assertAlmostEqual(sc._eta(fd, 3, 4), 4, delta=0.5)
+        fd.put("e.txt")                              # 앞 차례 파일이 뒤늦게 나옴
+        sc._take(fd)
+        self.assertEqual(sc._late_mark, {})
+
+    def test_small_files_without_workers(self):
+        from pii.partscan import needs_workers
+        for name, size, want in (("a.csv", 1000, False), ("a.txt", 1000, False), ("a.xlsx", 9000, False), ("a.docx", 9000, False),
+                                 ("a.csv", 3_000_000, True), ("a.xlsx", 400_000, True), ("a.pdf", 1000, True), ("a.zip", 1000, True)):
+            p = os.path.join(self.t, name)
+            with open(p, "wb") as fh:
+                fh.write(b"0" * size)
+            self.assertEqual(needs_workers(p), want, (name, size))
+            os.remove(p)
+        self.assertFalse(needs_workers(os.path.join(self.t, "없음.csv")))
+
+    def test_small_single_file_same_result(self):
+        from unittest import mock
+        p = os.path.join(self.t, "작은표.csv")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("성명,연락처\n박서연,010-2345-6781\n")
+        got = []
+        for force in (False, True):
+            with mock.patch("pii.partscan.needs_workers", return_value=force), \
+                    mock.patch.object(Scanner, "_parallel", autospec=True, side_effect=Scanner._parallel) as par:
+                sc = Scanner()
+                sc.start([p], dict(cfg.defaults(), workers=2))
+                self.wait_done(sc)
+                self.assertEqual(par.called, force)
+                got.append([(f["type_id"], f["grade"], f["location"]) for f in sc.files[0]["findings"]] if isinstance(sc.files[0].get("findings"), list)
+                           else sc.files[0]["counts"])
+        self.assertTrue(got[0])
+        self.assertEqual(got[0], got[1])
 
     def test_error_while_paused_does_not_hang(self):
         """일시 중지한 채 검사 쪽에서 오류가 나도 끝나고, 결과는 '완료'가 아님 (D-199)"""
