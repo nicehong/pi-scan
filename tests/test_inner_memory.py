@@ -177,11 +177,26 @@ class ExampleTableLines(unittest.TestCase):
         self.assertEqual(self.n(t, self.HEAD, *self.ROWS), 0)
         self.assertEqual(self.n(t, *self.HEAD.split(), *self.ROWS), 0)                # 열 제목이 칸마다 한 줄
 
+    def test_side_notes_between_rows(self):
+        """표 옆 설명과 두 줄로 나뉜 열 제목이 행 사이에 끼어 나와도 같은 표로 봄 (D-223, 사용자 캡처 2026-12-24)."""
+        t, head = "< (예시) 익명처리된 정보 >", "성명 전화번호 성별 나이"
+        rows = ["권율 010-2345-6789 D 20대 2", "이순신 010-4567-9876 D 20대 2", "류성룡 010-7890-1234 D 20대 2",
+                "안중근 010-6789-0123 D 30대 3", "이황 010-8901-2345 D 30대 5", "이이 010-9012-3456 D 30대 2"]
+        for note in (["동질집합 (k=3)"], ["동질집합", "(k=3)"]):
+            mixed = [x for i, r in enumerate(rows) for x in ([r] + note if i in (1, 4) else [r])]
+            self.assertEqual(self.n(t, "보험 가입", head, "건수", *mixed), 0)
+            self.assertEqual(self.n(t, *note, *note, "보험 가입", head, "건수", *rows), 0)
+        self.assertGreaterEqual(self.n("보험 가입", head, "건수", *rows), 6)                # 예시 제목이 없으면 그대로 찾음
+
     def test_real_rows_are_kept(self):
         t = "< (예시) 원본 정보 >"
         real = ["담당 010-5111-2223", "담당 010-5111-2224"]
         self.assertEqual(self.n(t, self.HEAD, *self.ROWS, "신청 현황", *real), 2)       # 표가 끝난 뒤
         self.assertEqual(self.n(t, "다음은 신청자를 정리한 내용입니다.", "가", "나", *real), 2)
+        for h in ("비상 연락망", "총무과", "1반"):                                     # 칸이 적은 표는 토막글 뒤로 잇지 않음 (D-223)
+            self.assertEqual(self.n("< (예시) 연락망 >", "성명 전화번호", "권율 010-4567-9876", "이황 010-7890-1234", h, *real), 2, h)
+        for h in ("참석자", "총무과", "1반", "2026년"):                                   # 새 묶음을 알리는 말 — 행 모양이 같아도 잇지 않음
+            self.assertEqual(self.n(t, self.HEAD, *self.ROWS, h, "김가상 010-5111-2223 여 1974.10.1. 3"), 2, h)
         many = [f"담당 010-5111-{2201 + i}" for i in range(40)]
         self.assertGreaterEqual(self.n(t, self.HEAD, *many), 10)                      # 30행이 넘으면 다시 검사
 
