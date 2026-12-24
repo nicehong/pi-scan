@@ -10,7 +10,7 @@ from __future__ import annotations
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, build_row
+from .base import CannotScan, Segment, build_row, source
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -29,7 +29,7 @@ MAX_REPEAT = 200          # 같은 칸·행 반복 표시가 큰 경우(빈 칸 
 
 def _open(path):
     try:
-        zf = zipfile.ZipFile(path)
+        zf = zipfile.ZipFile(source(path))
     except (zipfile.BadZipFile, OSError) as e:
         raise CannotScan(f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
     names = set(zf.namelist())

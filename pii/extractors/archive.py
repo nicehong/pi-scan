@@ -24,7 +24,7 @@ import logging
 
 log = logging.getLogger("pi-scan")
 
-from .base import CannotScan, EncryptedArchive, resume_marker
+from .base import CannotScan, EncryptedArchive, MemPath, resume_marker, source
 
 MAX_MEMBERS = 20000
 MAX_ALL_MEMBERS = 100_000          # 중첩 압축·메일 첨부 전체에서 꺼내는 파일 수 상한 (D-167 — 같은 안쪽 zip 을 여러 번 넣은 증폭 방지)
@@ -79,6 +79,34 @@ def _shred(path: str) -> str:
         log.warning("임시 파일을 덮어쓰지 못하고 지움(덮어쓰기 실패·일부만 기록)")
         return "deleted_unwiped"
     return "ok"
+
+
+MEMORY_MAX = 100 * 1024 * 1024      # 이보다 큰 안의 파일은 임시 폴더에 풀어 읽음 (작업자 여럿이 함께 읽어도 메모리가 넘치지 않게)
+DISK_ONLY = {".7z", ".rar", ".tar", ".tgz", ".gz"}      # 7-Zip 이 파일로만 받거나 풀면 커지는 압축
+
+
+def in_memory(ext: str, size: int) -> bool:
+    from . import VIDEO_EXT
+    return size <= MEMORY_MAX and ext not in DISK_ONLY and ext not in VIDEO_EXT
+
+
+def on_disk(path):
+    """메모리에 든 파일이 디스크가 필요한 형식(7z·동영상 등)이거나 너무 크면 그 이름으로 풀어 놓고 경로를 돌려준다."""
+    if not isinstance(path, MemPath) or in_memory(os.path.splitext(path)[1].lower(), len(path.data)):
+        return path
+    with open(path, "wb") as fh:
+        fh.write(path.data)
+    return str(path)
+
+
+def to_memory(path: str, ext: str):
+    """이미 임시 폴더에 풀린 파일(7z·tar)을 바로 메모리로 옮기고 디스크에서는 덮어써 지운다 — 디스크에 있는 시간을 줄임 (D-219)."""
+    if not in_memory(ext, os.path.getsize(path)):
+        return path
+    with open(path, "rb") as fh:
+        mem = MemPath(path, fh.read())
+    _shred(path)
+    return mem
 
 
 def hinted_ext(ext: str) -> bool:
@@ -166,7 +194,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
         return seg
 
     try:
-        zf = zipfile.ZipFile(path)
+        zf = zipfile.ZipFile(source(path))
     except (zipfile.BadZipFile, OSError) as e:
         raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
     from ..tempfiles import make_dir
@@ -240,8 +268,12 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 continue
             tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
             try:
-                with zf.open(info) as src, open(tmp, "wb") as dst:
-                    shutil.copyfileobj(src, dst, 1 << 20)
+                if in_memory(ext, info.file_size):
+                    with zf.open(info) as src:
+                        tmp = MemPath(tmp, src.read())               # 디스크에 풀지 않음 (D-219)
+                else:
+                    with zf.open(info) as src, open(tmp, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
                 real = None
                 if not jar and info.file_size:
                     tmp, real = member_kind(tmp, ext, settings)      # 안의 파일도 내용으로 형식 판별 (D-154)

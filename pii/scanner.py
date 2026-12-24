@@ -44,6 +44,7 @@ EXAMPLE_SPAN = 3      # 예시 제목 줄 뒤로 예시로 보는 줄 수 (빈 �
 EXAMPLE_ROWS = 30     # 예시 표에서 예시로 보는 행 수 — 더 길면 실제 자료일 수 있어 다시 검사 (D-207)
 EXAMPLE_CELLS = 150   # 칸마다 한 줄로 나오는 문서(HWPX)·줄로 풀린 PDF 표의 한도
 _HANGUL = re.compile(r"[가-힣]")
+_HANGUL_RUN = re.compile(r"[가-힣]+")
 
 
 def _ctx_line(text: str) -> str:
@@ -64,8 +65,20 @@ def _page_key(seg) -> tuple:
 
 def _example_reset() -> list:
     """예시 상태: [남은 줄 수, 표 제목인가, 지금 예시로 보는 표, 그 표에서 지난 단위 수, 제목이 든 한 칸짜리 표, 제목이 있던 쪽(워드·한글),
-    제목과 표 사이에 다른 글이 있었는가]"""
-    return [0, False, None, 0, None, None, False]
+    제목과 표 사이에 다른 글이 있었는가, 줄로 풀린 표에서 지난 행 수(-1 = 제목 뒤에 표가 아닌 글이 나와 행을 잇지 않음)]"""
+    return [0, False, None, 0, None, None, False, 0]
+
+
+# PDF 는 표가 줄로 풀려 나옴: '신사임당 010-1234-5678 여 1974.10.1. 3' — 값이 있고 한글은 짧은 낱말뿐인 줄을 표의 행으로 봄 (D-220)
+_ROW_VALUE = re.compile(r"\d{2,4}[-.]\d{3,4}[-.]\d{4}|\d{6}-[\d*]|(?:19|20)\d\d[-./]\s?\d{1,2}[-./]\s?\d{1,2}|\S@\S")
+_HANGUL_LONG = re.compile(r"[가-힣]{6,}")
+_SEX_CELL = re.compile(r"\s*[남여](?:성|자)?\s*")
+_HDR_WORD = re.compile(r"성\s?명|이름|전화|연락처|휴대|핸드폰|생년월일|주민|성별|주소|이메일|메일|나이|연령|번호|아이디")
+
+
+def _value_row(text: str) -> bool:
+    return len(text) <= 120 and _ROW_VALUE.search(text) is not None and _HANGUL_LONG.search(text) is None \
+        and len(_HANGUL_RUN.findall(text)) <= 8
 
 
 _TITLE_NOTE = re.compile(r"\s*(?:[(\[<〈《【※*·\-–—○●□■◦▪]|단위|주\s*[:)])|"
@@ -97,7 +110,7 @@ def _example_step(ex: list, seg) -> bool:
     if (not seg.cells or len(seg.cells) == 1) and example_heading(text):
         title = example_title(text)
         if not seg.cells or title:
-            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid, seg.page_at(max(0, len(text) - 1)), False]
+            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid, seg.page_at(max(0, len(text) - 1)), False, 0]
             return True
     if ex[0] > 0:
         if ex[4] is not None and tid == ex[4] and seg.cells:
@@ -106,6 +119,25 @@ def _example_step(ex: list, seg) -> bool:
         if ex[1] and tid is None and ex[3] < EXAMPLE_CELLS and not _HANGUL.search(text):
             ex[3] += 1                                     # PDF: 표가 줄로 풀려 나옴 — 한글 없는 줄(번호·암호화 값)은 줄 수를 세지 않음
             return True
+        if ex[1] and tid is None and ex[7] >= 0:           # PDF: 제목 바로 아래(열 제목·'(단위: 명)' 줄까지)에서 이어지는 표의 행 (D-220)
+            if _value_row(text):
+                ex[7] += 1
+                if ex[7] > EXAMPLE_ROWS:
+                    ex[:] = _example_reset()               # 너무 긺 — 실제 자료일 수 있음
+                    return False
+                return True
+            if ex[7] > 0 and _SEX_CELL.fullmatch(text):
+                return True                                # 칸마다 줄이 나뉜 행의 성별 칸
+            if ex[7] > 0:
+                ex[:] = _example_reset()                   # 행이 이어지다 다른 글이 나옴 — 표가 끝남
+                return False
+            n = len(_HDR_WORD.findall(text))
+            if n >= 2 and not text.rstrip().endswith(("다.", "오.", "요.")) or (len(text.strip()) <= 12 and (n or ex[3] and _HANGUL_RUN.fullmatch(text.strip()))):
+                ex[3] += 1                                 # 열 제목 줄(칸마다 한 줄이어도) — 줄 수를 세지 않음
+                if ex[3] < EXAMPLE_CELLS:
+                    return True
+            elif not _TITLE_NOTE.match(text):
+                ex[7] = -1                                 # 제목 → 다른 글 → 표: 전처럼 세 줄까지만
         if tid is None and not _TITLE_NOTE.match(text):
             ex[6] = True
         ex[0] -= 1

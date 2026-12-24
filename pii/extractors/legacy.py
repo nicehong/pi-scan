@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import struct
 
-from .base import CannotScan, Segment, build_row
+from .base import CannotScan, Segment, build_row, source
 
 # ------------------------------------------------------------------ 공통
 def _open_ole(path: str, kind: str):
@@ -19,10 +19,10 @@ def _open_ole(path: str, kind: str):
         import olefile
     except ImportError:
         raise CannotScan("구형 오피스 문서를 읽을 구성요소(olefile)가 없음")
-    if not olefile.isOleFile(path):
+    if not olefile.isOleFile(source(path)):
         raise CannotScan(f"파일이 손상되었거나 {kind} 문서가 아님")
     try:
-        return olefile.OleFileIO(path)
+        return olefile.OleFileIO(source(path))
     except Exception as e:
         raise CannotScan(f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
 

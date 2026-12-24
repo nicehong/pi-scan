@@ -178,7 +178,7 @@ def list_members(path: str) -> list:
 def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
     from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
     from .archive import (BOMB_MIN, BOMB_RATIO, MAX_ALL_MEMBERS, MAX_DEPTH, MAX_MEMBERS, MAX_TOTAL, SEP, _shred, count_member,
-                          extract_archive, relabel, reveal_pick)
+                          extract_archive, relabel, reveal_pick, to_memory)
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -310,6 +310,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             try:
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip과 같게, D-95)
+                tmp = to_memory(tmp, ext)
                 real = None
                 if real_size:
                     tmp, real = member_kind(tmp, ext, settings)      # 안의 파일도 내용으로 형식 판별 (D-154)

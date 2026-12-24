@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import codecs
+import io
 import os
 import re
 from dataclasses import dataclass, field
@@ -119,9 +120,29 @@ def build_row(values: list[str], suffixes: list[str], headers: list[str]) -> tup
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
+class MemPath(str):
+    """압축·메일에서 꺼낸 파일을 디스크에 쓰지 않고 메모리에 든 채 넘기는 경로 (D-219).
+    임시 폴더에 풀면 보안 프로그램(DRM)이 읽는 도중에 그 파일을 암호화해, 통째로 또는 뒤쪽을 놓치는 일이 있었음(사용자 제보 2026-12-24).
+    이름은 확장자 판별용이고 디스크에는 없음 — 읽을 때는 source()·open_rb() 로."""
+
+    def __new__(cls, name: str, data: bytes):
+        p = super().__new__(cls, name)
+        p.data = data
+        return p
+
+
+def source(path):
+    """zipfile·olefile·Pillow 등에 넘길 것: 메모리에 든 파일이면 읽기 흐름, 아니면 경로 그대로"""
+    return io.BytesIO(path.data) if isinstance(path, MemPath) else path
+
+
+def open_rb(path):
+    return io.BytesIO(path.data) if isinstance(path, MemPath) else open(path, "rb")
+
+
 def is_ole(path: str) -> bool:
     try:
-        with open(path, "rb") as fh:
+        with open_rb(path) as fh:
             return fh.read(8) == OLE_MAGIC
     except OSError:
         return False
@@ -167,9 +188,11 @@ def detect_encoding(sample: bytes, forced: str = "auto") -> str:
 
 
 def open_text(path: str, forced: str = "auto"):
-    with open(path, "rb") as fh:
+    with open_rb(path) as fh:
         sample = fh.read(65536)
     enc = detect_encoding(sample, forced)
+    if isinstance(path, MemPath):
+        return io.TextIOWrapper(io.BytesIO(path.data), encoding=enc, errors="replace", newline=""), enc
     return open(path, "r", encoding=enc, errors="replace", newline=""), enc
 
 
