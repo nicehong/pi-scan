@@ -2626,7 +2626,7 @@ def catalog() -> list[dict]:
 NAME_HEADER = re.compile(r"성명|성 명|이름|고객명|성함|신청인|보호자|예금주|수령인|담당자|환자명|대표자|수취인|받는\s?분|민원인|피의자|피해자|신고자|신고인|청구인|"
                          r"참고인|발신인|customer_?name|full_?name|person_?name|수취인명|담당자명", re.I)     # 역할·영문 열 제목 (D-163)
 # 역할 이름으로 끝나는 열과 줄임 영문 열 — '강사료'·'참석자 수'·'교육생 소속'은 아님 (D-197, 수행사 원본의 '강사명' 열 놓침)
-_ROLE_NAME_HDR = re.compile(r"(?:강사|교육생|수강생|참석자|참가자|참여자|수료생|수료자|심사위원|평가위원|심의위원|자문위원|위원|위원장)"
+_ROLE_NAME_HDR = re.compile(r"(?:강사|교육생|수강생|참석자|참가자|참여자|수료생|수료자|심사위원|평가위원|심의위원|자문위원|위원|위원장|주문자)"     # 주문자: D-215
                             r"\s*(?:명|이름)?\s*(?:\d{1,2}|\((?:성명|이름|명|한글|국문|영문|실명|정|부|주|대표|\d{1,2})\))?$"     # '교육생(지역)'·'강사(소속)'은 아님 (D-199)
                             r"|(?<![a-z])(?<!db_)(?<!sys_)(?<!file_)(?<!table_)(?<!schema_)(?<!window_)(?<!device_)(?<!task_)(?:emp|empl|employee|user|cust|cstmr|rprsv|rprsntv|ceo|mber|mbr|member|stdnt|student|tchr|teacher|instr|instrctr"
                             r"|instructor|chrgr|mngr|manager|owner|wrter|writer|ptnt|patient|applcnt|applicant|psn|prsn)[ _-]?(?:nm|name)(?![a-z_])", re.I)

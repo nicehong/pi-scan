@@ -1463,7 +1463,7 @@ async function renderFilePane(index) {
   $("pane").innerHTML = head + `<div class="rvbar" id="rvBar" hidden></div>` + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
     filtersHtml({ sort: true, sticky: true }) +
     `<div class="tbl"><div id="pgTop"></div>${tableHead(false)}<div id="rows"></div><div id="pgBot"></div>
-      <div class="foot"><span class="grow">${f.truncated ? `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록 (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span></div></div>`;
+      <div class="foot"><span class="grow">${f.truncated ? `${f.cut_total ? "상세를 앞쪽 일부만 기록 — 나눠서 검사하면 나머지도 볼 수 있음" : f.cut_files ? `안의 파일 ${fmt(f.cut_files)}개는 상세를 앞쪽 ${fmt(S.settings.max_findings_per_file)}건씩만 기록` : `상세는 앞쪽 ${fmt(S.settings.max_findings_per_file)}건만 기록`} (건수는 전체 집계) · ` : ""}줄을 누르면 판단 근거·근거 조문·검출 값 확인이 펼쳐집니다</span></div></div>`;
   bindPane();
   S.pane.loadPage = () => loadRows(index, false);
   bindFilters(() => { S.pane.page = 1; return loadRows(index, false); });
