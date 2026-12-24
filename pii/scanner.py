@@ -265,46 +265,27 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         def loc_rule(rules, f):
             return next((x for x in rules if x["type_id"] == f.type_id and x["location"] == f.location
                          and x["sha"] == sha.get()), None) if rules else None
-        # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점: [안의 파일 것, 전체 것]
-        fp_hi = [None, None]
-        box = {"key": None, "start": 0, "veh": 0, "cut": False}   # 지금 읽는 안의 파일: 상세 첫 줄·그 앞 차량 건수·상한에 걸림 (D-215)
+        fp_rows_hi = [None]          # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점
 
         def add_row(row, is_fp):
             """상세 상한(cap): 처리하지 않은 검출이 먼저 — 칸이 차면 오탐 줄을 뒤에서부터 빼고 넣는다 (D-127 N-1).
             빼는 것은 오탐 줄의 상세 표시뿐이고 건수(fp_count)는 그대로."""
             rows = res["findings"]
-            full = len(rows) - box["start"] >= cap         # 안의 파일마다 (압축·메일이 아니면 start 는 늘 0)
-            if not full and len(rows) < cap_all:
+            if len(rows) < cap:
                 rows.append(row)
                 return
             if is_fp:
                 return
-            k, low = (0, box["start"]) if full else (1, 0)
-            j = len(rows) - 1 if fp_hi[k] is None else min(fp_hi[k], len(rows) - 1)
-            while j >= low and not rows[j].get("fp"):
+            j = len(rows) - 1 if fp_rows_hi[0] is None else min(fp_rows_hi[0], len(rows) - 1)
+            while j >= 0 and not rows[j].get("fp"):
                 j -= 1
-            if j < low:
-                fp_hi[k] = -1
+            if j < 0:
+                fp_rows_hi[0] = -1
                 res["truncated"] = True
-                if has_inner and not full:
-                    res["cut_total"] = True
-                elif has_inner and not box["cut"]:
-                    box["cut"] = True
-                    res["cut_files"] = res.get("cut_files", 0) + 1
                 return
             del rows[j]
-            if j < box["start"]:
-                box["start"] -= 1
-            fp_hi[k] = j - 1
+            fp_rows_hi[0] = j - 1
             rows.append(row)
-
-        def next_inner(key):
-            """압축·메일 안의 다음 파일로 넘어감: 앞 파일의 사건번호 목록을 정리하고 상세 상한을 새로 센다 (D-215)."""
-            if (not box["cut"] and not res.get("cut_total")
-                    and res["counts"].get("vehicle", 0) - box["veh"] >= CASE_MIN):
-                _drop_case_numbers(res, box["start"])
-            box.update(key=key, start=len(res["findings"]), veh=res["counts"].get("vehicle", 0), cut=False)
-            fp_hi[0] = None
 
         def ok_file_hit():
             """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA를 계산."""
@@ -315,7 +296,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 _okf.append((hit.get("reason") or True) if hit else None)
             return _okf[0]
         min_order = GRADE_ORDER[settings["min_grade"]]
-        cap = cap_all = int(settings.get("max_findings_per_file", 2000))
+        cap = int(settings.get("max_findings_per_file", 2000))
         table = ext in TABLE_EXT
         rows_by_type: dict[str, int] = {}
         sens_tags: set = set()
@@ -329,8 +310,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
-        if has_inner:
-            cap_all = max(cap, ARCHIVE_ROWS)
+        box = _InnerRows(res, cap, max(cap, ARCHIVE_ROWS)) if has_inner else None
         zip_stats: dict = {}
         src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
         vstats: dict = {}
@@ -342,7 +322,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if settings.get("_pdf_pages") is not None:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
-        member = None
+        member = ()                                  # 안의 파일 번호 길 (Segment.box)
         chk = settings.get("_checkpoint")
         pbox = settings.get("_progress_box")
         if pbox is None and settings.get("_progress_key") and _cache.get("box") is not None:
@@ -370,8 +350,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             zip_report.extend(tuple(x) for x in resume.get("zip_report") or [])
             video_report.extend(resume.get("video_report") or [])
             zip_stats.update(resume.get("zip_stats") or {})
-            if resume.get("box"):                        # 멈춘 자리의 안의 파일을 이어서 셈 (D-215)
-                box.update(resume["box"], key=tuple(resume["box"]["key"] or ()) or None)
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
         # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
@@ -384,10 +362,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if settings.get("_resumable") and not is_part and (settings.get("_resume_local") is not None or progress.box is not None):
             def resume_sink(ck):
                 """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
+                if box is not None:
+                    box.close()                         # '여기까지 끝남'은 안의 파일이 끝난 자리에만 있음
                 payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"),
                            "res": {k: (list(res[k]) if isinstance(res[k], list) else (dict(res[k]) if isinstance(res[k], dict) else res[k]))
                                    for k in RESUME_RES_KEYS if k in res},
-                           "box": dict(box, key=list(box["key"] or ())), "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
+                           "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
                            "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
                            "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")},
                            "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]}}
@@ -422,11 +402,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             segs += 1
             if segs % 50 == 0:
                 progress(segs=segs)
-            mkey = getattr(seg, "ctx_key", None) or getattr(seg, "member", None)
-            if has_inner and (seg.zidx, mkey) != box["key"]:
-                next_inner((seg.zidx, mkey))
-            if mkey != member:   # 압축 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
-                member = mkey
+            if seg.box != member:   # 압축·메일 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
+                member = seg.box
+                if box is not None:
+                    box.close()
                 recent = []
                 ex_left[:] = _example_reset()
                 lot_hdr[:] = ["", 0]
@@ -532,7 +511,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if f.fp:
                     res["fp_count"] += 1
                     res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
-                    add_row(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)), True)
+                    row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
+                    add_row(row, True) if box is None else box.add(row, True)
                     continue
                 # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
                 if ok_values and f.vh and f.vh in ok_values:
@@ -548,6 +528,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
                 if f.ok:
                     res["ok_count"] += 1
+                row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
+                if box is not None and f.type_id == "vehicle" and box.hold(row):
+                    continue                             # 사건번호일 수 있음 — 안의 파일이 끝나면 셈 (D-215)
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
                 if f.category == "A":
@@ -555,12 +538,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
                     res["max_risk"] = f.risk
                 seen_types.add(f.type_id)
-                add_row(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)), False)
+                add_row(row, False) if box is None else box.add(row, False)
             if table:
                 for t in seen_types:
                     rows_by_type[t] = rows_by_type.get(t, 0) + 1
-        if has_inner:
-            next_inner(None)
+        if box is not None:
+            box.finish()
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
@@ -779,6 +762,97 @@ RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_co
 ARCHIVE_ROWS = 100_000       # 압축·메일 하나의 상세 상한(안의 파일을 모두 더해) — 안의 파일마다의 상한은 설정값 (D-215)
 
 
+def fit_rows(rows: list, cap: int) -> tuple:
+    """상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1). (남긴 줄, 처리하지 않은 검출이 잘렸는가).
+    여러 번 나눠 불러도 한 번에 부른 것과 같다 — 압축을 나눠 검사해도 결과가 같은 근거 (D-215)."""
+    if len(rows) <= cap:
+        return rows, False
+    room = cap - min(cap, sum(1 for x in rows if not x.get("fp")))
+    out, n = [], 0
+    for x in rows:
+        if x.get("fp"):
+            if room:
+                room -= 1
+                out.append(x)
+        else:
+            n += 1
+            if n <= cap:
+                out.append(x)
+    return out, n > cap
+
+
+class _InnerRows:
+    """압축·메일: 안의 파일 하나의 검출을 모았다가 그 파일이 끝나면 확정한다 (D-215).
+    상세 상한과 사건번호 목록 정리를 안의 파일마다 하고, 건수는 상한과 관계없이 끝까지 센다."""
+
+    def __init__(self, res: dict, cap: int, cap_all: int):
+        self.res, self.cap, self.cap_all = res, cap, cap_all
+        self.year = time.localtime().tm_year % 100
+        self._new()
+
+    def _new(self):
+        self.seq = self.live_n = self.plates = 0
+        self.live, self.fps, self.held = [], [], []      # [(차례, 줄)] — 저마다 앞쪽 cap 개까지
+        self.held_grades: dict = {}
+
+    def _keep(self, box: list, row: dict):
+        self.seq += 1
+        if len(box) < self.cap:
+            box.append((self.seq, row))
+
+    def add(self, row: dict, is_fp: bool):
+        if not is_fp:
+            self.live_n += 1
+        self._keep(self.fps if is_fp else self.live, row)
+
+    def hold(self, row: dict) -> bool:
+        """차량 표지 없는 번호판 모양: 사건번호 꼴이면 맡아 두고 True (건수도 아직 세지 않음)."""
+        if row.get("ok") or any("키워드" in e for e in row["evidence"]):
+            return False
+        self.plates += 1
+        if not _case_like(row, self.year):
+            return False
+        self.held_grades[row["grade"]] = self.held_grades.get(row["grade"], 0) + 1
+        self._keep(self.held, row)
+        return True
+
+    def close(self):
+        """안의 파일 하나가 끝남."""
+        res, n = self.res, sum(self.held_grades.values())
+        if n and n >= CASE_MIN and n >= CASE_SHARE * self.plates:
+            dd = res.setdefault("dropped", {})
+            dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + n
+        elif n:
+            res["counts"]["vehicle"] = res["counts"].get("vehicle", 0) + n
+            for g, c in self.held_grades.items():
+                res["grade_counts"][g] += c
+            self.live_n += n
+            self.live = sorted(self.live + self.held, key=_first)[:self.cap]
+            res["max_risk"] = max([res["max_risk"] or self.held[0][1]["risk"]] + [x["risk"] for _, x in self.held], key=RISK_ORDER.get)
+        if self.live_n > self.cap:
+            res["truncated"] = True
+            res["cut_files"] = res.get("cut_files", 0) + 1
+        rows = self.live + self.fps[:self.cap - len(self.live)]
+        rows.sort(key=_first)
+        res["findings"].extend(x for _, x in rows)
+        self._new()
+        if len(res["findings"]) > 2 * self.cap_all:       # 메모리: 전체 상한의 두 배를 넘기 전에 줄임
+            self._fit()
+
+    def _fit(self):
+        self.res["findings"], cut = fit_rows(self.res["findings"], self.cap_all)
+        if cut:
+            self.res["truncated"] = self.res["cut_total"] = True
+
+    def finish(self):
+        self.close()
+        self._fit()
+
+
+def _first(x):
+    return x[0]
+
+
 def cut_message(res: dict, cap: int) -> None:
     """상세 상한에 걸렸다는 안내. 압축·메일은 안의 파일 기준으로 쓰고, '검사하지 못한 파일' 안내를 지우지 않는다 (D-215)."""
     inner = res.get("cut_files", 0)
@@ -822,7 +896,7 @@ ID_TALK_ROWS = 50           # 표 행은 앞쪽 이만큼만 신분 번호 낱�
 def _track_id(state: list, seg) -> None:
     """이 쪽(압축 안에서는 그 파일의 그 쪽)에 '주민등록번호·생년월일' 같은 낱말이 나왔는지 기억한다. 값과 열 제목이 이어지지 않는
     한글·PDF 표에서 표기 있는 번호를 '표기 없는 번호'로 잘못 빼지 않게 (D-210)."""
-    key = (getattr(seg, "ctx_key", None) or getattr(seg, "member", None), _page_key(seg))
+    key = (seg.box, _page_key(seg))
     if key != state[0]:
         state[0], state[1], state[2] = key, False, 0
     if state[1] or not seg.text:
@@ -840,16 +914,21 @@ CASE_MIN = 5                # 이 건수 이상이고
 CASE_SHARE = 0.8            # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록
 
 
-def _drop_case_numbers(res: dict, start: int = 0) -> None:
+def _case_like(x: dict, this_year: int) -> bool:
+    """행정사건 번호 꼴('25구**34')인 차량번호 검출"""
+    m = _PLATE_CASE.fullmatch(x["masked"])
+    return bool(m and m.group(2) in CASE_ADMIN and (int(m.group(1)) <= this_year or int(m.group(1)) >= 48))
+
+
+def _drop_case_numbers(res: dict) -> None:
     """차량 표지 없는 '번호판 모양' 값이 한 파일에 여러 건인데 글자가 거의 다 구·누·두면 법원 행정사건 번호다 (D-209, 사용자 결과 2026-12-22).
-    번호판 글자는 32가지가 고르게 섞여, 진짜 번호판 5건 이상이 이렇게 몰릴 확률은 십만 분의 1보다 작다.
-    압축·메일은 안의 파일마다 본다 — start: 그 파일의 상세 첫 줄 (D-215)."""
-    if res["counts"].get("vehicle", 0) < CASE_MIN or (res.get("truncated") and not start and not res.get("cut_files")):
+    번호판 글자는 32가지가 고르게 섞여, 진짜 번호판 5건 이상이 이렇게 몰릴 확률은 십만 분의 1보다 작다."""
+    if res["counts"].get("vehicle", 0) < CASE_MIN or res.get("truncated"):
         return
-    rows = [(x, _PLATE_CASE.fullmatch(x["masked"])) for x in res["findings"][start:]
+    rows = [x for x in res["findings"]
             if x["type_id"] == "vehicle" and not x.get("fp") and not x.get("ok") and not any("키워드" in e for e in x["evidence"])]
     this_year = time.localtime().tm_year % 100
-    hit = [x for x, m in rows if m and m.group(2) in CASE_ADMIN and (int(m.group(1)) <= this_year or int(m.group(1)) >= 48)]
+    hit = [x for x in rows if _case_like(x, this_year)]
     if len(hit) < CASE_MIN or len(hit) < CASE_SHARE * len(rows):
         return
     gone = {id(x) for x in hit}
@@ -859,8 +938,7 @@ def _drop_case_numbers(res: dict, start: int = 0) -> None:
         res["grade_counts"][x["grade"]] -= 1
     if not res["counts"]["vehicle"]:
         del res["counts"]["vehicle"]
-    if not res.get("truncated"):                           # 상세가 잘렸으면 기록되지 않은 검출의 위험도를 알 수 없어 그대로 둠
-        res["max_risk"] = max((x["risk"] for x in res["findings"] if not x.get("fp")), key=RISK_ORDER.get, default="")
+    res["max_risk"] = max((x["risk"] for x in res["findings"] if not x.get("fp")), key=RISK_ORDER.get, default="")
     dd = res.setdefault("dropped", {})
     dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + len(hit)
     if res.get("is_pii_file"):                             # '개인정보파일 가능성' 이유에서도 뺌

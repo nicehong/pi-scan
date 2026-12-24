@@ -1,8 +1,13 @@
 """휴대전화 바로 옆 이름·쉼표로 이은 이름 명단 — 늘 '의심' (D-214). 이름·번호는 모두 합성."""
+import os
+import tempfile
+import time
 import unittest
 
 import tests._ocr_env  # noqa: F401
+from pii import settings
 from pii.detectors import Detector
+from pii.scanner import scan_file
 
 TEL = "010-2345-6781"
 
@@ -52,6 +57,31 @@ class AdjacentNameTest(unittest.TestCase):
         for t in (f"{roster} 서울특별시 강남구 테헤란로 12", f"{roster} 02-2345-6781", f"{roster} 1985.03.15.생"):
             a = [(f.type_id, f.grade, f.start) for f in d.scan(t) if f.type_id != "name"]
             self.assertEqual(a, [(f.type_id, f.grade, f.start) for f in off.scan(t)], t)
+
+    def test_does_not_change_other_items(self):
+        """이름 모양만 본 성명은 가린 주민번호·IP 의 등급과 결합 판단을 바꾸지 않는다 (외부 검토 2026-12-24)."""
+        def rows(t):
+            with tempfile.TemporaryDirectory() as d:
+                p = os.path.join(d, "a.txt")
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(t + "\n")
+                r = scan_file(p, settings.defaults())
+            return [(x["type_id"], x["grade"], x["combo"]) for x in r["findings"] if x["type_id"] != "name"], r["masked_count"], r["record_combos"], len(r["findings"])
+        for t in ("850315-1******", "접속 IP 121.134.5.16", f"연락 {TEL}"):
+            a, b = rows(t), rows(t + " / 참고: 박서연, 한도윤, 최지훈")
+            self.assertEqual(b[:3], a[:3], t)
+            self.assertEqual(b[3], a[3] + 3, t)
+
+    def test_places_and_remarks_are_not_names(self):
+        self.assertEqual(names("관할: 동대문, 서대문, 동두천"), [])
+        for w in ("노인정", "태양광", "오후중", "주유소", "정비소"):
+            self.assertEqual(names(f"{w} {TEL}"), [], w)
+        self.assertEqual(names(f"박서연\t{TEL}", ["설치처", "휴대전화"]), [])
+
+    def test_long_roster_is_not_quadratic(self):
+        t = time.process_time()
+        self.assertEqual(len(names(", ".join(["박서연"] * 8000))), 8000)
+        self.assertLess(time.process_time() - t, 3)                       # 고치기 전에는 8천 명에 2초, 2만 명에 12초로 제곱으로 늘었음
 
 
 if __name__ == "__main__":

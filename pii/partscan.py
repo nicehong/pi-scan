@@ -249,7 +249,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
     from .detectors import TYPE_NAMES
     from .legal_basis import RISK_ORDER
-    from .scanner import ARCHIVE_ROWS, _finish, cut_message
+    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows
 
     def done(r):
         r["elapsed"] = round(elapsed, 3)
@@ -327,16 +327,11 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
     for x in findings:
         x.pop("_o", None)
-    if len(findings) > cap_all:
-        # 상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1)
-        live = [x for x in findings if not x.get("fp")]
-        if len(live) > cap_all:
-            res["truncated"] = True
-            if kind == "zip":
-                res["cut_total"] = True
-        room = cap_all - min(len(live), cap_all)
-        keep = {id(x) for x in live[:cap_all]} | {id(x) for x in [y for y in findings if y.get("fp")][:room]}
-        findings = [x for x in findings if id(x) in keep]
+    findings, cut = fit_rows(findings, cap_all)
+    if cut:
+        res["truncated"] = True
+        if kind == "zip":
+            res["cut_total"] = True
     res["findings"] = findings
     need = int(settings.get("pii_file_min_rows", 10))
     hit = [t for t, n in rows.items() if n >= need]

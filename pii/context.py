@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 
-from .detectors import Finding
+from .detectors import Finding, shape_only_name
 from .legal_basis import CATEGORIES
 from .settings import GRADE_ORDER, resource_dir
 
@@ -125,7 +125,11 @@ def sensitive_categories(text: str, dictionary: dict[str, list[str]], spans=()) 
 def apply_record_rules(findings: list[Finding], text: str, record_word: str = "행",
                        sensitive: dict | None = None, use_sensitive: bool = True) -> dict:
     """한 레코드의 검출 목록을 받아 결합 판단·등급 상향·민감정보 표지를 적용한다. 레코드 요약을 돌려준다."""
-    real = [f for f in findings if f.type_id != "masked"]
+    # 이름 모양만 보고 찾은 성명(D-214)은 다른 항목의 등급·결합 판단에 쓰지 않는다
+    real = [f for f in findings if f.type_id != "masked" and not shape_only_name(f)]
+    for f in findings:
+        if f.type_id == "name":
+            f.risk = CATEGORIES[f.category]["risk"]
     types = {f.type_id for f in real}
     combo = len(types) >= 2
     idents = [f for f in real if f.category in IDENTIFIER_CATS]

@@ -248,6 +248,14 @@ def many_files(page, app):
         heads = "[...document.querySelectorAll('#rows .fhead')].map(h => h.classList.contains('open') ? 1 : 0).join('')"
         st = page.evaluate(heads)
         check("요약: 위험도 높은 파일 20개", len(st) == 20, len(st))
+        # 검사 중에 물은 파일 목록의 답이 '검사 끝'보다 늦게 와도 결과 화면을 진행 중 화면으로 덮지 않음 (2026-12-24)
+        late = page.evaluate("""async () => {
+          const real = call; let first = true;
+          call = async (n, ...a) => { const r = await real(n, ...a); if (n === "get_files" && first) { first = false; await new Promise((k) => setTimeout(k, 400)); } return r; };
+          try { const old = refreshFiles(); await refreshFiles(true); await old; await new Promise((k) => setTimeout(k, 300)); } finally { call = real; }
+          return document.querySelectorAll('#rows .fhead').length;
+        }""")
+        check("요약: 늦게 온 목록 답이 결과 화면을 덮지 않음", late == 20, str(late))
         check("요약: 첫 파일만 펼침", st == "1" + "0" * 19, st)
         page.locator("#rows .fhead .fh-meta").nth(2).click()
         a = page.evaluate(heads)
