@@ -173,6 +173,26 @@ class _Sha:
         return self.value
 
 
+WHERE_MAX = 200          # 읽지 못한 위치를 결과에 적는 상한
+
+
+def ocr_partial(st: dict) -> Optional[dict]:
+    """글자 인식 상태 집계 → '일부만 검사' 정보 (없으면 None). 응답 없음(D-119 B1) > 실패(D-222) > 낮은 엔진(D-138) > 사용자가 끔(D-121)."""
+    if st.get("timeouts"):
+        pt = {"reason": "ocr_timeout", "count": st["timeouts"]}
+    elif st.get("fails"):
+        pt = {"reason": "ocr_fail", "count": st["fails"], "code": st.get("code") or ""}
+    elif st.get("old"):
+        return {"reason": "ocr_old", "version": st["old"]}
+    elif st.get("off"):
+        return {"reason": "ocr_off", "count": st["off"]}
+    else:
+        return None
+    if st.get("where"):                      # 나눠 검사해도 같은 순서가 되게 이름·쪽 번호 순으로
+        pt["where"] = sorted(st["where"], key=lambda w: [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", w) if x])[:WHERE_MAX]
+    return pt
+
+
 def partial_message(res: dict):
     """'일부만 검사'인 파일의 안내 문구를 앞에 붙인다 (D-116 동영상 글자 인식 상한, D-119 B1 글자 인식 응답 없음)."""
     pt = res.get("partial")
@@ -181,6 +201,10 @@ def partial_message(res: dict):
     if pt.get("reason") == "ocr_timeout":
         head = (f"⚠ 일부만 검사 — 글자 인식 응답 없음 {pt['count']}번(보안 프로그램이 글자 인식을 멈췄을 수 있음), "
                 "그 화면·쪽은 검사하지 않음")
+    elif pt.get("reason") == "ocr_fail":
+        w = pt.get("where") or []
+        head = (f"⚠ 일부만 검사 — 글자 인식 실패 등으로 읽지 못한 그림·쪽 {pt['count']}개"
+                + (f"({', '.join(w[:3])}{' 외' if len(w) > 3 else ''})" if w else "") + ", 나머지는 검사함")
     elif pt.get("reason") == "ocr_old":
         head = (f"⚠ 일부만 검사 — 글자 인식 엔진 Tesseract {pt.get('version', '?')}는 지원 최소 버전(5.0) 아래: "
                 "이미지·스캔 속 글자가 빠지거나 틀릴 수 있음 (설치 안내 참고)")
@@ -385,6 +409,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             zip_report.extend(tuple(x) for x in resume.get("zip_report") or [])
             video_report.extend(resume.get("video_report") or [])
             zip_stats.update(resume.get("zip_stats") or {})
+            ocr_stats.update(resume.get("ocr_fail") or {})
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
         # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
@@ -405,6 +430,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                            "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
                            "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
                            "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")},
+                           "ocr_fail": {k: (list(v) if isinstance(v, list) else v) for k, v in ocr_stats.items() if k in ("fails", "where", "code")},
                            "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]}}
                 if drop0 is not None:                   # 뺀 후보 사유별 개수도 여기까지의 몫으로 (D-157)
                     dd = dict(res.get("dropped") or {})
@@ -606,6 +632,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
                             "ocr_failed": zip_stats.get("ocr_failed"), "ocr_timeouts": ocr_stats.get("timeouts", 0),
                             "ocr_off": ocr_stats.get("off", 0), "ocr_old": ocr_stats.get("old", ""),
+                            "ocr_fails": ocr_stats.get("fails", 0), "ocr_code": ocr_stats.get("code", ""), "ocr_where": list(ocr_stats.get("where") or []),
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
@@ -615,13 +642,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                                   + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             cut_message(res, cap)
-        if ocr_stats.get("timeouts") and not res.get("partial"):
-            # 글자 인식이 응답 없어 일부 화면·쪽·이미지를 읽지 못함 — '일부만 검사'로 (D-119 B1)
-            res["partial"] = {"reason": "ocr_timeout", "count": ocr_stats["timeouts"]}
-        elif ocr_stats.get("old") and not res.get("partial"):
-            res["partial"] = {"reason": "ocr_old", "version": ocr_stats["old"]}      # 지원 최소 버전 아래 (D-138)
-        elif ocr_stats.get("off") and not res.get("partial"):
-            res["partial"] = {"reason": "ocr_off", "count": ocr_stats["off"]}          # 검사 중 사용자가 끔 (D-121)
+        if not res.get("partial"):
+            pt = ocr_partial(ocr_stats)              # 글자 인식이 빠진 화면·쪽·이미지가 있으면 '일부만 검사'로
+            if pt:
+                res["partial"] = pt
         partial_message(res)
     except CannotScan as e:
         res["status"] = "cannot"
@@ -1373,7 +1397,7 @@ class Scanner:
         old = self._prev.get(p)
         if not old or old.get("status") in ("cannot", "removed") or "mtime_ns" not in old:
             return None
-        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old"):
+        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old", "ocr_fail"):
             return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
         if any(_INNER_FAIL.search(z.get("reason", "")) for z in old.get("zip_skipped") or []):
             return None                        # 읽지 못한 안의 파일이 있던 압축·메일도 그때뿐일 수 있음 (D-221)

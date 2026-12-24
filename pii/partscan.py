@@ -249,7 +249,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
     from .detectors import TYPE_NAMES
     from .legal_basis import RISK_ORDER
-    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows
+    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows, ocr_partial
 
     def done(r):
         r["elapsed"] = round(elapsed, 3)
@@ -275,7 +275,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         cap_all = max(cap, ARCHIVE_ROWS)
     segs = scanned = 0
     report, findings, sens, rows, ocr_failed, timeouts, off = [], [], set(), {}, None, 0, 0
-    old_ver = ""
+    old_ver, fails, where, codes = "", 0, [], []
     for r in parts:
         info = r["_part"]
         segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
@@ -286,6 +286,9 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             rows[t] = rows.get(t, 0) + c
         timeouts += int(info.get("ocr_timeouts") or 0)
         off += int(info.get("ocr_off") or 0)
+        fails += int(info.get("ocr_fails") or 0)
+        where.extend(info.get("ocr_where") or [])
+        codes.extend([info["ocr_code"]] if info.get("ocr_code") else [])
         old_ver = old_ver or info.get("ocr_old") or ""        # 지원 최소 버전 아래 엔진 (D-138)
         if info.get("ocr_failed") and (ocr_failed is None or info["ocr_failed"][0] > ocr_failed[0]):
             ocr_failed = info["ocr_failed"]
@@ -349,15 +352,12 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
                               + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
     if res["truncated"]:
         cut_message(res, cap)
-    if timeouts or off:                      # 부분 어딘가에서 글자 인식 응답 없음 (D-119 B1)·끔 (D-121)
+    pt = ocr_partial({"timeouts": timeouts, "off": off, "fails": fails, "old": old_ver, "where": where, "code": codes[0] if codes else ""})
+    if pt:                                   # 부분 어딘가에서 글자 인식 응답 없음·실패·끔, 낮은 엔진
         from .scanner import partial_message
-        res["partial"] = {"reason": "ocr_timeout", "count": timeouts} if timeouts else {"reason": "ocr_off", "count": off}
+        res["partial"] = pt
         if timeouts:
             res["ocr_timeouts"] = timeouts
-        partial_message(res)
-    elif old_ver:                            # 지원 최소 버전 아래 글자 인식 엔진 (D-138)
-        from .scanner import partial_message
-        res["partial"] = {"reason": "ocr_old", "version": old_ver}
         partial_message(res)
     return done(_finish(res, 0, cases=kind != "zip"))
 
@@ -388,7 +388,7 @@ def gap_plan(old: dict):
     for i, z in enumerate(zp):
         members.append({k: (set(v) if isinstance(v, list) else v) for k, v in z["extra"].items()})
         info = z["res"].get("_part") or {}
-        if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0) or info.get("ocr_old"):
+        if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0) or info.get("ocr_old") or info.get("ocr_fails"):
             continue                                  # 이 묶음의 글자 인식이 빠지거나 낮은 엔진 → 다시 검사
         pre[i] = z["res"]
     return members, pre

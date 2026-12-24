@@ -21,6 +21,28 @@ class OcrTimeout(CannotScan):
     """글자 인식 한 번이 정해진 시간 안에 끝나지 않음 (D-119 B1, 보안 프로그램이 tesseract.exe를 멈춘 경우 등)."""
 
 
+class OcrFail(OcrTimeout):
+    """글자 인식 프로그램이 오류로 끝나거나 실행되지 않음 — 그 그림·쪽·화면만 건너뜀 (D-222)."""
+
+
+def note_unread(settings: dict, where: str) -> None:
+    """읽지 못한 쪽의 위치를 적어 둔다 — 결과의 '일부만 검사' 안내와 엑셀·CSV 에 씀 (D-222)."""
+    st = settings.get("_ocr_stats")
+    if st is not None:
+        st.setdefault("where", []).append(where)
+
+
+def unread_mark(settings: dict) -> int:
+    return len((settings.get("_ocr_stats") or {}).get("where") or ())
+
+
+def unread_prefix(settings: dict, start: int, name: str) -> None:
+    """start 뒤에 적힌 위치 앞에 안의 파일 이름을 붙인다 (압축·메일을 한 겹 나올 때마다)."""
+    w = (settings.get("_ocr_stats") or {}).get("where")
+    if w:
+        w[start:] = [f"{name} › {x}" for x in w[start:]]
+
+
 class OcrOff(OcrTimeout):
     """검사 중 '글자 인식 응답 없음'이 여러 파일에서 이어져 사용자가 [글자 인식 끄고 계속]을 고름 (D-121)."""
 

@@ -61,11 +61,19 @@ def detail_rows(scanner):
                    x.get("ok") or ("오탐" if x.get("fp") else "검토 전")]       # 사람 검토 결과 (D-84)
 
 
-def inner_skipped(scanner):
-    """압축·메일 안에서 검사하지 못한 파일 [바깥 파일, 안의 파일, 사유] (D-219)"""
+def unread_rows(scanner):
+    """읽지 못한 부분 [파일, 위치, 구분, 사유] — 압축·메일 안에서 검사하지 못한 파일(D-219), 글자 인식이 실패한 쪽 등(D-222)"""
     for f in scanner.files:
         for z in f.get("zip_skipped") or []:
-            yield [f["path"], z["name"], z["reason"]]
+            yield [f["path"], z["name"], "검사하지 못함", z["reason"]]
+        pt = f.get("partial") or {}
+        if pt:
+            why = {"ocr_timeout": "글자 인식 응답 없음", "ocr_fail": "글자 인식 실패 등으로 읽지 못함", "ocr_off": "검사 중 글자 인식을 끔",
+                   "ocr_old": "글자 인식 엔진이 지원 최소 버전 아래"}.get(pt.get("reason"), "글자 인식 상한에 닿음")
+            if pt.get("code"):
+                why += f" ({pt['code']})"
+            for w in pt.get("where") or [""]:
+                yield [f["path"], w, "일부만 검사", why]
 
 
 def file_rows(scanner, type_ids):
@@ -185,8 +193,7 @@ def export_xlsx(scanner, path: str):
     sheet("검사 못한 폴더", ["폴더", "사유"],
           ([d["path"], d["reason"]] for d in scanner.unreadable_dirs) if scanner.unreadable_dirs
           else [["(없음)", ""]], [90, 30])
-    skipped = list(inner_skipped(scanner))
-    sheet("검사 못한 안의 파일", ["압축·메일 파일", "안의 파일", "사유"], skipped or [["(없음)", "", ""]], [60, 70, 60])
+    sheet("검사 못한 부분", ["파일", "안의 파일·쪽", "구분", "사유"], list(unread_rows(scanner)) or [["(없음)", "", "", ""]], [60, 70, 16, 60])
     law = [[a, b, c] for a, b, c in LAW_TABLE] + [[], ["항목", "근거 조문 요지", "분류"]]
     law += [[TYPE_NAMES[t.id], type_basis(t.id), f"{t.category} {CATEGORIES[t.category]['name']}"] for t in TYPE_MAP.values()]
     law += [[], ["법령 기준일", LAW_BASE_DATE, LAW_VERSIONS]]
@@ -223,9 +230,9 @@ def _write_xlsx_rows(path: str, rows):
 
 def export_csv(scanner, path: str):
     rows = list(detail_rows(scanner))
-    # 검사하지 못한 안의 파일은 검출 줄 뒤에 — CSV 만 받아 보면 빠진 파일을 알 수 없었음 (D-219)
-    for n, (outer, inner, why) in enumerate(inner_skipped(scanner), len(rows) + 1):
-        rows.append([n, outer, "검사하지 못함", "", "", "", inner, "", "", "", why] + [""] * (len(DETAIL_COLS) - 11))
+    # 읽지 못한 부분은 검출 줄 뒤에 — CSV 만 받아 보면 빠진 파일을 알 수 없었음 (D-219)
+    for n, (outer, inner, kind, why) in enumerate(unread_rows(scanner), len(rows) + 1):
+        rows.append([n, outer, kind, "", "", "", inner, "", "", "", why] + [""] * (len(DETAIL_COLS) - 11))
     _write_csv_rows(path, [DETAIL_COLS] + rows)
 
 

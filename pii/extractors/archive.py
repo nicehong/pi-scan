@@ -19,12 +19,13 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 import zipfile
 import logging
 
 log = logging.getLogger("pi-scan")
 
-from .base import CannotScan, EncryptedArchive, MemPath, resume_marker, source
+from .base import CannotScan, EncryptedArchive, MemPath, resume_marker, source, unread_mark, unread_prefix
 
 MAX_MEMBERS = 20000
 MAX_ALL_MEMBERS = 100_000          # 중첩 압축·메일 첨부 전체에서 꺼내는 파일 수 상한 (D-167 — 같은 안쪽 zip 을 여러 번 넣은 증폭 방지)
@@ -88,6 +89,18 @@ DISK_ONLY = {".7z", ".rar", ".tar", ".tgz", ".gz"}      # 7-Zip 이 파일로만
 def in_memory(ext: str, size: int) -> bool:
     from . import VIDEO_EXT
     return size <= MEMORY_MAX and ext not in DISK_ONLY and ext not in VIDEO_EXT
+
+
+def _read_member(zf, info) -> bytes:
+    """안의 파일을 읽는다. 압축 파일을 읽는 순간의 오류(공유 폴더·보안 프로그램)는 그때뿐일 수 있어 두 번 더 읽어 봄 (D-222)."""
+    for i in range(3):
+        try:
+            with zf.open(info) as src:
+                return src.read()
+        except (zipfile.BadZipFile, OSError):
+            if i == 2:
+                raise
+            time.sleep(0.2)
 
 
 def on_disk(path):
@@ -267,10 +280,10 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
                 continue
             tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
+            un0 = unread_mark(settings)
             try:
                 if in_memory(ext, info.file_size):
-                    with zf.open(info) as src:
-                        tmp = MemPath(tmp, src.read())               # 디스크에 풀지 않음 (D-219)
+                    tmp = MemPath(tmp, _read_member(zf, info))       # 디스크에 풀지 않음 (D-219)
                 else:
                     with zf.open(info) as src, open(tmp, "wb") as dst:
                         shutil.copyfileobj(src, dst, 1 << 20)
@@ -311,6 +324,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
                 note(inner, f"꺼내지 못함 ({type(e).__name__})")
             finally:
+                unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):
                     _shred(tmp)
         if stats is not None:

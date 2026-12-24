@@ -13,7 +13,7 @@ import signal
 import subprocess
 import time
 
-from .base import CannotScan, EncryptedArchive, resume_marker
+from .base import CannotScan, EncryptedArchive, resume_marker, unread_mark, unread_prefix
 
 TIMEOUT_LIST, TIMEOUT_EXTRACT = 300, 3600
 
@@ -307,6 +307,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 _shred(tmp)
                 note(inner, f"압축 안 크기 정보({size:,}바이트)보다 실제로 풀린 크기({real_size:,}바이트)가 커서 건너뜀")
                 continue
+            un0 = unread_mark(settings)
             try:
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip과 같게, D-95)
@@ -349,6 +350,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             except (OSError, RuntimeError, EOFError, ValueError) as e:
                 note(inner, f"읽지 못함 ({type(e).__name__})")
             finally:
+                unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):
                     _shred(tmp)
         if top and state["scanned"] == 0 and only is None:

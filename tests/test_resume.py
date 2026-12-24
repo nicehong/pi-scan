@@ -16,6 +16,7 @@ os.environ["APPDATA"] = tempfile.mkdtemp()
 
 import app  # noqa: E402
 from pii import session_store  # noqa: E402
+from pii.scanner import _INNER_FAIL  # noqa: E402
 from pii import settings as cfg  # noqa: E402
 from _ocr_env import engine_settings  # noqa: E402
 
@@ -97,7 +98,10 @@ class ResumeTest(unittest.TestCase):
         reused = sum(1 for f in b._scanner.files if f.get("reused"))
         cannot = sum(1 for st, _ in self.baseline.values() if st == "cannot")
         # 끝난 파일은 다시 읽지 않음 ('검사 못함'은 잠김·권한 등 일시적일 수 있어 일부러 다시 확인, D-60)
-        self.assertGreaterEqual(reused, saved["files_total"] - cannot)
+        # 읽지 못한 안의 파일이 있는 압축도 같은 까닭으로 다시 확인 (D-221)
+        inner = sum(1 for f in b._scanner.files if f["status"] != "cannot"
+                    and any(_INNER_FAIL.search(z["reason"]) for z in f.get("zip_skipped") or []))
+        self.assertGreaterEqual(reused, saved["files_total"] - cannot - inner)
         b._flush_save()
         self.assertEqual(session_store.info()["state"], "done")
 

@@ -673,11 +673,14 @@ function msgHtml(m) {
 // '일부만 검사' 이유 (D-116 동영상 글자 인식 상한 · D-119 B1 글자 인식 응답 없음)
 function partialShort(p) {
   if (p.reason === "ocr_off") return "검사 중 글자 인식을 꺼서 화면·쪽 속 글자는 읽지 않음";
+  if (p.reason === "ocr_fail") return `글자 인식 실패 등으로 그림·쪽 ${p.count}개를 읽지 못함 — 나머지는 검사함`;
   return p.reason === "ocr_timeout" ? `글자 인식 응답 없음 ${p.count}번 — 그 화면·쪽은 읽지 않음` : `${p.at} 이후 화면은 글자를 읽지 않음`;
 }
 function partialLong(p) {
   if (p.reason === "ocr_off")
     return "검사 중 '글자 인식 응답 없음'이 여러 파일에서 이어져 [글자 인식 끄고 계속]을 골랐기 때문에 이 파일의 화면·쪽 속 글자는 읽지 않았습니다. 보안 프로그램 설정을 확인한 뒤 이 파일을 다시 검사하세요.";
+  if (p.reason === "ocr_fail")
+    return `글자 인식 실패 등으로 그림·쪽 ${p.count}개를 읽지 못했습니다(다시 시도해도 실패${p.code ? `, 오류 이름 ${p.code}` : ""}). 나머지는 모두 검사했습니다.${p.where && p.where.length ? ` 읽지 못한 곳: ${p.where.slice(0, 10).join(", ")}${p.where.length > 10 ? " 외" : ""}.` : ""} 다시 검사하거나 그 부분을 직접 확인하세요.`;
   if (p.reason === "ocr_timeout")
     return `글자 인식이 ${p.count}번 응답하지 않아(2분 넘게 끝나지 않음) 그 화면·쪽은 읽지 않았습니다. 보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있습니다 — 정보보안 담당자에게 확인한 뒤 이 파일을 다시 검사하세요.`;
   return `${p.at} 이후 화면은 글자를 읽지 않았습니다(글자 인식 상한 ${p.cap || ""}). 끝까지 검사하려면 설정 › 파일 형식 › 동영상에서 상한을 '제한 없음'으로 바꾸고 이 파일을 다시 검사하세요.`;
@@ -889,7 +892,7 @@ function nextSteps(s) {
     const goneList = cmp.gone_files.length ? `<details class="small"><summary>개인정보가 없어진 파일 ${fmt(cmp.gone_files.length)}개 보기</summary><ul>${cmp.gone_files.slice(0, 100).map((p) => `<li>${esc(baseName(p))} <span class="muted">${esc(dirName(p))}</span></li>`).join("")}${cmp.gone_files.length > 100 ? `<li class="muted">… 외 ${fmt(cmp.gone_files.length - 100)}개</li>` : ""}</ul></details>` : "";
     out.push(`<li><span class="lab info">지난 검사와 비교</span><span>${cmp.base_at ? `${esc(fmtWhen(cmp.base_at))} 검사 기준 — ` : ""}개인정보가 새로 생긴 파일 <b>${fmt(cmp.new_files.length)}개</b> · 개인정보가 없어진 파일 <b>${fmt(cmp.gone_files.length)}개</b>(지움·옮김·내용 바뀜)${cmp.cannot_now.length ? ` · 이번에 검사하지 못해 비교에서 뺀 파일 ${fmt(cmp.cannot_now.length)}개` : ""}.${cmp.new_files.length ? nsBtns([["새로 생긴 파일 보기", "list:newpii"]]) : ""}${goneList}</span></li>`);
   }
-  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 응답하지 않아(또는 검사 중 꺼서) 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
+  if (s.files_partial) out.push(`<li><span class="lab">일부만 검사</span><span>글자 인식 상한에 닿았거나 글자 인식이 실패·응답하지 않아(또는 검사 중 꺼서) 일부를 읽지 못한 파일 ${fmt(s.files_partial)}개 — 파일마다 [결과 상세]에서 이유와 다시 검사하는 방법을 볼 수 있습니다.${nsBtns([["파일 보기", "list:partial"]])}</span></li>`);
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
   if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${s.files_vault ? ` (그중 PI-Scan 암호화 보관본 ${fmt(s.files_vault)}개 — 정상)` : ""}${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
