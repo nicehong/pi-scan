@@ -68,8 +68,8 @@ def _page_key(seg) -> tuple:
 
 def _example_reset() -> list:
     """예시 상태: [남은 줄 수, 표 제목인가, 지금 예시로 보는 표, 그 표에서 지난 단위 수, 제목이 든 한 칸짜리 표, 제목이 있던 쪽(워드·한글),
-    제목과 표 사이에 다른 글이 있었는가, 줄로 풀린 표에서 지난 행 수(-1 = 제목 뒤에 표가 아닌 글이 나와 행을 잇지 않음)]"""
-    return [0, False, None, 0, None, None, False, 0]
+    제목과 표 사이에 다른 글이 있었는가, 줄로 풀린 표에서 지난 행 수(-1 = 제목 뒤에 표가 아닌 글이 나와 행을 잇지 않음), 행 사이·앞에 낀 토막글 수(D-223), 지난 행의 모양들, 열 제목이 나왔는가]"""
+    return [0, False, None, 0, None, None, False, 0, 0, (), False]
 
 
 # PDF 는 표가 줄로 풀려 나옴: '신사임당 010-1234-5678 여 1974.10.1. 3' — 값이 있고 한글은 짧은 낱말뿐인 줄을 표의 행으로 봄 (D-220)
@@ -77,6 +77,23 @@ _ROW_VALUE = re.compile(r"\d{2,4}[-.]\d{3,4}[-.]\d{4}|\d{6}-[\d*]|(?:19|20)\d\d[
 _HANGUL_LONG = re.compile(r"[가-힣]{6,}")
 _SEX_CELL = re.compile(r"\s*[남여](?:성|자)?\s*")
 _HDR_WORD = re.compile(r"성\s?명|이름|전화|연락처|휴대|핸드폰|생년월일|주민|성별|주소|이메일|메일|나이|연령|번호|아이디")
+
+
+# 표 옆 설명('동질집합 (k=3)')이나 두 줄로 나뉜 열 제목('보험 가입'·'건수')이 PDF 에서는 행 사이에 끼어 나옴 (D-223).
+# 새 목록의 제목일 수 있는 말('신청 현황'·'참석자')이나 글머리표·번호가 있으면 토막글로 보지 않음
+_FRAG_MAX = 12
+_NOT_FRAG = re.compile(r"현황|명단|목록|명부|내역|대상|결과|정보|자료|신청|접수|안내|양식|서식|실제|연락|직원|회원|교육생|지역|[가-힣]자(?![가-힣])|"
+                       r"(?:과|팀|반|조|부|국|실|처|청|원|단|소|센터|지사|학년|년|월|일|차)\s*$|"
+                       r"^\s*(?:[□■○●◦ㅇ▪▶◆*※·\-–—❶-❿①-⑳]|\d+\s*[.)]|[가-하]\s*[.)])|[.:：]\s*$")
+
+
+def _fragment(text: str) -> bool:
+    return len(text.strip()) <= _FRAG_MAX and _NOT_FRAG.search(text) is None
+
+
+def _row_shape(text: str) -> str:
+    """행의 모양: '이황 010-8901-2345 D 30대 5' → '가 9-9-9 a 9가 9'"""
+    return re.sub(r"[A-Za-z]+", "a", re.sub(r"[가-힣]+", "가", re.sub(r"\d+", "9", " ".join(text.split()))))
 
 
 def _value_row(text: str) -> bool:
@@ -113,7 +130,7 @@ def _example_step(ex: list, seg) -> bool:
     if (not seg.cells or len(seg.cells) == 1) and example_heading(text):
         title = example_title(text)
         if not seg.cells or title:
-            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid, seg.page_at(max(0, len(text) - 1)), False, 0]
+            ex[:] = [EXAMPLE_SPAN, title, None, 0, tid, seg.page_at(max(0, len(text) - 1)), False, 0, 0, (), False]
             return True
     if ex[0] > 0:
         if ex[4] is not None and tid == ex[4] and seg.cells:
@@ -123,24 +140,41 @@ def _example_step(ex: list, seg) -> bool:
             ex[3] += 1                                     # PDF: 표가 줄로 풀려 나옴 — 한글 없는 줄(번호·암호화 값)은 줄 수를 세지 않음
             return True
         if ex[1] and tid is None and ex[7] >= 0:           # PDF: 제목 바로 아래(열 제목·'(단위: 명)' 줄까지)에서 이어지는 표의 행 (D-220)
-            if _value_row(text):
-                ex[7] += 1
-                if ex[7] > EXAMPLE_ROWS:
-                    ex[:] = _example_reset()               # 너무 긺 — 실제 자료일 수 있음
-                    return False
-                return True
-            if ex[7] > 0 and _SEX_CELL.fullmatch(text):
-                return True                                # 칸마다 줄이 나뉜 행의 성별 칸
-            if ex[7] > 0:
-                ex[:] = _example_reset()                   # 행이 이어지다 다른 글이 나옴 — 표가 끝남
+            row = _value_row(text)
+            if ex[7] > 0:                                  # 이미 행이 이어지는 중
+                if row and (not ex[8] or _row_shape(text) in ex[9]):
+                    ex[7] += 1
+                    ex[8] = 0
+                    ex[9] = (*ex[9], _row_shape(text))
+                    if ex[7] <= EXAMPLE_ROWS:
+                        return True                        # 30행이 넘으면 실제 자료일 수 있어 아래에서 끝냄
+                elif not row and _SEX_CELL.fullmatch(text):
+                    return True                            # 칸마다 줄이 나뉜 행의 성별 칸
+                elif not row and ex[8] < 2 and _fragment(text) and len(ex[9][-1].split()) >= 4:
+                    ex[8] += 1                             # 행 사이에 낀 토막글 — 다음 행의 모양이 앞 행과 같을 때만 표가 이어진 것으로 봄.
+                    # '이름 전화'처럼 칸이 적은 행은 어느 명단이나 모양이 같아 잇지 않음 (D-223)
+                    return True
+                ex[:] = _example_reset()                   # 다른 글이 나오거나 모양이 다른 행 — 표가 끝남
                 return False
+            if row and (not ex[8] or ex[10]):
+                ex[7], ex[8], ex[9] = 1, 0, (_row_shape(text),)
+                return True
             n = len(_HDR_WORD.findall(text))
-            if n >= 2 and not text.rstrip().endswith(("다.", "오.", "요.")) or (len(text.strip()) <= 12 and (n or ex[3] and _HANGUL_RUN.fullmatch(text.strip()))):
+            if not row and (n >= 2 and not text.rstrip().endswith(("다.", "오.", "요."))
+                            or len(text.strip()) <= 12 and (n or ex[10] and _HANGUL_RUN.fullmatch(text.strip()))):
                 ex[3] += 1                                 # 열 제목 줄(칸마다 한 줄이어도) — 줄 수를 세지 않음
+                ex[10] = True
                 if ex[3] < EXAMPLE_CELLS:
                     return True
-            elif not _TITLE_NOTE.match(text):
+            elif not row and ex[8] < 8 and _fragment(text):
+                ex[8] += 1                                 # 열 제목 앞뒤의 토막글('보험 가입'·'동질집합') — 열 제목이 나와야 표로 봄 (D-223)
+                return True
+            elif row or not _TITLE_NOTE.match(text):
                 ex[7] = -1                                 # 제목 → 다른 글 → 표: 전처럼 세 줄까지만
+                ex[0] -= ex[8]
+                if ex[0] <= 0:
+                    ex[:] = _example_reset()
+                    return False
         if tid is None and not _TITLE_NOTE.match(text):
             ex[6] = True
         ex[0] -= 1
