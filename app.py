@@ -746,27 +746,34 @@ class Api:
 
     def _act_files(self, items, action, reason):
         from pii import actions as A
-        if self._review_dirty:
-            self._review_apply(list(self._review_dirty))     # (D-201)
+        # 사용자가 화면에서 본 결과의 파일 정보. 아래의 다시 검사가 새 정보로 바꾸기 전에 적어 둔다 (D-228)
+        seen = {i: A.scan_mark(self._scanner.files[i]) for i, _ in items}
+        fresh = set(self._review_dirty)
+        if fresh:
+            self._review_apply(list(fresh))                  # (D-201)
         results, rescan = [], []
         for i, path in items:
             try:
                 if action == "wipe":
-                    A.wipe_file(path)
+                    A.wipe_file(path, seen=seen[i])
                     self._mark_removed(i, path, f"완전 삭제함 ({time.strftime('%H:%M')})")
                 elif action == "recycle":
-                    A.recycle_file(path)
+                    A.recycle_file(path, seen=seen[i])
                     self._mark_removed(i, path, f"휴지통으로 보냄 ({time.strftime('%H:%M')}) — 휴지통을 비워야 파기됩니다")
                 elif action in ("keep", "false_positive"):
-                    A.mark_file(path, action, reason)
+                    A.mark_file(path, action, reason, seen=seen[i])
                     rescan.append(i)
                 elif action == "unexcept":
                     A.remove_exception("files", A.file_sha256(path))
                     rescan.append(i)
                 else:
                     A.log_action("rescan", path, "완료")
-                    rescan.append(i)
+                    if path not in fresh:                    # 검토 반영으로 방금 다시 검사한 파일은 두 번 하지 않음
+                        rescan.append(i)
                 results.append({"index": i, "ok": True})
+            except A.ScannedChanged as e:                    # 검사한 뒤 바뀐 파일은 그대로 두고 화면이 다시 검사할지 묻는다 (D-228)
+                A.log_action(action, path, "보류", str(e))
+                results.append({"index": i, "ok": False, "changed": True, "error": str(e), "name": os.path.basename(path)})
             except A.ActionError as e:
                 A.log_action(action, path, "실패", str(e))
                 results.append({"index": i, "ok": False, "error": str(e), "name": os.path.basename(path)})
@@ -946,11 +953,12 @@ class Api:
             seqs = [int(i) for i in (seq if isinstance(seq, (list, tuple)) else [seq or 0])]
             f = self._scanner.files[fi]
             path, targets = f["path"], [fi]
+            seen = A.scan_mark(f)                            # 판단은 검사한 그 내용에만 적는다 (D-228)
             before = A.snapshot()
             if scope == "file":
                 if fp:
                     return {"error": "알 수 없는 범위입니다."}
-                A.confirm_file(path, reason)
+                A.confirm_file(path, reason, seen)
                 label = "파일 전체"
             else:
                 x = f["findings"][seqs[0]]
@@ -961,18 +969,20 @@ class Api:
                                if any(y.get("vh") == x.get("vh") for y in g.get("findings", []))]
                 elif scope == "file_type":
                     # 이 파일의 같은 항목(예: IP 주소) 모두 — 규칙 한 줄(지문 계산·저장 한 번, 상세 상한 뒤 검출까지) (D-127)
-                    (A.mark_file_type if fp else A.confirm_file_type)(path, x["type_id"], reason)
+                    (A.mark_file_type if fp else A.confirm_file_type)(path, x["type_id"], reason, seen)
                     label = f"{x['type_name']} 모두"
                 elif scope == "file_col":            # 이 열의 이 항목 모두 — 규칙 한 줄 (D-201)
                     col = A.col_key(x["location"])
-                    (A.mark_file_col if fp else A.confirm_file_col)(path, x["type_id"], col, reason)
+                    (A.mark_file_col if fp else A.confirm_file_col)(path, x["type_id"], col, reason, seen)
                     label = f"{x['type_name']} — {col} 모두"
                 else:
                     # file_value: 이 파일 안에서 같은 값인 검출 모두 (B-01 ④), location: 고른 위치들 — 지문 계산·저장 한 번 (D-127)
                     js = self._scanner.same_value_seqs(fi, seqs[0], include_fp=not fp) if scope == "file_value" else seqs
                     items = [(f["findings"][j]["type_id"], f["findings"][j]["location"], f["findings"][j]["masked"]) for j in js]
-                    (A.mark_locations if fp else A.confirm_locations)(path, items, reason)
+                    (A.mark_locations if fp else A.confirm_locations)(path, items, reason, seen)
             ch = A.changes(before)
+        except A.ScannedChanged as e:
+            return {"error": str(e), "changed": True, "index": fi, "name": os.path.basename(path)}
         except (OSError, ValueError, IndexError, TypeError) as e:
             return {"error": f"처리하지 못했습니다 ({type(e).__name__})"}
         paths = [self._scanner.files[t]["path"] for t in targets]
@@ -1052,8 +1062,8 @@ class Api:
         return A.disk_kind(path)
 
     def path_kinds(self, paths):
-        """고른 파일들의 위치 종류: 'network' / 'ssd' / 'hdd' / '' — 휴지통·완전 삭제 확인 창 안내용 (D-56).
-        같은 폴더는 한 번만 판별한다(SSD 판별이 느릴 수 있음)."""
+        """고른 파일들의 위치 종류: 'network' / 'ssd' / 'hdd' / '' — 휴지통·완전 삭제·암호화 보관 확인 창 안내용 (D-56).
+        같은 폴더는 한 번만 판별하고, Windows 에서는 드라이브마다 한 번만 물어본다(D-228)."""
         from pii import actions as A
         cache, out = {}, []
         for p in (paths or [])[:5000]:

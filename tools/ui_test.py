@@ -403,8 +403,59 @@ def many_files(page, app):
         wait_js(page, f"document.querySelector('#fText').value.includes('범죄경력') && document.querySelectorAll('#rows [data-row]').length < {before}", 30)
         after = page.evaluate("[...document.querySelectorAll('#rows [data-row]')].map(r => r.textContent)")
         check("민감정보 표시를 누르면 그 검출만 보임", 0 < len(after) < before and all("범죄경력" in x for x in after), f"{before}줄 → {len(after)}줄")
+        changed_files(page, app, d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def changed_files(page, app, d):
+    """검사한 뒤 바뀐 파일 (D-228): 지우거나 오탐으로 적지 않고 알려 준 뒤, 다시 검사하면 새 내용을 보여 준다. d 는 시험이 만든 임시 폴더."""
+    names = ["메모_001.txt", "메모_002.txt"]
+    paths = [os.path.join(d, n) for n in names]
+    ids = page.evaluate("(n) => n.map(x => S.files.find(f => f.name === x).index)", names)
+
+    def add(k):                                          # 사용자가 다른 프로그램에서 한 줄 더 적고 저장한 것처럼
+        with open(paths[0], "a", encoding="utf-8") as fh:
+            fh.write(f"추가 연락처 010-5999-{k:04d}\n")
+    title = "!document.querySelector('#actScrim').hidden && document.querySelector('#actTitle').textContent.includes('바뀐 파일')"
+    total = f"fileOf({ids[0]}).total"
+    n0 = page.evaluate(total)
+    add(1)
+    page.evaluate(f"confirmAction('wipe', {ids})")
+    wait_js(page, "!document.querySelector('#actScrim').hidden && document.querySelector('#actOk').textContent.includes('완전 삭제')", 60)
+    page.click("#actOk")
+    wait_js(page, title, 60)
+    body = page.text_content("#actBody") or ""
+    check("검사한 뒤 바뀐 파일은 지우지 않고 알림", os.path.exists(paths[0]) and not os.path.exists(paths[1])
+          and names[0] in body and names[1] not in body and "지우지 않고 그대로 두었습니다" in body, page.text_content("#actTitle"))
+    app.shot("7_changed")
+    page.click("#actOk")
+    wait_js(page, f"{total} === {n0 + 1} && document.querySelector('#actScrim').hidden", 60)
+    check("[다시 검사]하면 새 내용의 결과가 나옴", True, f"{n0}건 → {n0 + 1}건")
+    # 연속 검토: 바뀐 것을 안 뒤에 밀려 있던 답도 적지 않음
+    page.evaluate(f"(() => {{ S.sel = {ids[0]}; S.pane = {{type:'', grade:'', text:'', offset:0, total:0, group:true, risk:''}}; renderFileList(); return renderPane(); }})()")
+    page.click("#btnReview")
+    wait_js(page, "S.rv && !S.rv.busy && document.querySelectorAll('#rows [data-row]').length > 1", 10)
+    rules = "call('list_exceptions').then(r => r.locations.length)"
+    r0 = page.evaluate(rules)
+    add(2)
+    page.evaluate("(() => { reviewKey('fp'); reviewKey('fp'); })()")
+    wait_js(page, title, 30)
+    time.sleep(0.5)
+    body = page.text_content("#actBody") or ""
+    check("연속 검토 중 바뀐 파일에는 답을 적지 않음", page.evaluate(rules) == r0 and page.evaluate("S.rv") is None
+          and "맞음·오탐을 적지 않고 그대로 두었습니다" in body, page.text_content("#actTitle"))
+    page.click("#actCancel")
+    # 한 건 오탐: 확인 창 없이 바로 처리하던 것도 같은 안내
+    page.evaluate(f"markNow('mark_finding', 'location', {ids[0]}, 0)")
+    wait_js(page, title, 30)
+    page.click("#actOk")
+    wait_js(page, f"{total} === {n0 + 2} && document.querySelector('#actScrim').hidden", 60)
+    page.evaluate(f"markNow('mark_finding', 'location', {ids[0]}, 0)")
+    wait_js(page, f"(fileOf({ids[0]}).fp_count || 0) === 1", 60)
+    check("다시 검사한 뒤에는 오탐을 적을 수 있음", page.evaluate(rules) == r0 + 1)
+    page.evaluate("undoReview()")
+    wait_js(page, f"!(fileOf({ids[0]}).fp_count)", 60)
 
 
 def run(out, exe):
@@ -579,6 +630,9 @@ def run(out, exe):
             check("조치 창: '의심'만 있는 파일 한 번에 빼기",
                   weak == 3 and f" {total}개" in before and f" {total - weak}개" in after and not page.is_checked("#actNoWeak"), f"{before} → {after}")
             page.check("#actNoWeak")
+            wipe = page.text_content("#encWipe") or ""
+            low = page.evaluate("(() => { const m = document.querySelector('#actScrim .modal'); m.scrollTop = 0; return document.querySelector('#encWipe').getBoundingClientRect().bottom < document.querySelector('#actOk').getBoundingClientRect().top; })()")
+            check("암호화 창: 원본을 지울 때의 SSD 안내가 굴리지 않아도 보임", low and "원본을 덮어써 지워도" in wipe and "SSD" in wipe, wipe[:80])
             app.shot("3b_encrypt")
             page.click("#actCancel")
             page.evaluate("refreshFiles(true)")

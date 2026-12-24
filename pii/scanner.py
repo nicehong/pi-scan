@@ -1035,6 +1035,15 @@ def _drop_case_numbers(res: dict) -> None:
         res["pii_file_reason"], res["is_pii_file"] = ", ".join(left), bool(left)
 
 
+def _stat_mark(path: str) -> dict:
+    """작업자가 죽어 결과를 받지 못한 파일의 크기·고친 시각 — 이 파일을 그대로 조치할 수 있게(D-228: 조치는 검사한 그 파일에만)."""
+    try:
+        st = os.stat(long_path(path))
+    except OSError:
+        return {}
+    return {"size": st.st_size, "mtime": st.st_mtime, "mtime_ns": st.st_mtime_ns}
+
+
 def _finish(res: dict, t0: float, cases: bool = True) -> dict:
     if cases and "_part" not in res and res["status"] not in ("cannot", "excepted", "removed"):
         _drop_case_numbers(res)
@@ -1845,7 +1854,7 @@ class Scanner:
                                            "counts": {}, "grade_counts": {"sure": 0, "likely": 0, "suspect": 0},
                                            "findings": [], "truncated": False, "record_combos": 0,
                                            "is_pii_file": False, "masked_count": 0, "sensitive": [],
-                                           "max_risk": "", "a_count": 0, "protected": False}, time.time())
+                                           "max_risk": "", "a_count": 0, "protected": False, **_stat_mark(p)}, time.time())
                     if isinstance(res, dict):
                         box_err = res.pop("_box_err", None)
                         if box_err and not box_warned:

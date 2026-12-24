@@ -270,6 +270,8 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
                a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
     for k in ("zip_skipped", "pii_file_reason", "cut_files", "cut_total"):
         res.pop(k, None)
+    if len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1:
+        res.pop("mtime_ns", None)          # 나눠 읽는 사이 파일이 바뀌어 옛 내용과 새 내용이 섞임 — '검사한 그 파일'로 치지 않음 (D-228)
     cap = cap_all = int(settings.get("max_findings_per_file", 2000))
     if kind == "zip":                      # 안의 파일마다의 상한은 부분마다 이미 적용됨 — 여기서는 전체 상한만 (D-215)
         cap_all = max(cap, ARCHIVE_ROWS)

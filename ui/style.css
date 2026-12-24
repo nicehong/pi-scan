@@ -474,9 +474,11 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .tg { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px; cursor: pointer; } .tg + .tg { border-top: 1px solid var(--line); } .tg:hover { background: var(--sel); }
 .tg input { flex: none; align-self: center; } .tgname { font-weight: 600; flex: 0 1 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tgpath { flex: 1 1 60px; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .tgn { flex: 0 1 auto; max-width: 40%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg.still { cursor: default; } .tg.still:hover { background: none; }          /* 고르는 칸 없이 이름만 보여 주는 목록 (D-228) */
 .tg:has(input:not(:checked)) .tgname { font-weight: 400; color: var(--muted); text-decoration: line-through; } .tg.off { cursor: not-allowed; }
 .tgpage { display: flex; justify-content: center; align-items: center; gap: 8px; } .tgpage:not(:empty) { padding: 5px; border-top: 1px solid var(--line); }
 /* 확인 창이 창보다 길면 안에서 굴리고, 취소·실행 단추는 늘 보이게 (D-203) */
 #actScrim .modal { max-height: calc(100vh - 32px); overflow: auto; }
 #actScrim .modal > .row.end { position: sticky; bottom: -22px; margin: 14px -22px -22px !important; padding: 12px 22px 16px; background: var(--surface); }
-@media (max-height: 780px) { .tglist { max-height: 132px; } }
+.encpick .tglist { max-height: 140px; }                                     /* 비밀번호 칸과 안내가 함께 보이게 */
+@media (max-height: 780px) { .tglist { max-height: 132px; } .encpick .tglist { max-height: 96px; } }
