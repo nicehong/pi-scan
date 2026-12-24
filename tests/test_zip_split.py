@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -123,10 +124,13 @@ class ZipSplit(unittest.TestCase):
         self.check_same(self.img, self.opts)
 
     def test_cap_and_truncation_same(self):
+        most = max(Counter(x["zi"] for x in scan_file(self.many, self.opts)["findings"]).values())
         for cap in (1, 7, 50, 400):
             w = self.check_same(self.many, dict(self.opts, max_findings_per_file=cap))
-            self.assertTrue(w["truncated"])
-            self.assertEqual(len(w["findings"]), cap)
+            self.assertEqual(w["truncated"], most > cap)
+            per = Counter(x["zi"] for x in w["findings"])           # 상한은 안의 파일마다 (D-215)
+            self.assertLessEqual(max(per.values()), cap)
+            self.assertGreater(len(per), 1)
 
     def test_nothing_scannable_same(self):
         """검사할 수 있어 보였지만 모두 보호(DRM)된 파일 → 나눠도 같은 '검사할 수 있는 파일이 없음'."""

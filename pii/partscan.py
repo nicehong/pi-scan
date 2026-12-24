@@ -249,7 +249,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
     from .detectors import TYPE_NAMES
     from .legal_basis import RISK_ORDER
-    from .scanner import _finish
+    from .scanner import ARCHIVE_ROWS, _finish, cut_message
 
     def done(r):
         r["elapsed"] = round(elapsed, 3)
@@ -268,9 +268,11 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
                a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
-    res.pop("zip_skipped", None)
-    res.pop("pii_file_reason", None)
-    cap = int(settings.get("max_findings_per_file", 2000))
+    for k in ("zip_skipped", "pii_file_reason", "cut_files", "cut_total"):
+        res.pop(k, None)
+    cap = cap_all = int(settings.get("max_findings_per_file", 2000))
+    if kind == "zip":                      # 안의 파일마다의 상한은 부분마다 이미 적용됨 — 여기서는 전체 상한만 (D-215)
+        cap_all = max(cap, ARCHIVE_ROWS)
     segs = scanned = 0
     report, findings, sens, rows, ocr_failed, timeouts, off = [], [], set(), {}, None, 0, 0
     old_ver = ""
@@ -288,6 +290,10 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         if info.get("ocr_failed") and (ocr_failed is None or info["ocr_failed"][0] > ocr_failed[0]):
             ocr_failed = info["ocr_failed"]
         res["truncated"] = res["truncated"] or r["truncated"]
+        if r.get("cut_files"):
+            res["cut_files"] = res.get("cut_files", 0) + r["cut_files"]
+        if r.get("cut_total"):
+            res["cut_total"] = True
         for t, c in r["counts"].items():
             res["counts"][t] = res["counts"].get(t, 0) + c
         for g, c in r["grade_counts"].items():
@@ -307,7 +313,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
 
     def cannot(msg):
         res["status"], res["message"], res["findings"] = "cannot", msg, []
-        return done(_finish(res, 0))
+        return done(_finish(res, 0, cases=kind != "zip"))
 
     report.sort(key=lambda x: x[0])                       # 안의 파일 순서 (같은 파일 안의 순서는 그대로)
     zip_report = [(n, why) for _, n, why in report]
@@ -321,13 +327,15 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
     for x in findings:
         x.pop("_o", None)
-    if len(findings) > cap:
+    if len(findings) > cap_all:
         # 상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1)
         live = [x for x in findings if not x.get("fp")]
-        if len(live) > cap:
+        if len(live) > cap_all:
             res["truncated"] = True
-        room = cap - min(len(live), cap)
-        keep = {id(x) for x in live[:cap]} | {id(x) for x in [y for y in findings if y.get("fp")][:room]}
+            if kind == "zip":
+                res["cut_total"] = True
+        room = cap_all - min(len(live), cap_all)
+        keep = {id(x) for x in live[:cap_all]} | {id(x) for x in [y for y in findings if y.get("fp")][:room]}
         findings = [x for x in findings if id(x) in keep]
     res["findings"] = findings
     need = int(settings.get("pii_file_min_rows", 10))
@@ -345,7 +353,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
             res["message"] = ("압축 안 파일 중 " + f"{len(zip_report)}개는 검사하지 못함 — "
                               + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
     if res["truncated"]:
-        res["message"] = f"상세는 앞쪽 {cap:,}건만 기록 (건수는 전체 집계)"
+        cut_message(res, cap)
     if timeouts or off:                      # 부분 어딘가에서 글자 인식 응답 없음 (D-119 B1)·끔 (D-121)
         from .scanner import partial_message
         res["partial"] = {"reason": "ocr_timeout", "count": timeouts} if timeouts else {"reason": "ocr_off", "count": off}
@@ -356,7 +364,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         from .scanner import partial_message
         res["partial"] = {"reason": "ocr_old", "version": old_ver}
         partial_message(res)
-    return done(_finish(res, 0))
+    return done(_finish(res, 0, cases=kind != "zip"))
 
 
 def finish_group(g: dict, settings: dict, elapsed: float) -> dict:
