@@ -9,11 +9,13 @@
 """
 from __future__ import annotations
 
+import functools
 import gzip
 import hashlib
 import json
 import logging
 import os
+import sys
 import time
 
 from . import VERSION
@@ -37,11 +39,30 @@ def _h(obj) -> str:
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
+@functools.lru_cache(maxsize=1)
+def build_sig() -> str:
+    """프로그램 자체의 지문 — 판 번호가 같아도 다시 빌드한 프로그램이면 지난 결과를 다시 쓰지 않게 (D-221).
+    빌드한 프로그램은 실행 파일, 원본 실행은 엔진 코드(*.py), 둘 다 탐지 사전의 내용으로 만든다. 읽지 못하면 그 파일은 뺀다."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = [sys.executable] if getattr(sys, "frozen", False) else []
+    for root, dirs, names in os.walk(here):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        files += [os.path.join(root, n) for n in sorted(names) if n.endswith((".py", ".txt", ".json", ".csv"))]
+    h = hashlib.sha256()
+    for p in files:
+        try:
+            with open(p, "rb") as fh:
+                h.update(hashlib.file_digest(fh, "sha256").digest())
+        except OSError:
+            log.warning("프로그램 지문을 만들 파일을 읽지 못함 (%s)", os.path.basename(p))
+    return h.hexdigest()
+
+
 def fingerprint(options: dict) -> str:
-    """검사 조건 지문: 프로그램 판·결과에 영향을 주는 설정·이 PC 비밀키·'항상 제외' 값 목록."""
+    """검사 조건 지문: 프로그램 판·빌드·결과에 영향을 주는 설정·이 PC 비밀키·'항상 제외' 값 목록."""
     exc = options.get("_exceptions") or {}
     opts = {k: v for k, v in options.items() if not k.startswith("_") and k not in NO_EFFECT}
-    return _h({"v": VERSION, "o": opts, "k": _h(exc.get("key", "")), "vals": sorted(exc.get("values", {})),
+    return _h({"v": VERSION, "b": build_sig(), "o": opts, "k": _h(exc.get("key", "")), "vals": sorted(exc.get("values", {})),
                "okv": sorted(exc.get("ok_values", {}))})
 
 

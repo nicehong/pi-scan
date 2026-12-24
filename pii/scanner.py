@@ -58,6 +58,9 @@ def _ctx_line(text: str) -> str:
     return text[:30] + " … " + text[-tail:]
 
 
+_INNER_FAIL = re.compile(r"못함|열 수 없음|손상|해석할 수 없음")      # 안의 파일을 열거나 읽다가 실패한 사유
+
+
 def _page_key(seg) -> tuple:
     """앞 줄 문맥·예시 상태가 이어지는 단위 — 쪽·화면·슬라이드. 압축·메일 안에서도 구분되게 ctx_page 를 함께 (D-192)"""
     return getattr(seg, "zidx", -1), getattr(seg, "zj", -1), getattr(seg, "ctx_page", -1)
@@ -1372,6 +1375,8 @@ class Scanner:
             return None
         if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old"):
             return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
+        if any(_INNER_FAIL.search(z.get("reason", "")) for z in old.get("zip_skipped") or []):
+            return None                        # 읽지 못한 안의 파일이 있던 압축·메일도 그때뿐일 수 있음 (D-221)
         try:
             st = os.stat(long_path(p))
         except OSError:
