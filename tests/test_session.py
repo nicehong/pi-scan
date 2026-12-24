@@ -8,6 +8,8 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -125,6 +127,40 @@ class SessionTest(unittest.TestCase):
         s = self.scan(api)
         self.assertEqual(s["files_reused"], 0)
         cfg.save(dict(cfg.load(), reuse_unchanged=True, enabled_types=cfg.defaults()["enabled_types"]))
+
+    def test_new_build_of_same_version_scans_again(self):
+        """판 번호가 같아도 다시 빌드한 프로그램이면 모두 다시 읽음 (D-221, 사용자 제보 2026-12-24)."""
+        self.scan(app.Api("browser"))
+        with mock.patch.object(session_store, "build_sig", lambda: "다른 빌드"):
+            self.assertEqual(self.scan(app.Api("browser"))["files_reused"], 0)
+            self.assertEqual(self.scan(app.Api("browser"))["files_reused"], 3)
+
+    def test_build_sig_follows_program_file(self):
+        exe = os.path.join(self.d, "PI-SCAN.exe")
+        got = []
+        for data in (b"first", b"second", b"second"):
+            with open(exe, "wb") as fh:
+                fh.write(data)
+            session_store.build_sig.cache_clear()
+            with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", exe):
+                got.append(session_store.build_sig())
+        session_store.build_sig.cache_clear()
+        self.assertNotEqual(got[0], got[1])
+        self.assertEqual(got[1], got[2])
+
+    def test_zip_with_unread_inner_file_is_scanned_again(self):
+        """읽지 못한 안의 파일이 있던 압축은 바뀌지 않았어도 다시 검사, 크기 상한 등 늘 같은 사유는 다시 씀 (D-221)."""
+        with zipfile.ZipFile(os.path.join(self.d, "묶음.zip"), "w") as z:
+            z.writestr("a.txt", f"연락처 {RAW[0]}")
+            z.writestr("b.pdf", b"%PDF-1.4 broken")
+        self.scan(app.Api("browser"))
+        s = self.scan(app.Api("browser"))
+        self.assertEqual((s["files_total"], s["files_reused"]), (4, 3))
+        with zipfile.ZipFile(os.path.join(self.d, "묶음.zip"), "w") as z:
+            z.writestr("a.txt", f"연락처 {RAW[0]}")
+            z.writestr("안.mp4", b"0")
+        self.scan(app.Api("browser"))
+        self.assertEqual(self.scan(app.Api("browser"))["files_reused"], 4)
 
     def test_exception_change_rescans_only_that_size(self):
         api = app.Api("browser")
