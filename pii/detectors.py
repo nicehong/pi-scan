@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import collections
 import functools
 import ipaddress
@@ -2750,12 +2751,11 @@ _NAME_BY_TEL = re.compile(r"(?<![가-힣])(?P<n>[가-힣]{3,4})(?:[ \t]?[씨님]
 _TEL_BY_NAME = re.compile(r"[ \t]*[)\],/|·\-]?[ \t]*\(?(?P<n>[가-힣]{3,4})(?:[ \t]?[씨님])?(?![가-힣])")
 _ROSTER = re.compile(r"(?<![가-힣])[가-힣]{3,4}(?:" + _ROSTER_SEP + r"[가-힣]{3,4}(?![가-힣])){2,}")
 _ROSTER_WORD = re.compile(r"[가-힣]{3,4}")
-# 이름 글자로만 된 다른 낱말 — 지명·대학·동식물·물건과 전화번호 앞뒤에 흔한 말 (낱말 목록으로 재어 보탬)
-_ADJ_STOP = frozenset("""신도림 오이도 인덕원 한아름 이가자 우아한 신한은 유한양 이화여 도라지 진달래 채송화 봉선화 강아지 고양이 원숭이 여우비 석류주
-이재민 국가유 공기청 손수건 연필심 서류철 사진은 지금은 배송원""".split())
+# 이름 글자로만 된 다른 낱말 — 지명·시설·물건·비고 낱말과 법령·정책 문서의 낱말 (D-215)
+_ADJ_STOP = frozenset(_load_words("shape_stop_ko.txt"))
 _ADJ_END = ("동", "대", "류", "역", "군", "구", "강", "도")
 _ADJ_BAD_HDR = re.compile(r"상호|업체|업소|기관|회사|법인|기업|시설|단체|부서|소속|지역|주소|소재|품목|품명|상품|제품|메뉴|학교|브랜드|노선|정류|직위|직급|분류|구분"
-                          r"|상태|종류|지점|지사|매장|점포|가맹|장소|(?:사업|과제|강좌|행사|파일|시스템|프로그램)\s*명")
+                          r"|상태|종류|설치처|관할|내용|시간|용도|목적|사유|지점|지사|매장|점포|가맹|장소|(?:사업|과제|강좌|행사|파일|시스템|프로그램)\s*명")
 
 
 def _adj_name_ok(v: str) -> bool:
@@ -2767,20 +2767,45 @@ def _adj_bad_hdr(hdr: str) -> bool:
     return _ADJ_BAD_HDR.search(hdr) is not None
 
 
+SHAPE_ONLY = "표지 없이 이름 모양만 봄 — 확인 필요"
+
+
+def shape_only_name(f) -> bool:
+    """이름 모양만 보고 찾은 성명(D-214) — 결합 판단·다른 항목의 등급에는 쓰지 않는다"""
+    return f.type_id == "name" and SHAPE_ONLY in f.evidence
+
+
+class _Spans:
+    """겹치지 않는 구간 모음 — 겹침 확인이 구간 수에 비례하지 않게 시작 위치로 정렬해 둔다 (D-215)"""
+
+    def __init__(self):
+        self.s, self.e = [], []
+
+    def add(self, s: int, e: int):
+        i = bisect.bisect_left(self.s, s)
+        self.s.insert(i, s)
+        self.e.insert(i, e)
+
+    def hit(self, s: int, e: int) -> bool:
+        i = bisect.bisect_left(self.s, e)                # 시작이 e 앞인 마지막 구간만 보면 됨
+        return i > 0 and self.e[i - 1] > s
+
+
 def adjacent_names(text: str, mobiles, header_at, known=()) -> list:
     """[(시작, 끝, 근거)] — mobiles: 휴대전화 검출의 [(시작, 끝)], known: 이미 찾은 성명의 [(시작, 끝)]"""
-    out = []
-
-    def free(s, e):
-        return not any(s < b and a < e for a, b in known) and not any(s < b and a < e for a, b, _ in out)
+    out, used = [], _Spans()
+    for a, b in known:
+        if not used.hit(a, b):
+            used.add(a, b)
 
     def add(s, e, why):
         h = header_at(s)
         if not (h and _adj_bad_hdr(h)):
             out.append((s, e, why))
+            used.add(s, e)
     for a, b in mobiles:
         for m in (_NAME_BY_TEL.search(text, max(0, a - 24), a), _TEL_BY_NAME.match(text, b)):
-            if m and free(*m.span("n")) and _adj_name_ok(m.group("n")):
+            if m and not used.hit(*m.span("n")) and _adj_name_ok(m.group("n")):
                 add(*m.span("n"), "휴대전화번호 바로 옆")
     if text.count(",") + text.count("·") + text.count("/") + text.count("、") + text.count("，") >= 2:
         for m in _ROSTER.finditer(text):
@@ -2790,8 +2815,9 @@ def adjacent_names(text: str, mobiles, header_at, known=()) -> list:
                     run.append(w)
                     continue
                 if len(run) >= 3:
-                    for x in (x for x in run if free(*x.span())):
-                        add(*x.span(), "이름이 셋 이상 이어진 명단")
+                    for x in run:
+                        if not used.hit(*x.span()):
+                            add(*x.span(), "이름이 셋 이상 이어진 명단")
                 run = []
     return out
 
@@ -3332,10 +3358,10 @@ class Detector:
                                              [(c[4], c[5]) for c in cands if c[3] == "name"]):
                 if self._ctx_why(text, s, e, "name", header_at, ex_spans, ex_maybe, None) is None:
                     cands.append((GRADE_ORDER["suspect"], -TYPE_MAP["name"].rank, -(e - s), "name", s, e, "suspect",
-                                  [why, "성씨·이름 글자 일치", "표지 없이 이름 모양만 봄 — 확인 필요"], mask_name(text[s:e])))
+                                  [why, "성씨·이름 글자 일치", SHAPE_ONLY], mask_name(text[s:e])))
         # 겹치면 등급 높은 것 → 순위 높은 것 → 긴 것 하나만 (3.1)
         cands.sort(key=lambda c: (-c[0], -c[1], c[2]))
-        taken: list[tuple[int, int]] = []
+        taken = _Spans()
         out: list[Finding] = []
         global _vh_fn
         if self.value_key and _vh_fn is None:
@@ -3343,11 +3369,11 @@ class Detector:
             _vh_fn = _fn
         vkey = self.value_key
         for o0, o1, _, tid, s, e, grade, ev, masked in cands:
-            if any(s < te and ts < e for ts, te in taken):
+            if taken.hit(s, e):
                 continue
             if blocked and any(s < be and bs < e and (bo, br) >= (o0, o1) for bs, be, bo, br in blocked):
                 continue                                # 뺀 예시·식별자 값보다 낮은 순위의 겹친 후보도 내지 않음 (전과 같게)
-            taken.append((s, e))
+            taken.add(s, e)
             if tid == "masked":
                 out.append(Finding("masked", TYPE_NAMES["masked"], "", None, masked, ev, s, e))
             else:
@@ -3554,7 +3580,8 @@ class Detector:
         '가려진 값(조치 완료)'이 아니라 생년월일·성별 검출로 센다 (개인정보 보호법 제2조제1호 가·나목, D-82)."""
         if "birth" not in self.enabled:
             return out
-        partners = [f for f in out if f.type_id not in ("masked", "birth") and (f.type_id == "name" or f.category in ("A", "B", "C"))]
+        partners = [f for f in out if f.type_id not in ("masked", "birth") and (f.type_id == "name" or f.category in ("A", "B", "C"))
+                    and not shape_only_name(f)]
         if not partners:
             return out
         who = "성명" if any(f.type_id == "name" for f in partners) else partners[0].type_name

@@ -98,6 +98,7 @@ def relabel(seg, k: int, root: bool, state: dict, ext: str):
         seg.record_id = state["rid"]
         seg.zj = -1
     seg.zidx = k if root else -1
+    seg.box = (k,) + seg.box
     return seg
 
 
@@ -161,6 +162,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
     def mark(seg, k):
         seg.zidx = k if root else -1               # 안의 압축에서 온 것: 위치 표시 없이 이어 센 번호 (relabel이 이미 매김)
         seg.zj = -1
+        seg.box = (k,) + seg.box
         return seg
 
     try:

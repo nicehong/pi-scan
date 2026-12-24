@@ -134,8 +134,7 @@ def _attachments(items, settings: dict, rid_start: int):
                         c += 1
                         seg.record_id = c
                         seg.zj = -1
-                    if ext in ARCHIVE_EXT and getattr(seg, "member", None):   # 압축 첨부 안의 파일마다 앞 줄 문맥을 비우게 (D-182, M-06)
-                        seg.ctx_key = f"첨부 '{name}' › {seg.member}"
+                    seg.box = (n,) + seg.box              # 첨부 안의 파일마다 앞 줄 문맥을 비우게 (D-182 M-06, D-215)
                     seg.member = f"첨부 '{name}'"
                     seg.zidx = n
                     if real:

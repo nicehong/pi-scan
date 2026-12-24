@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import warnings
 import zipfile
 from collections import Counter
 from email.message import EmailMessage
@@ -130,6 +131,81 @@ class InnerCap(unittest.TestCase):
             self.assertTrue(r.pop("resumed"))
             for k in ("findings", "counts", "message", "total", "truncated", "cut_files", "dropped", "max_risk"):
                 self.assertEqual(r.get(k), full.get(k), k)
+
+    def eml(self, atts):
+        m = EmailMessage()
+        m["Subject"] = "자료"
+        m.set_content("본문")
+        for n, b in atts:
+            m.add_attachment(b, maintype="application", subtype="octet-stream", filename=n)
+        return m.as_bytes()
+
+    def test_innermost_file_is_the_unit(self):
+        """압축 안의 메일·메일 안의 메일의 첨부, 안쪽 압축의 이름이 같은 파일도 저마다 센다 (외부 검토 2026-12-24)."""
+        two = [("a1.txt", phones(20).encode()), ("a2.txt", phones(20, 6000).encode())]
+        b = io.BytesIO()
+        with warnings.catch_warnings(), zipfile.ZipFile(b, "w") as z:
+            warnings.simplefilter("ignore")
+            z.writestr("같음.txt", phones(20))
+            z.writestr("같음.txt", phones(20, 6000))
+        out = os.path.join(self.d, "o.eml")
+        with open(out, "wb") as fh:
+            fh.write(self.eml([("안.eml", self.eml(two))]))
+        for p in (self.zip("m.zip", [("메일.eml", self.eml(two))]), out, self.zip("n.zip", [("속.zip", b.getvalue())])):
+            r = scan_file(p, self.opts)
+            self.assertEqual((len(r["findings"]), r["total"], r["truncated"]), (40, 40, False), p)
+
+    def test_same_name_in_mailed_archive(self):
+        """메일에 붙은 압축 안의 이름이 같은 파일 — 상한도 사건번호 정리도 저마다 (외부 검토 2026-12-24)."""
+        plates = "".join(f"{i} 32가{1103 + i * 37}\n" for i in range(12))
+        for a, b, want in ((phones(30), phones(30, 6000), ({"mobile": 60}, 40, 2)), (cases(12), plates, ({"vehicle": 12}, 12, None))):
+            z = io.BytesIO()
+            with warnings.catch_warnings(), zipfile.ZipFile(z, "w") as q:
+                warnings.simplefilter("ignore")
+                q.writestr("같음.txt", a)
+                q.writestr("같음.txt", b)
+            p = os.path.join(self.d, "v.eml")
+            with open(p, "wb") as fh:
+                fh.write(self.eml([("붙임.zip", z.getvalue())]))
+            r = scan_file(p, self.opts)
+            self.assertEqual((r["counts"], len(r["findings"]), r.get("cut_files")), want)
+
+    def test_total_limit_does_not_change_counts(self):
+        """전체 상한에 걸려도 사건번호 정리·건수·위험도는 같다 (외부 검토 2026-12-24)."""
+        with mock.patch.object(scanner, "ARCHIVE_ROWS", 45):
+            r = self.both(self.zip("p.zip", [(f"{i}.txt", phones(30, 5000 + i)) for i in range(3)] + [("3.txt", cases(10))]))
+        self.assertEqual((r["counts"], r["cut_files"], r["cut_total"], r["dropped"]), ({"mobile": 90}, 3, True, {"법원 사건번호": 10}))
+        ip = "".join(f"접속 IP 주소 121.134.{i}.{i + 9}\n" for i in range(1, 31))
+        r = self.both(self.zip("q.zip", [("0.txt", ip), ("1.txt", cases(10))]))
+        self.assertEqual((r["counts"], r["max_risk"]), ({"ip": 30}, "낮음"))
+
+    def test_case_list_does_not_eat_rows(self):
+        """사건번호 목록이 상한을 다 차지해 진짜 검출의 상세가 빠지지 않게."""
+        r = self.both(self.zip("s.zip", [("가.txt", cases(60) + phones(15))]))
+        self.assertEqual((len(r["findings"]), r["total"], r["truncated"]), (15, 15, False))
+
+    def test_random_archives_same_result(self):
+        """무작위 압축: 통째 = 나눔 = 이어서, 건수 = 안의 파일을 따로 검사한 합 (오탐 줄·상한·사건번호가 섞임)."""
+        rnd, key = random.Random(11), "cd" * 32
+        fp = "이메일 kim.a@example.co.kr\n"
+        vh = scan_file(self.zip("t0.zip", [("가.txt", fp)]), dict(self.opts, _exceptions={"key": key}))["findings"][0]["vh"]
+        for t in range(40):
+            docs = []
+            for i in range(rnd.randrange(1, 7)):
+                x = (phones(rnd.randrange(12), rnd.randrange(4000, 9000)) + fp * rnd.randrange(9) + cases(rnd.randrange(12))
+                     + "".join(f"{k} 32가{rnd.randrange(1000, 9999)}\n" for k in range(rnd.randrange(3)))).splitlines(True)
+                rnd.shuffle(x)
+                docs.append((f"{i}.txt", "".join(x) or "없음"))
+            p = self.zip("t.zip", docs)
+            o = dict(max_findings_per_file=rnd.choice((1, 5, 12, 2000)), _exceptions={"key": key, "values": {vh: ""}})
+            with mock.patch.object(scanner, "ARCHIVE_ROWS", rnd.choice((1, 9, 25, 1000))):
+                r = self.both(p, **o)
+            each = 0
+            for n, x in docs:
+                with open(os.path.join(self.d, "u.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(x)
+                each += scan_file(os.path.join(self.d, "u.txt"), dict(self.opts, **dict(o, max_findings_per_file=2000)))["total"]
+            self.assertEqual(r["total"], each, t)
 
     def test_plain_file_unchanged(self):
         p = os.path.join(self.d, "i.txt")

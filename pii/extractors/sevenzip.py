@@ -325,7 +325,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     continue
                 if nested:
                     for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
-                        seg.zidx, seg.zj = (k if root else -1), -1
+                        seg.zidx, seg.zj, seg.box = (k if root else -1), -1, (k,) + seg.box
                         if real:
                             seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                         yield seg

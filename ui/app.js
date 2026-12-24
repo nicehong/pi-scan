@@ -726,12 +726,17 @@ function openFindingsBy(to) {
 }
 
 // ------------------------------------------------------------------ 파일 목록
+let filesAsked = 0, filesShown = 0;
 async function refreshFiles(force) {
+  const no = ++filesAsked;
   S.lastFilesAt = Date.now();
-  try { S.files = await call("get_files"); } catch (_) { return; }
+  let files;
+  try { files = await call("get_files"); } catch (_) { return; }
+  if (no < filesShown) return;                          // 나중에 물은 답이 먼저 와서 이미 그림 — 늦게 온 옛 답은 버림
+  filesShown = no; S.files = files;
   renderFileList();
   if (force) renderPane();
-  else if (S.sel === "summary") renderScanPane();       // 검사 중 갱신: 보던 자리(스크롤)를 그대로 둠
+  else if (S.scanning && S.sel === "summary") renderScanPane();       // 검사 중 갱신: 보던 자리(스크롤)를 그대로 둠
   S.filesCost = Date.now() - S.lastFilesAt; S.lastFilesAt = Date.now();   // 파일이 아주 많으면 갱신 간격을 늘려 화면이 멈추지 않게 (D-200)
 }
 const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"], ["done", "조치·예외"]];
