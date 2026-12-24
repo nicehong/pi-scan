@@ -63,6 +63,10 @@ pyinstaller --noconfirm --clean --onedir --windowed --name PI-SCAN --icon instal
   --add-data "ui;ui" --add-data "pii\dictionaries;pii\dictionaries" --add-data "licenses;licenses" ^
   --collect-submodules webview --hidden-import pypdfium2 --collect-all av --collect-all pi_heif app.py || goto :err
 xcopy /E /I /Y /Q "%TESS%" "%DIST%\third_party\tesseract" >nul || goto :err
+rem 글자 인식에는 tesseract.exe 만 씀 — 딸려 온 학습용·제거용 실행 파일은 묶음에서 뺌 (D-218)
+for %%F in ("%DIST%\third_party\tesseract\*.exe") do if /I not "%%~nxF"=="tesseract.exe" del /Q "%%F"
+echo   - 묶음 Tesseract 실행 파일:
+dir /B "%DIST%\third_party\tesseract\*.exe" || goto :err
 xcopy /E /I /Y /Q "%SEVENZ%" "%DIST%\third_party\7zip" >nul || goto :err
 xcopy /E /I /Y /Q licenses "%DIST%\licenses" >nul || goto :err
 copy /Y README.md "%DIST%\README.md" >nul

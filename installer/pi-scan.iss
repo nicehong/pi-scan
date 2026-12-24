@@ -44,6 +44,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; 업그레이드 때 옛 판의 구성요소(.pyd·.dll)가 남아 섞이지 않게 설치 전에 지움 (S-4). 사용자 설정·결과는 %APPDATA%\PI-SCAN에 있어 영향 없음
 Type: filesandordirs; Name: "{app}\_internal"
+; 0.5.48 까지 함께 넣던 Tesseract 학습용 실행 파일을 지움 (D-218). tesseract.exe 는 바로 다시 설치됨
+Type: files; Name: "{app}\third_party\tesseract\*.exe"
 
 [Tasks]
 Name: "desktopicon"; Description: "바탕 화면에 바로가기 만들기"; GroupDescription: "추가 작업:"
