@@ -178,15 +178,18 @@ class ExampleTableLines(unittest.TestCase):
         self.assertEqual(self.n(t, *self.HEAD.split(), *self.ROWS), 0)                # 열 제목이 칸마다 한 줄
 
     def test_side_notes_between_rows(self):
-        """표 옆 설명과 두 줄로 나뉜 열 제목이 행 사이에 끼어 나와도 같은 표로 봄 (D-223, 사용자 캡처 2026-12-24)."""
-        t, head = "< (예시) 익명처리된 정보 >", "성명 전화번호 성별 나이"
-        rows = ["권율 010-2345-6789 D 20대 2", "이순신 010-4567-9876 D 20대 2", "류성룡 010-7890-1234 D 20대 2",
-                "안중근 010-6789-0123 D 30대 3", "이황 010-8901-2345 D 30대 5", "이이 010-9012-3456 D 30대 2"]
-        for note in (["동질집합 (k=3)"], ["동질집합", "(k=3)"]):
-            mixed = [x for i, r in enumerate(rows) for x in ([r] + note if i in (1, 4) else [r])]
-            self.assertEqual(self.n(t, "보험 가입", head, "건수", *mixed), 0)
-            self.assertEqual(self.n(t, *note, *note, "보험 가입", head, "건수", *rows), 0)
-        self.assertGreaterEqual(self.n("보험 가입", head, "건수", *rows), 6)                # 예시 제목이 없으면 그대로 찾음
+        """표 옆 설명이 행 사이에 끼거나 행 앞뒤에 붙어 나와도 같은 표로 봄 (D-223) — 공개 안내서 PDF 에서 실제로 나오는 줄 모양."""
+        t = "< (예시) 익명처리된 정보 >"
+        body = ["성명 전화번호 성별 나이 보험 가입", "건수", "권율 02-2345-6789 D 20대 2 }", "동질집합", "(k=3)", "이순신 010-4567-9876 D 20대 2",
+                "류성룡 010-7890-1234 D 20대 2", "안중근 010-6789-0123 D 30대 3 }", "동질집합", "(k=3) 이황 010-8901-2345 D 30대 5", "이이 010-9012-3456 D 30대 2",
+                "신사임당 010-1234-5678 C 40대 3 }", "동질집합", "(k=3) 유관순 010-3456-4321 C 40대 1", "선덕여왕 010-5678-9012 C 40대 3", "... ... ..."]
+        self.assertEqual(self.n("❷ 익명정보", t, *body, " ㅇ 식별자(성명, 전화번호)는 삭제"), 0)
+        self.assertGreaterEqual(self.n("❷ 익명정보", *body), 7)                             # 예시 제목이 없으면 그대로 찾음
+
+    def test_title_joined_to_last_row(self):
+        """앞 표의 끝줄과 다음 표의 제목이 한 줄로 붙어 나온 경우 (공개 보도자료 PDF)."""
+        self.assertEqual(self.n("< (예시) 원본 정보 >", self.HEAD, *self.ROWS, "... ... ... ... ... < (예시) 가명처리된 정보 >",
+                                "ID 성명 전화번호 성별 출생년도 보험가입건수", *("9A00F1155584BA5 " + r for r in self.ROWS)), 0)
 
     def test_real_rows_are_kept(self):
         t = "< (예시) 원본 정보 >"

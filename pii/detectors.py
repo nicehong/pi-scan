@@ -309,6 +309,8 @@ _EXAMPLE_TAIL_OK = set("를는은와과로의에이가도만문값란입임처")
 EXAMPLE_HEAD_MAX = 30          # 이 길이 이하의 줄에 예시 표지가 있으면 제목 줄로 보고 다음 몇 줄에도 적용 (scanner)
 _EXAMPLE_NOUN = re.compile(r"자료|표|안(?![가-힣])")          # '예시자료:'·'예시표'·'예시안' (D-192)
 _EXAMPLE_AFTER = re.compile(r"\s*[(\[〈<]\s*(?:예시|예)\s*[)\]〉>]")
+# 줄 맨 앞의 '(예) 원본정보(1974.9.23.) → …' — 고르는 칸 '(예) (아니오)' 는 아님 (D-223)
+_EXAMPLE_LEAD = re.compile(r"\s*[*※·•ㅇ○-]?\s*\(\s*예\s*\)(?!.*(?:아니|동의|□|☐|☑|√))")
 _INLINE_VALUE = re.compile(r"\d{4}|@")
 
 
@@ -334,10 +336,15 @@ def _paren_closed(text: str, a: int, b: int) -> bool:
     return False
 
 
+def _heading_text(line: str) -> str:
+    """PDF 는 앞 표의 끝줄('...')과 제목이 한 줄로 붙어 나오기도 함: '... ... < (예시) 가명처리된 정보 >' (D-223)"""
+    return line.strip().lstrip(".…· ")
+
+
 def example_heading(line: str) -> bool:
     """'〈예시〉'·'<작성 예시>'·'[예시 1]' 처럼 짧은 줄에 예시 표지만 있는가 (D-179).
     '작성예시: 010-0000-0000' 처럼 값이 함께 든 줄은 그 줄만 예시이고 제목이 아님 (D-182, H-04)"""
-    s = line.strip()
+    s = _heading_text(line)
     return 0 < len(s) <= EXAMPLE_HEAD_MAX and _INLINE_VALUE.search(s) is None and _example_word_in(s)
 
 
@@ -348,7 +355,7 @@ _EX_NOT_TITLE = re.compile(r"참고|참조|따라|바랍|주세요|하세요|하
 
 
 def example_title(line: str) -> bool:
-    s = line.strip()
+    s = _heading_text(line)
     return example_heading(s) and _EX_TITLE.fullmatch(s) is not None and _EX_NOT_TITLE.search(s) is None
 
 
@@ -364,7 +371,7 @@ def example_context(text: str, s: int, e: int, before: int = 40) -> bool:
     cut = max(text.rfind("\n", a, s), text.rfind("\t", a, s))
     if cut >= 0:
         a = cut + 1
-    return _example_word_in(text, a, s) or _EXAMPLE_AFTER.match(text, e) is not None
+    return _example_word_in(text, a, s) or _EXAMPLE_AFTER.match(text, e) is not None or _EXAMPLE_LEAD.match(text, a, s) is not None
 
 
 def example_line_spans(text: str) -> list:

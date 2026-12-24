@@ -233,7 +233,7 @@ def make_many(d):
     for i in range(130):
         with open(os.path.join(d, f"메모_{i:03d}.txt"), "w", encoding="utf-8") as fh:
             for j in range(2 + i % 3):
-                fh.write(f"담당 {j}번 연락처 010-5{i % 10}{j}{i % 7}-{(i * 37 + j * 11) % 10000:04d}\n")
+                fh.write(f"{'전과 있음, ' if (i, j) == (99, 1) else ''}담당 {j}번 연락처 010-5{i % 10}{j}{i % 7}-{(i * 37 + j * 11) % 10000:04d}\n")
     shutil.copy(os.path.join(SAMPLES, "01_고객명부.csv"), d)
     return d
 
@@ -392,6 +392,15 @@ def many_files(page, app):
         wait_js(page, "document.querySelector('#fText')", 30)
         ph = page.get_attribute("#fText", "placeholder") or ""
         check("검색 칸 안내에 '가린 값'·'근거'", "가린 값" in ph and "근거" in ph, ph)
+        # 파일 머리의 '민감정보 동반: 범죄경력' 을 누르면 그 표시가 붙은 검출만 (D-224)
+        si = page.evaluate("S.files.find(f => f.name === '메모_099.txt').index")
+        page.evaluate(f"(() => {{ S.sel = {si}; S.pane = {{type:'', grade:'', text:'', offset:0, total:0, group:true, risk:''}}; renderFileList(); renderPane(); }})()")
+        wait_js(page, "document.querySelector('#pane [data-sens]') && document.querySelectorAll('#rows [data-row]').length === 2", 30)
+        before = page.evaluate("document.querySelectorAll('#rows [data-row]').length")
+        page.click('#pane [data-sens="범죄경력"]')
+        wait_js(page, f"document.querySelector('#fText').value.includes('범죄경력') && document.querySelectorAll('#rows [data-row]').length < {before}", 30)
+        after = page.evaluate("[...document.querySelectorAll('#rows [data-row]')].map(r => r.textContent)")
+        check("민감정보 표시를 누르면 그 검출만 보임", 0 < len(after) < before and all("범죄경력" in x for x in after), f"{before}줄 → {len(after)}줄")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
