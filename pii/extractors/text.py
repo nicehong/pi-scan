@@ -4,7 +4,8 @@ from __future__ import annotations
 import csv
 import re
 
-from .base import CannotScan, Segment, build_row, banner_header_rows, has_pii_cells, merge_header_rows, norm_header, open_text
+from .base import (CannotScan, MemPath, Segment, build_row, banner_header_rows, has_pii_cells, merge_header_rows, norm_header,
+                   open_text)
 
 def _byte_progress(fh, path, settings):
     """큰 텍스트·CSV: 읽은 바이트/전체 크기로 진행 정도를 알리는 함수 (D-97). 알 수 없으면 None."""
@@ -13,7 +14,7 @@ def _byte_progress(fh, path, settings):
         return None
     try:
         import os
-        size = os.path.getsize(path)
+        size = len(path.data) if isinstance(path, MemPath) else os.path.getsize(path)
         raw = fh.buffer
     except (AttributeError, OSError):
         return None

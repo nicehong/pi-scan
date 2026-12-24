@@ -18,7 +18,7 @@ import os
 import zipfile
 from typing import Optional
 
-from .base import OLE_MAGIC, detect_encoding
+from .base import OLE_MAGIC, MemPath, detect_encoding, open_rb, source
 from .protect import CTRL_LIMIT, ENTROPY_LIMIT, entropy
 
 # 내용만 보고 글자 파일로 읽어도 되는 확장자 (그 밖의 모르는 확장자는 이진 형식만 판별 — 소스 코드 등을 끌어들이지 않음)
@@ -41,7 +41,7 @@ _ODF = {"application/vnd.oasis.opendocument.text": ".odt", "application/vnd.oasi
 
 def _zip_kind(path: str) -> Optional[str]:
     try:
-        with zipfile.ZipFile(path) as zf:
+        with zipfile.ZipFile(source(path)) as zf:
             names = zf.namelist()
             if "mimetype" in names:
                 try:
@@ -65,7 +65,7 @@ def _zip_kind(path: str) -> Optional[str]:
 def _ole_kind(path: str) -> Optional[str]:
     try:
         import olefile
-        with olefile.OleFileIO(path) as ole:
+        with olefile.OleFileIO(source(path)) as ole:
             streams = ["/".join(s) for s in ole.listdir(streams=True, storages=True)]
     except Exception:          # olefile 은 손상 파일에서 여러 종류의 예외를 낸다
         return None
@@ -120,7 +120,7 @@ def _text_kind(head: bytes) -> Optional[str]:
 def sniff(path: str, allow_text: bool = False) -> Optional[str]:
     """내용으로 본 실제 확장자(예: '.xlsx') 또는 None(모름·판별하지 않음)."""
     try:
-        with open(path, "rb") as fh:
+        with open_rb(path) as fh:
             head = fh.read(65536)
     except OSError:
         return None
@@ -145,7 +145,7 @@ def sniff(path: str, allow_text: bool = False) -> Optional[str]:
     if head.startswith(b"BM") and len(head) >= 26:
         size = int.from_bytes(head[2:6], "little")
         try:
-            real = os.path.getsize(path)
+            real = len(path.data) if isinstance(path, MemPath) else os.path.getsize(path)
         except OSError:
             real = -1
         if size == real and head[6:10] == b"\x00\x00\x00\x00":     # 'BM' 두 글자만으로는 약해 파일 크기 칸까지 맞아야
@@ -237,6 +237,9 @@ def member_kind(tmp: str, ext: str, settings: dict) -> tuple:
         return tmp, None
     base = tmp[:-len(ext)] if ext and tmp.lower().endswith(ext.lower()) else tmp
     new = base + real
+    if isinstance(tmp, MemPath):
+        from .archive import on_disk
+        return on_disk(MemPath(new, tmp.data)), real
     os.replace(tmp, new)
     return new, real
 

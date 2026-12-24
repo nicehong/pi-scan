@@ -12,7 +12,7 @@ import re
 import secrets
 import shutil
 
-from .base import CannotScan, Segment
+from .base import CannotScan, MemPath, Segment, open_rb, source
 
 SEP = " › "
 MAX_ATTACH = 200
@@ -54,7 +54,7 @@ def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
     settings = dict(settings, _resumable=False, _resume_ck=None)   # 첨부 안의 PDF·동영상은 '여기까지 끝남'을 남기지 않음 (D-109)
     from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
-    from .archive import MAX_DEPTH, _shred, extract_archive, hinted_ext
+    from .archive import MAX_DEPTH, _shred, extract_archive, hinted_ext, on_disk
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -92,8 +92,7 @@ def _attachments(items, settings: dict, rid_start: int):
                 continue
             tmp = os.path.join(tmpdir, f"a{secrets.token_hex(6)}{ext}")
             try:
-                with open(tmp, "wb") as fh:
-                    fh.write(data)
+                tmp = on_disk(MemPath(tmp, data))
                 real = None
                 if data:
                     tmp, real = member_kind(tmp, ext, settings)      # 첨부도 내용으로 형식 판별 (D-154)
@@ -156,7 +155,7 @@ def extract_eml(path: str, settings: dict):
     import email
     from email import policy
     try:
-        with open(path, "rb") as fh:
+        with open_rb(path) as fh:
             msg = email.message_from_binary_file(fh, policy=policy.default)
     except Exception as e:
         raise CannotScan(f"전자우편을 읽지 못함 ({type(e).__name__})")
@@ -226,7 +225,7 @@ def _msg_prop(ole, base: str, tag: str, codepage: str):
 def extract_msg(path: str, settings: dict):
     import olefile
     try:
-        ole = olefile.OleFileIO(path)
+        ole = olefile.OleFileIO(source(path))
     except Exception as e:
         raise CannotScan(f"Outlook 메일 파일을 열 수 없음 ({type(e).__name__})")
     try:

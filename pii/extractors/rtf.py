@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .base import CannotScan, Segment
+from .base import CannotScan, Segment, open_rb
 
 SKIP_DEST = {"fonttbl", "colortbl", "stylesheet", "listtable", "listoverridetable", "rsidtbl", "generator", "pict", "object",
              "objdata", "themedata", "colorschememapping", "datastore", "latentstyles", "xmlnstbl", "fldinst", "filetbl",
@@ -160,7 +160,7 @@ def _parse(raw: str):
 
 def extract_rtf(path: str, settings: dict):
     try:
-        with open(path, "rb") as fh:
+        with open_rb(path) as fh:
             data = fh.read(MAX_BYTES + 1)
     except OSError as e:
         raise CannotScan(f"파일을 열 수 없음 ({type(e).__name__})")

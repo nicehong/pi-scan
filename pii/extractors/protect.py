@@ -13,7 +13,7 @@ import os
 from collections import Counter
 from typing import Optional
 
-from .base import OLE_MAGIC, detect_encoding
+from .base import OLE_MAGIC, detect_encoding, open_rb
 
 ZIP = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 MAGIC = {
@@ -53,7 +53,7 @@ def _hint(head: bytes) -> str:
 def check_protected(path: str, ext: str) -> Optional[str]:
     """암호화·DRM으로 보이면 사유 문자열, 아니면 None."""
     try:
-        with open(path, "rb") as fh:
+        with open_rb(path) as fh:
             head = fh.read(65536)
     except OSError:
         return None

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zlib
 
-from .base import CannotScan, OcrOff, OcrTimeout, Segment, context_only, resume_marker
+from .base import CannotScan, MemPath, OcrOff, OcrTimeout, Segment, context_only, resume_marker, source
 
 OCR_TIMEOUT = 120          # 글자 인식 한 번의 시간 제한(초) — 넘으면 그 프로그램을 끝내고 '응답 없음' (D-119 B1)
 OCR_SEC_PER_MP = 2.0       # 큰 이미지는 100만 화소당 2초까지 기다림 (잔무늬 많은 사진 측정 약 0.33초/100만 화소의 6배, D-121)
@@ -608,7 +608,7 @@ def extract_image(path: str, settings: dict):
         Image.MAX_IMAGE_PIXELS = 200_000_000
         if path.lower().endswith((".heic", ".heif")):
             _heif_opener()
-        img = Image.open(path)
+        img = Image.open(source(path))
         img.load()
     except Exception as e:
         raise CannotScan(f"이미지를 열 수 없음 ({type(e).__name__})")
@@ -642,7 +642,7 @@ def extract_pdf(path: str, settings: dict):
     from ..pdfium_lock import PDFIUM_LOCK          # PDFium은 동시 호출 불가 → 부르는 짧은 구간만 잠금 (D-75)
     try:
         with PDFIUM_LOCK:
-            pdf = pdfium.PdfDocument(path)
+            pdf = pdfium.PdfDocument(path.data if isinstance(path, MemPath) else path)
     except pdfium.PdfiumError as e:
         msg = str(e).lower()
         if "password" in msg:
@@ -893,7 +893,7 @@ def extract_hwp(path: str, settings: dict):
     except ImportError:
         raise CannotScan("HWP 구성요소(olefile)가 없음")
     try:          # 파일을 한 번만 연다(DRM 프로그램은 파일을 열 때마다 끼어들어 느릴 수 있음)
-        ole = olefile.OleFileIO(path)
+        ole = olefile.OleFileIO(source(path))
     except Exception:                      # 올레 형식이 아니거나 손상(olefile은 판마다 예외 종류가 다름)
         raise CannotScan("파일이 손상되었거나 한글(HWP) 문서가 아님")
     try:

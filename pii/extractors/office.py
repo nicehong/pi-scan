@@ -6,7 +6,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 from ..detectors import example_heading
-from .base import CannotScan, Segment, build_row, is_ole
+from .base import CannotScan, Segment, build_row, is_ole, source
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -17,7 +17,7 @@ def _open_zip(path: str) -> zipfile.ZipFile:
     if is_ole(path):
         raise CannotScan("암호가 걸린 문서")
     try:
-        return zipfile.ZipFile(path)
+        return zipfile.ZipFile(source(path))
     except (zipfile.BadZipFile, OSError) as e:
         raise CannotScan(f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
 

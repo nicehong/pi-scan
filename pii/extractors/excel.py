@@ -12,7 +12,8 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, banner_header_rows, build_row, has_pii_cells, is_ole, merge_header_rows, norm_header
+from .base import (CannotScan, MemPath, Segment, banner_header_rows, build_row, has_pii_cells, is_ole, merge_header_rows,
+                   norm_header, source)
 
 PHONE_NUM = re.compile(r"1[016789]\d{8}")
 RESTORE_NOTE = "엑셀 숫자형에서 앞 0 복원"
@@ -122,7 +123,7 @@ def _openpyxl_sheets(path: str):
     """openpyxl 경로: [(시트 이름, 행 생성기)]를 차례로 내준다."""
     try:
         import openpyxl
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        wb = openpyxl.load_workbook(source(path), read_only=True, data_only=True)
     except Exception as e:
         raise CannotScan(f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
     try:
@@ -410,7 +411,7 @@ def _stream_rows(z: zipfile.ZipFile, part: str, book: _Book):
 
 def extract_xlsx_fast(path: str, settings: dict = None):
     """빠른 해석기. 구조를 못 읽으면 ValueError 등을 그대로 올린다(호출하는 쪽이 openpyxl로 넘김)."""
-    with zipfile.ZipFile(path) as z:
+    with zipfile.ZipFile(source(path)) as z:
         book = _Book(z)
         rid = 0
         for title, part in book.sheets:
@@ -461,7 +462,8 @@ def extract_xls(path: str, settings: dict):
     except ImportError:
         raise CannotScan("xls 파일을 읽을 구성요소(xlrd)가 없음")
     try:
-        wb = xlrd.open_workbook(path, on_demand=True)
+        wb = (xlrd.open_workbook(file_contents=path.data, on_demand=True) if isinstance(path, MemPath)
+              else xlrd.open_workbook(path, on_demand=True))
     except Exception as e:
         msg = str(e).lower()
         if "encrypt" in msg or "password" in msg:
