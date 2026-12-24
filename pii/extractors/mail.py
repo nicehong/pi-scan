@@ -12,7 +12,7 @@ import re
 import secrets
 import shutil
 
-from .base import CannotScan, MemPath, Segment, open_rb, source
+from .base import CannotScan, MemPath, Segment, open_rb, source, unread_mark, unread_prefix
 
 SEP = " › "
 MAX_ATTACH = 200
@@ -91,6 +91,7 @@ def _attachments(items, settings: dict, rid_start: int):
                 note(name, f"파일 크기 상한({settings.get('max_file_mb', 500)}MB) 초과")
                 continue
             tmp = os.path.join(tmpdir, f"a{secrets.token_hex(6)}{ext}")
+            un0 = unread_mark(settings)
             try:
                 tmp = on_disk(MemPath(tmp, data))
                 real = None
@@ -144,6 +145,7 @@ def _attachments(items, settings: dict, rid_start: int):
             except (OSError, ValueError, RuntimeError, EOFError) as e:
                 note(name, f"읽지 못함 ({type(e).__name__})")
             finally:
+                unread_prefix(settings, un0, f"첨부 '{name}'")
                 if os.path.exists(tmp):
                     _shred(tmp)
     finally:

@@ -17,7 +17,7 @@ import shutil
 import tarfile
 import zlib
 
-from .base import CannotScan, resume_marker
+from .base import CannotScan, resume_marker, unread_mark, unread_prefix
 
 TAR_EXT = {".tar", ".tgz", ".gz"}
 
@@ -217,6 +217,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
                     break
                 tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
+                un0 = unread_mark(settings)
                 try:
                     if size is None:                     # 단일 gz: 풀린 크기를 미리 알 수 없어 상한까지만 풂
                         cap = min(limit, bomb_cap, MAX_TOTAL - state["total"])
@@ -272,6 +273,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 except (tarfile.TarError, OSError, RuntimeError, EOFError, zlib.error) as e:
                     note(inner, f"꺼내지 못함 ({type(e).__name__})")
                 finally:
+                    unread_prefix(settings, un0, inner)
                     if os.path.exists(tmp):
                         _shred(tmp)
             if over:

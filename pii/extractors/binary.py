@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import io
+import logging
 import os
 import threading
 import re
+import shlex
 import shutil
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
-from .base import CannotScan, MemPath, OcrOff, OcrTimeout, Segment, context_only, resume_marker, source
+from .base import CannotScan, MemPath, OcrFail, OcrOff, OcrTimeout, Segment, context_only, note_unread, resume_marker, source
+
+log = logging.getLogger("pi-scan")
 
 OCR_TIMEOUT = 120          # 글자 인식 한 번의 시간 제한(초) — 넘으면 그 프로그램을 끝내고 '응답 없음' (D-119 B1)
 OCR_SEC_PER_MP = 2.0       # 큰 이미지는 100만 화소당 2초까지 기다림 (잔무늬 많은 사진 측정 약 0.33초/100만 화소의 6배, D-121)
@@ -358,6 +363,43 @@ _OCR_TLS = threading.local()
 _OCR_PATCH_LOCK = threading.Lock()
 
 
+def _fail_code(e) -> str:
+    """글자 인식 오류의 종류와 번호 — 원인 확인용. 메시지에는 경로가 들 수 있어 남기지 않음 (D-222)"""
+    no = getattr(e, "status", None)
+    if no is None:
+        no = getattr(e, "winerror", None) or getattr(e, "errno", None)
+    return type(e).__name__ + (f" {no}" if no is not None else "")
+
+
+def _run_piped(pt, image, extension, lang, config, timeout, return_bytes):
+    """tesseract 를 표준 입력·출력으로 부른다 — 임시 파일이 없어 보안 프로그램이 그림·결과 파일을 잠그거나 암호화할 일이 없음 (D-222)"""
+    image, _ = pt.prepare(image)
+    buf = io.BytesIO()
+    image.save(buf, format=image.format)
+    cmd = [pt.tesseract_cmd, "stdin", "stdout"]
+    if lang is not None:
+        cmd += ["-l", lang]
+    cmd += shlex.split(config, posix=os.name != "nt") if config else []
+    cmd += [x for x in extension.split() if x not in {"box", "osd", "tsv", "xml"}]
+    try:
+        proc = subprocess.Popen(cmd, **pt.subprocess_args())
+    except FileNotFoundError:
+        raise pt.TesseractNotFoundError()
+    with proc:
+        try:
+            out, err = proc.communicate(buf.getvalue(), timeout=timeout or None)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise RuntimeError("Tesseract process timeout")
+        except BaseException:
+            proc.kill()
+            raise
+    if proc.returncode:
+        raise pt.TesseractError(proc.returncode, err.decode("utf-8", "replace").strip()[:300])
+    out = out.replace(b"\r\n", b"\n")
+    return out if return_bytes else out.decode("utf-8", "replace")
+
+
 def _ocr_patch(pt):
     """pytesseract 의 임시 파일을 '지금 글자 인식 중인 전용 폴더'에 쓰고, 지울 때 덮어써 지우게 한 번만 바꿔 둔다 (D-174).
     pytesseract 는 인식할 이미지·인식 결과 글자를 시스템 임시 폴더(%TEMP%)에 tess_* 로 쓰고 그냥 지웠다 — 개인정보가 든
@@ -380,6 +422,24 @@ def _ocr_patch(pt):
                 _ar._shred(fn)
         pt.NamedTemporaryFile = ntf
         pt.cleanup = cleanup
+        by_file = getattr(pt, "run_and_get_output", None)
+
+        def run(image, extension="", lang=None, config="", nice=0, timeout=0, return_bytes=False):
+            """그림을 파일로 쓰지 않고 바로 넘기고 결과도 바로 받음. 실패하면 잠깐 쉬고 전처럼 파일로, 그래도 안 되면 한 번 더 (D-222)"""
+            for i in range(3):
+                try:
+                    if i == 1:
+                        return by_file(image, extension, lang, config, nice, timeout, return_bytes)
+                    return _run_piped(pt, image, extension, lang, config, timeout, return_bytes)
+                except pt.TesseractNotFoundError:
+                    raise
+                except (pt.TesseractError, OSError) as e:
+                    if i == 2:
+                        raise
+                    log.warning("글자 인식 실패 — 다시 시도 (%s)", _fail_code(e))
+                    time.sleep(0.3 * (i + 1))
+        if by_file is not None:
+            pt.run_and_get_output = run
         pt._piscan_patched = True
 
 
@@ -451,17 +511,18 @@ def ocr_lines(img, settings: dict) -> list[str]:
                 lines = _reread(img, lines, pytesseract, limit)   # 표지 뒤 값이 뭉개진 줄만 다시 읽기 (D-155)
             except (RuntimeError, pytesseract.TesseractError):
                 pass                                            # 다시 읽기는 덤 — 실패해도 처음 결과를 그대로 씀
-    except RuntimeError as e:
-        if "timeout" not in str(e).lower():
-            raise
+    except pytesseract.TesseractNotFoundError:
+        raise CannotScan("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)")
+    except (RuntimeError, OSError) as e:                # TesseractError 도 RuntimeError 의 하나 — 먼저 가려야 함 (D-222)
+        if isinstance(e, (pytesseract.TesseractError, OSError)) or "timeout" not in str(e).lower():
+            if stats is not None:
+                stats["fails"] = stats.get("fails", 0) + 1
+                stats.setdefault("code", _fail_code(e))
+            raise OcrFail(f"글자 인식 실패 ({type(e).__name__})")
         if stats is not None:
             stats["timeouts"] = stats.get("timeouts", 0) + 1
         raise OcrTimeout(f"글자 인식 응답 없음 ({int(limit)}초 넘게 끝나지 않음 — "
                          "보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있음)")
-    except pytesseract.TesseractNotFoundError:
-        raise CannotScan("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)")
-    except pytesseract.TesseractError as e:
-        raise CannotScan(f"글자 인식 실패 ({str(e)[:300]})")
     finally:
         if use:
             _env_exit()
@@ -669,11 +730,34 @@ def extract_pdf(path: str, settings: dict):
 
         def read_page(pno):
             nonlocal ocr_failed
-            with PDFIUM_LOCK:
-                page = pdf[pno]
-                tp = page.get_textpage()
-                text = tp.get_text_range() or ""
-                tp.close()
+
+            def failed(why):
+                nonlocal ocr_failed
+                ocr_failed = why
+                if stats is not None:
+                    stats["ocr_failed"] = (pno, why)
+                note_unread(settings, f"{pno + 1}쪽")
+
+            def broken(e):
+                """이 쪽만 못 읽음 — 파일의 나머지 쪽은 계속 검사 (D-222)"""
+                st = settings.get("_ocr_stats")
+                if st is not None:
+                    st["fails"] = st.get("fails", 0) + 1
+                    st.setdefault("code", _fail_code(e))
+                failed(f"쪽을 읽지 못함 ({type(e).__name__})")
+            try:
+                with PDFIUM_LOCK:
+                    page = pdf[pno]
+                    try:
+                        tp = page.get_textpage()
+                        text = tp.get_text_range() or ""
+                        tp.close()
+                    except Exception:
+                        page.close()
+                        raise
+            except (pdfium.PdfiumError, MemoryError) as e:
+                broken(e)
+                return [], False
             lines = [ln for ln in re.split(r"\r\n|\r|\n", text)]
             ocr = False
             try:
@@ -684,9 +768,10 @@ def extract_pdf(path: str, settings: dict):
                         lines = ocr_lines(img, settings)          # 글자 인식은 잠금 밖에서
                         ocr = True
                     except CannotScan as e:
-                        ocr_failed = str(e)
-                        if stats is not None:
-                            stats["ocr_failed"] = (pno, ocr_failed)
+                        failed(str(e))
+                        lines = []
+                    except (pdfium.PdfiumError, MemoryError) as e:
+                        broken(e)
                         lines = []
             finally:
                 with PDFIUM_LOCK:

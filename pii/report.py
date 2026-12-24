@@ -154,7 +154,7 @@ def export_pdf(scanner, path: str):
                      + (f" DRM으로 읽지 못한 파일 {_n(s['files_protected'])}개는 PI-Scan을 DRM 허용 프로그램으로 등록하면 검사할 수 있습니다."
                         if s.get("files_protected") else ""), ""))
     if s.get("files_partial"):
-        todo.append((f"일부만 검사한 파일 {_n(s['files_partial'])}개(동영상 글자 인식 상한·글자 인식 응답 없음)는 "
+        todo.append((f"일부만 검사한 파일 {_n(s['files_partial'])}개(동영상 글자 인식 상한·글자 인식 실패나 응답 없음)는 "
                      "프로그램에서 이유를 확인하고 다시 검사하세요.", ""))
     if not s["findings_total"]:
         todo.append(GUIDANCE["clean"])
