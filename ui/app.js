@@ -1347,6 +1347,11 @@ function bindFilters(reload) {
   if ($("fByFile")) $("fByFile").onchange = () => { S.byFile = $("fByFile").checked; S.pane.page = 1; renderPane(); };   // 표 머리도 바뀜
   $("fReview").onchange = () => { S.pane.review = $("fReview").value; reload(); };
   let t; $("fText").oninput = () => { clearTimeout(t); t = setTimeout(() => { S.pane.text = $("fText").value.trim(); reload(); }, 250); };
+  // 파일 머리의 '민감정보 동반: 범죄경력' 을 누르면 그 표시가 붙은 검출만 (D-224). 다른 거름은 풀어 빠지는 것이 없게
+  document.querySelectorAll("#pane [data-sens]").forEach((b) => { b.onclick = () => {
+    Object.assign(S.pane, { text: "민감정보 동반: " + b.dataset.sens, type: "", grade: "", risk: "", review: "", page: 1 });
+    renderPane();
+  }; });
 }
 // ------------------------------------------------------------------ 쪽 나누기 (0.5.27, 사용자 결정 2026-12-02)
 // 스크롤이 끝없이 길어지지 않게 [더 보기] 대신 게시판처럼 쪽 번호: '‹ 이전 1 2 3 … 23 다음 ›   1~100 / 2,215건'
@@ -1437,7 +1442,7 @@ async function renderFilePane(index) {
   if (!f) { S.sel = "summary"; return renderPane(); }
   const st = { detected: "검출", need_check: "확인 필요", cannot: "검사 못함", clean: "미검출", excepted: "예외", removed: "조치 완료" }[f.status] || "";   // 3차 검토 B-1
   const tags = (f.is_pii_file ? `<span class="tag warn" title="${esc(f.pii_file_reason || "")}">개인정보파일 가능성</span>` : "") +
-    (f.sensitive.length ? `<span class="tag danger">민감정보 동반: ${esc(f.sensitive.join(", "))}</span>` : "");
+    (f.sensitive.length ? `<span class="tag danger">민감정보 동반: ${f.sensitive.map((c) => f.total ? `<button class="link" data-sens="${esc(c)}" title="이 표시가 붙은 검출만 아래 목록에 보여 줍니다">${esc(c)}</button>` : esc(c)).join(", ")}</span>` : "");
   const head = `<div class="pane-head"><div class="ttl">
       <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
       <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div></div>
