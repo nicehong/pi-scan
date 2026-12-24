@@ -189,9 +189,9 @@ class ReviewFlowTest(unittest.TestCase):
         got = []
         real = A.mark_file
 
-        def during(path, action, reason):
+        def during(*a, **kw):
             got.append(self.api.start_scan([self.tmp]))
-            return real(path, action, reason)
+            return real(*a, **kw)
         A.mark_file = during
         try:
             self.api.act_files([0], "keep")

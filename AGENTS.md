@@ -20,7 +20,7 @@
 | `PROGRESS.md` 맨 위 '현재 상태' | 지금 판, 시험 상태, 최근 반영, 사용자 확인이 필요한 것, 다음 작업 |
 | `docs/DECISIONS.md` | 사용자가 정한 결정(D-번호). **이미 정한 동작을 임의로 바꾸지 마세요.** 예: 암호화 보관은 검증 뒤 원본 삭제만(원본 유지 선택지 없음), '같은 값 묶어 보기'는 기본 켬, 리눅스는 Tesseract 5.0 이상 지원 |
 | `docs/PLAN.md` · `docs/BACKLOG.md` | 남은 일과 결정 대기 항목 |
-| `docs/UI_0.6.0_PLAN.md` | 0.6.0 화면 개편 단계와 올리는 조건 (0.5.49 게시 전까지 별도 갈래에서 작업) |
+| `docs/UI_0.6.0_PLAN.md` | 0.6.0 화면 개편 단계와 올리는 조건 (별도 갈래 `ui-0.6.0` 에서 작업) |
 | `docs/DESIGN.md` | 처음 설계(6.3a 는 지금의 결과 화면) |
 | `README.md` | 사용법·개인정보 처리 방식·알려진 한계 |
 | `docs/PORTING_LINUX.md` | 리눅스·RHEL 차이와 한계 |
@@ -34,7 +34,7 @@
 | `pii/scanner.py` | 검사 엔진(파일 목록, 여러 작업자, 일시 중지·이어서 검사, 결과 조회·요약·지난 검사와 비교) |
 | `pii/detectors.py` · `pii/context.py` | 탐지 규칙·등급·결합 판단 |
 | `pii/extractors/` | 파일 형식별 글자 꺼내기(문서·표·PDF·이미지 글자 인식·동영상·압축·메일). 내용으로 실제 형식 판별은 `sniff.py`, 글자 인식 보정·다시 읽기는 `binary.py` |
-| `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177) |
+| `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177. 검사한 뒤 바뀐 파일에는 하지 않음: `seen=scan_mark(결과)` 를 넘김 — D-228) |
 | `pii/exporter.py` · `pii/report.py` | 결과 저장(엑셀·CSV·JSON)·한 장 요약 보고서(PDF) |
 | `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |
@@ -98,7 +98,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 ## 8. 빌드·릴리스 (사용자가 요청할 때만)
 - 판 번호는 세 곳을 함께 올립니다: `pii/__init__.py`(VERSION), `build.bat`(set VERSION), `installer/pi-scan.iss`(AppVersion).
 - 빌드 전 점검(D-166): 리눅스 자동 시험의 '무작위 글자 견고성 점검'(`tools/qa/robust.py`)과 '외부 공개 시료 회귀 점검'(`tools/qa/external_bench.py`, 기준 `tools/qa/external_baseline.json`)이 통과한 커밋만 빌드합니다. 탐지가 일부러 좋아졌으면 `python tools/qa/external_bench.py --update` 로 기준을 올리고 이유를 DECISIONS 에 적습니다(기준을 낮추는 것은 사용자 승인).
-- 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 바뀐 점은 마지막 공개 릴리스(2026-12-23 기준 v0.5.48) 이후를 모두 담습니다. 0.5.47 은 `docs/RELEASE_NOTES_0.5.47.md`(공개됨, 게시하지 않은 0.5.46 내용 포함), 0.5.48 은 `docs/RELEASE_NOTES_0.5.48.md`(공개됨), 0.5.49 는 `docs/RELEASE_NOTES_0.5.49.md`(빌드, 게시 전). 함께 배포하는 구성요소의 판·취약점은 `docs/THIRD_PARTY_SECURITY.md` 에서 관리합니다 — 판을 바꾸면 그 문서도 같이 고치고, 매달 첫 주에 취약점을 확인합니다(D-174).
+- 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 바뀐 점은 마지막 공개 릴리스(2026-12-24 기준 v0.5.49) 이후를 모두 담습니다. 0.5.47 은 `docs/RELEASE_NOTES_0.5.47.md`(공개됨, 게시하지 않은 0.5.46 내용 포함), 0.5.48 은 `docs/RELEASE_NOTES_0.5.48.md`(공개됨), 0.5.49 는 `docs/RELEASE_NOTES_0.5.49.md`(공개됨), 다음 판은 `docs/RELEASE_NOTES_0.5.50.md`(초안). 함께 배포하는 구성요소의 판·취약점은 `docs/THIRD_PARTY_SECURITY.md` 에서 관리합니다 — 판을 바꾸면 그 문서도 같이 고치고, 매달 첫 주에 취약점을 확인합니다(D-174).
 - Windows 빌드: `gh workflow run build-windows.yml --repo nicehong/pi-scan --ref main`. 결과는 실행의 Artifacts(`build-report`의 `ui_test`·`perf_windows.md`·`build_report.txt`)에서 확인합니다.
 - 빌드 서버마다 성능 측정이 30~45% 달라질 수 있습니다. 목표를 넘으면 같은 기계에서 이전 판과 비교해 코드 탓인지 확인합니다(`docs/PERF.md`).
 - 릴리스 게시는 사용자가 웹 화면에서 합니다.

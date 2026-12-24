@@ -204,12 +204,46 @@ def exceptions_for_scan() -> dict:
     }
 
 
+# ------------------------------------------------------------------ 검사한 그 파일인지 확인 (D-228)
+class ActionError(Exception):
+    pass
+
+
+class ScannedChanged(ActionError):
+    """검사한 뒤 파일이 바뀜(또는 그대로인지 알 수 없음) — 보지 않은 내용을 지우거나 예외·검토 판단으로 적지 않는다."""
+
+
+def scan_mark(result: dict) -> dict:
+    """검사 결과 하나에 적힌 '검사한 때의 크기·고친 시각'. 아래 조치·판단 함수에 seen 으로 넘긴다."""
+    return {"size": result.get("size"), "mtime_ns": result.get("mtime_ns")}
+
+
+def check_seen(path: str, seen: dict | None, st=None):
+    """지금 파일이 검사한 그 파일인지. 다르면 ScannedChanged. seen 이 None 이면 확인하지 않음(검사 결과 없이 부르는 곳).
+    st: 이미 연 손잡이의 os.fstat 값(없으면 경로로 확인). 판단 기준은 '바뀌지 않은 파일은 지난 결과 다시 쓰기'(D-60)와 같다."""
+    if seen is None:
+        return
+    if not seen.get("mtime_ns"):
+        raise ScannedChanged("검사한 때의 파일 정보가 없어 그대로인지 알 수 없습니다. 다시 검사해 결과를 확인한 뒤 하세요")
+    st = st or os.stat(long_path(path))
+    if (seen.get("size"), seen["mtime_ns"]) != (st.st_size, st.st_mtime_ns):
+        raise ScannedChanged("검사한 뒤에 파일이 바뀌었습니다. 다시 검사해 결과를 확인한 뒤 하세요")
+
+
+def _seen_sha(path: str, seen: dict | None, sha_of=None) -> tuple:
+    """판단을 적을 파일의 (크기, 내용 지문). 지문을 재기 전과 잰 뒤에 모두 확인해, 그 사이 바뀐 내용에도 적지 않는다."""
+    check_seen(path, seen)
+    size = os.path.getsize(long_path(path))
+    sha = (sha_of or _rule_sha)(path)
+    check_seen(path, seen)
+    return size, sha
+
+
 # ------------------------------------------------------------------ 예외 등록·해제
-def mark_file(path: str, status: str, reason: str = "") -> dict:
+def mark_file(path: str, status: str, reason: str = "", seen: dict = None) -> dict:
     if status not in FILE_STATUS_LABEL:
         raise ValueError(status)
-    size = os.path.getsize(long_path(path))
-    sha = file_sha256(path)
+    size, sha = _seen_sha(path, seen, file_sha256)
     with _lock:
         d = load()
         d["files"] = [x for x in d["files"] if x["sha"] != sha]
@@ -231,13 +265,12 @@ def _loc_detail(type_id, items, reason):
     return what + (f" — {reason}" if reason else "")
 
 
-def mark_locations(path: str, items: list, reason: str = "") -> dict:
+def mark_locations(path: str, items: list, reason: str = "", seen: dict = None) -> dict:
     """이 파일의 여러 위치를 '이 위치 오탐'으로 — 원본 지문 계산·저장·이력은 한 번 (D-127 N-1).
     items: [(type_id, location, masked), ...]. 같은 자리의 '맞음'은 지운다(판단을 바꿈, D-84)."""
     if not items:
         return {"ok": True}
-    size = os.path.getsize(long_path(path))
-    sha = _rule_sha(path)
+    size, sha = _seen_sha(path, seen)
     with _lock:
         d = load()
         for type_id, location, masked in items:
@@ -255,17 +288,16 @@ def mark_locations(path: str, items: list, reason: str = "") -> dict:
     return {"ok": True}
 
 
-def mark_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
-    return mark_locations(path, [(type_id, location, masked)], reason)
+def mark_location(path: str, type_id: str, location: str, masked: str, reason: str = "", seen: dict = None) -> dict:
+    return mark_locations(path, [(type_id, location, masked)], reason, seen)
 
 
-def _file_type_rule(path: str, type_id: str, reason: str, kind: str) -> dict:
+def _file_type_rule(path: str, type_id: str, reason: str, kind: str, seen: dict = None) -> dict:
     """이 파일(크기+SHA)의 이 항목 모두 오탐(kind=file_types) 또는 맞음(ok_file_types) — 규칙 한 줄 (D-127 N-1).
     반대 판단(같은 파일·항목의 규칙, 그 항목의 위치 단위 반대 판단)은 지운다. 파일 내용이 바뀌면 맞지 않아 자동으로 풀린다."""
     other = "ok_file_types" if kind == "file_types" else "file_types"
     other_loc = "ok_locations" if kind == "file_types" else "locations"
-    size = os.path.getsize(long_path(path))
-    sha = _rule_sha(path)
+    size, sha = _seen_sha(path, seen)
     same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
     with _lock:
         d = load()
@@ -282,12 +314,12 @@ def _file_type_rule(path: str, type_id: str, reason: str, kind: str) -> dict:
     return {"ok": True}
 
 
-def mark_file_type(path: str, type_id: str, reason: str = "") -> dict:
-    return _file_type_rule(path, type_id, reason, "file_types")
+def mark_file_type(path: str, type_id: str, reason: str = "", seen: dict = None) -> dict:
+    return _file_type_rule(path, type_id, reason, "file_types", seen)
 
 
-def confirm_file_type(path: str, type_id: str, reason: str = "") -> dict:
-    return _file_type_rule(path, type_id, reason, "ok_file_types")
+def confirm_file_type(path: str, type_id: str, reason: str = "", seen: dict = None) -> dict:
+    return _file_type_rule(path, type_id, reason, "ok_file_types", seen)
 
 
 _ROW_CSV = re.compile(r"^(\d+)행(, (?:열 '.*'|\d+열))$")
@@ -306,15 +338,14 @@ def col_key(location: str) -> str:
     return pre + sep + m.group(1).rstrip() + m.group(3) if m else ""
 
 
-def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str) -> dict:
+def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str, seen: dict = None) -> dict:
     """이 파일(크기+SHA)의 이 열에서 이 항목으로 검출된 것 모두 오탐(file_cols) 또는 맞음(ok_file_cols) — 규칙 한 줄 (D-201).
     같은 열의 반대 판단(열·위치 단위)은 지운다. 다른 열·다른 항목은 그대로."""
     if not col:
         raise ValueError("열을 알 수 없는 위치")
     other = "ok_file_cols" if kind == "file_cols" else "file_cols"
     other_loc = "ok_locations" if kind == "file_cols" else "locations"
-    size = os.path.getsize(long_path(path))
-    sha = _rule_sha(path)
+    size, sha = _seen_sha(path, seen)
     same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
     with _lock:
         d = load()
@@ -329,12 +360,12 @@ def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str) ->
     return {"ok": True}
 
 
-def mark_file_col(path: str, type_id: str, col: str, reason: str = "") -> dict:
-    return _file_col_rule(path, type_id, col, reason, "file_cols")
+def mark_file_col(path: str, type_id: str, col: str, reason: str = "", seen: dict = None) -> dict:
+    return _file_col_rule(path, type_id, col, reason, "file_cols", seen)
 
 
-def confirm_file_col(path: str, type_id: str, col: str, reason: str = "") -> dict:
-    return _file_col_rule(path, type_id, col, reason, "ok_file_cols")
+def confirm_file_col(path: str, type_id: str, col: str, reason: str = "", seen: dict = None) -> dict:
+    return _file_col_rule(path, type_id, col, reason, "ok_file_cols", seen)
 
 
 # ------------------------------------------------------------------ 되돌리기 (D-201)
@@ -383,12 +414,11 @@ def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str =
     return {"ok": True}
 
 
-def confirm_locations(path: str, items: list, reason: str = "") -> dict:
+def confirm_locations(path: str, items: list, reason: str = "", seen: dict = None) -> dict:
     """사람 검토: 이 파일의 여러 위치가 개인정보가 맞음 — 지문 계산·저장·이력 한 번 (D-127). 같은 자리의 '오탐(이 위치)'은 지운다."""
     if not items:
         return {"ok": True}
-    size = os.path.getsize(long_path(path))
-    sha = _rule_sha(path)
+    size, sha = _seen_sha(path, seen)
     with _lock:
         d = load()
         for type_id, location, masked in items:
@@ -406,9 +436,9 @@ def confirm_locations(path: str, items: list, reason: str = "") -> dict:
     return {"ok": True}
 
 
-def confirm_location(path: str, type_id: str, location: str, masked: str, reason: str = "") -> dict:
+def confirm_location(path: str, type_id: str, location: str, masked: str, reason: str = "", seen: dict = None) -> dict:
     """사람 검토: 이 파일·이 위치의 검출은 개인정보가 맞음. 같은 자리의 '오탐(이 위치)'은 지운다(판단을 바꿈)."""
-    return confirm_locations(path, [(type_id, location, masked)], reason)
+    return confirm_locations(path, [(type_id, location, masked)], reason, seen)
 
 
 def confirm_value(vh: str, type_id: str, masked: str, path: str = "", reason: str = "") -> dict:
@@ -426,10 +456,9 @@ def confirm_value(vh: str, type_id: str, masked: str, path: str = "", reason: st
     return {"ok": True}
 
 
-def confirm_file(path: str, reason: str = "") -> dict:
+def confirm_file(path: str, reason: str = "", seen: dict = None) -> dict:
     """사람 검토: 이 파일의 검출(오탐 처리한 것 빼고)은 모두 개인정보가 맞음. 파일 내용이 바뀌면 풀린다(크기+SHA)."""
-    size = os.path.getsize(long_path(path))
-    sha = file_sha256(path)
+    size, sha = _seen_sha(path, seen, file_sha256)
     with _lock:
         d = load()
         d["ok_files"] = [x for x in d["ok_files"] if x["sha"] != sha]
@@ -496,10 +525,6 @@ def log_action(action: str, path: str, result: str, detail: str = ""):
 
 
 # ------------------------------------------------------------------ 삭제
-class ActionError(Exception):
-    pass
-
-
 def _check_target(path: str):
     lp = long_path(path)
     if not os.path.isfile(lp):
@@ -555,16 +580,21 @@ def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
             sync()
 
 
-def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> dict:
+def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None) -> dict:
     """완전 삭제: 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제 (D-175).
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
     expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
-    내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123)."""
+    내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123).
+    seen: 검사 결과에서 온 조치면 scan_mark(결과) — 검사한 뒤 바뀐 파일이면 지우지 않고 ScannedChanged (D-228)."""
     _check_target(path)
     lp = long_path(path)
     size = os.path.getsize(lp)
     try:
         with open(lp, "r+b", buffering=0) as fh:
+            if seen is not None:
+                st = os.fstat(fh.fileno())                  # 확인한 그 손잡이로 덮어씀 — 확인과 삭제 사이에 바꿔치기할 수 없게
+                check_seen(path, seen, st)
+                size = st.st_size
             if expect is not None:
                 now = file_mark(os.fstat(fh.fileno()))
                 if not _same_mark(expect, now):
@@ -597,7 +627,7 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None) -> d
         tmp = os.path.join(os.path.dirname(lp), "~pis" + secrets.token_hex(8) + ".tmp")
         os.replace(lp, tmp)
         os.remove(tmp)
-    except OriginalChanged:
+    except (OriginalChanged, ScannedChanged):
         raise
     except OSError as e:
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
@@ -657,13 +687,14 @@ def is_network_path(path: str) -> bool:
     return _linux_mount_fs(path) in NET_FS
 
 
-def recycle_file(path: str) -> dict:
+def recycle_file(path: str, seen: dict = None) -> dict:
     """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
-    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56)."""
+    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen: wipe_file 과 같음 (D-228)."""
     _check_target(path)
     if is_network_path(path):
         raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows는 네트워크 파일을 바로 영구 삭제함). "
                           "완전 삭제나 암호화 보관을 쓰세요")
+    check_seen(path, seen)
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -714,8 +745,11 @@ def _freedesktop_trash(path: str):
         raise
 
 
+_kind_memo: dict = {}          # 드라이브 글자 → 'ssd'·'hdd'·'' (Windows)
+
+
 def disk_kind(path: str) -> str:
-    """'network' / 'ssd' / 'hdd' / '' (모름). 완전 삭제·휴지통 안내 문구에 쓴다."""
+    """'network' / 'ssd' / 'hdd' / '' (모름). 완전 삭제·휴지통·암호화 보관 안내 문구에 쓴다."""
     if is_network_path(path):
         return "network"
     if os.name != "nt":
@@ -730,9 +764,22 @@ def disk_kind(path: str) -> str:
         except Exception:
             return ""
         return ""
+    return _drive_kind(os.path.splitdrive(os.path.abspath(path).replace("\\\\?\\", ""))[0])
+
+
+def _drive_kind(drive: str) -> str:
+    """Windows 드라이브의 종류. PowerShell 을 띄워 물어보므로 드라이브마다 한 번만 한다 (D-228 — 전에는 폴더마다 물어봄)."""
+    d = drive.rstrip(":").upper()
+    if d not in _kind_memo:
+        _kind_memo[d] = _win_disk_kind(d)
+    return _kind_memo[d]
+
+
+def _win_disk_kind(drive: str) -> str:
+    if len(drive) != 1 or not ("A" <= drive <= "Z"):
+        return ""
     try:
         import subprocess
-        drive = os.path.splitdrive(os.path.abspath(path))[0].rstrip(":")
         cmd = ["powershell", "-NoProfile", "-Command",
                f"(Get-Partition -DriveLetter {drive} | Get-Disk | Get-PhysicalDisk).MediaType"]
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=8,

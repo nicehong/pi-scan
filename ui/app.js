@@ -1527,9 +1527,11 @@ async function reviewKey(k) {
     const h = { v: k, seqs, key: x.seq, page: S.pane.page, i: rv.i, was: rv.marks.get(x.seq) };
     rv.marks.set(x.seq, k); rv.hist.push(h);
     rv.q = rv.q.then(async () => {
+      if (rv.stop) return;                                     // 파일이 바뀐 것을 안 뒤에 밀려 있던 답 — 새 내용에 적지 않게 (D-228)
       let r; try { r = await call("review_mark", rv.fi, seqs, k); } catch (_) { r = { error: "저장하지 못했습니다" }; }
-      if (r && r.ok) return;
+      if (r && r.ok) { h.saved = true; return; }
       rv.hist = rv.hist.filter((y) => y !== h); h.was ? rv.marks.set(h.key, h.was) : rv.marks.delete(h.key);
+      if (r && r.changed) return stopReview(rv, r);
       if (S.rv === rv) paintReview();
       toast((r && r.error) || "저장하지 못했습니다", 5000);
     });
@@ -1538,6 +1540,13 @@ async function reviewKey(k) {
   const pg = document.querySelector(`#pgBot [data-page="${(S.pane.page || 1) + 1}"]`);
   if (pg && !pg.disabled) { S.pane.page++; rv.i = 0; rv.busy = true; try { await S.pane.loadPage(); } finally { rv.busy = false; } return; }
   paintReview(); toast("마지막 건입니다 — [검토 마침]을 누르면 건수에 반영합니다", 4000);
+}
+// 검토하던 파일이 검사한 뒤에 바뀜: 검토를 멈추고 다시 검사할지 묻는다 (D-228)
+async function stopReview(rv, r) {
+  rv.stop = true;
+  if (S.rv === rv) { S.rv = null; if (S.sel === rv.fi) { S.pane.review = rv.was; await renderPane(); } }
+  const n = rv.hist.filter((h) => h.saved).length;
+  askRescan([r], "review", { tail: n ? `이번 검토에서 앞서 적은 맞음·오탐 ${fmt(n)}건은 파일 내용이 달라졌으면 적용되지 않습니다. ` : "" });
 }
 async function reviewUndo() {
   const rv = S.rv;
@@ -1560,6 +1569,7 @@ async function finishReview() {
   if (S.sel === rv.fi) S.pane.review = rv.was;          // 보던 거름으로
   if (n) toast("검토 결과를 반영하는 중…", 60000);
   await rv.q;
+  if (rv.stop) return;                                  // 검토하던 파일이 바뀌어 다시 검사할지 묻는 창이 떠 있음 (D-228)
   if (n) {
     const r = await call("review_done");
     if (!r || r.error) return toast((r && r.error) || "반영하지 못했습니다", 5000);
@@ -1661,6 +1671,34 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
   };
   return { html, bind, chosen };
 }
+// 덮어써도 내용이 남을 수 있는 곳 안내. kinds: 파일 번호 → ssd·hdd·network (암호화 보관도 원본을 덮어써 지우므로 짧은 안내를 둠, D-228)
+function wipeNote(list, kinds) {
+  const nNet = list.filter((f) => kinds.get(f.index) === "network").length, hasSsd = list.some((f) => kinds.get(f.index) === "ssd");
+  return `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+    + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
+    + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
+}
+async function pathKinds(files) {
+  let kinds = [];
+  try { kinds = (await call("path_kinds", files.map((f) => f.path))).kinds || []; } catch (_) { /* 모름 */ }
+  return new Map(files.map((f, i) => [f.index, kinds[i] || ""]));
+}
+// 검사한 뒤 바뀐 파일은 프로그램이 조치하지 않고 남겨 둔다 (D-228). 무엇이 남았는지 보여 주고 바로 다시 검사할 수 있게 한다
+const LEFT = { wipe: "지우지 않고", recycle: "휴지통으로 보내지 않고", keep: "예외로 표시하지 않고", false_positive: "예외로 표시하지 않고", review: "맞음·오탐을 적지 않고" };
+function askRescan(list, what, { lead = "", tail = "" } = {}) {
+  const n = list.length;
+  const names = list.slice(0, 50).map((x) => { const f = fileOf(x.index) || {}; return `<div class="tg still" title="${esc(f.path || x.name)}"><span class="tgname">${esc(x.name)}</span><span class="tgpath">${esc((f.path || "").slice(0, -x.name.length))}</span></div>`; }).join("");
+  openAct(`검사한 뒤에 바뀐 파일 ${fmt(n)}개`, `<p>${lead}아래 ${fmt(n)}개는 검사한 뒤에 바뀌어(크기나 고친 시각이 다름) <b>${LEFT[what]} 그대로 두었습니다.</b> 지금 내용에 어떤 개인정보가 있는지는 아직 검사하지 않았습니다.</p>
+    <div class="tgbox"><div class="tglist">${names}${n > 50 ? `<div class="tg still muted">그 밖에 ${fmt(n - 50)}개</div>` : ""}</div></div>
+    <p>${tail}다시 검사해 결과를 확인한 뒤 어떻게 할지 정하세요.</p>`, false, `다시 검사 (${fmt(n)}개)`, false, async () => {
+    toast("다시 검사하는 중…", 600000);
+    const files = list.map((x) => fileOf(x.index)).filter(Boolean);
+    const r = await call("act_files", files.map((f) => f.index), "rescan", "", files.map((f) => f.path));
+    if (r.error) return toast(r.error, 5000);
+    S.summary = r.summary; await refreshFiles(true); renderSummaryBar();
+    toast(`파일 ${fmt(n)}개를 다시 검사했습니다. 결과를 확인하세요`, 6000);
+  });
+}
 async function confirmAction(action, indices) {
   const files = indices.map((i) => fileOf(i)).filter(Boolean);
   if (!files.length) return;
@@ -1668,14 +1706,10 @@ async function confirmAction(action, indices) {
   const scanNo = S.scanNo;
   let warn = () => "", netIdx = new Set();
   if (action === "wipe" || action === "recycle") {
-    let kinds = [];
-    try { kinds = (await call("path_kinds", files.map((f) => f.path))).kinds || []; } catch (_) { /* 모름 */ }
-    files.forEach((f, i) => { if (kinds[i] === "network") netIdx.add(f.index); });
-    const ssd = new Set(files.filter((f, i) => kinds[i] === "ssd").map((f) => f.index));
+    const kinds = await pathKinds(files);
+    files.forEach((f) => { if (kinds.get(f.index) === "network") netIdx.add(f.index); });
     if (action === "wipe") {
-      warn = (list) => { const nNet = list.filter((f) => netIdx.has(f.index)).length, hasSsd = list.some((f) => ssd.has(f.index)); return `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
-        + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
-        + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`; };
+      warn = (list) => wipeNote(list, kinds);
     } else if (netIdx.size) {
       warn = () => `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
     }
@@ -1693,12 +1727,14 @@ async function confirmAction(action, indices) {
       if (!targets.length) return toast("고른 파일이 없습니다", 4000);
       const r = await call("act_files", targets.map((f) => f.index), action, reason, targets.map((f) => f.path));
       if (r.error) return toast(r.error, 5000);
-      const ok = r.results.filter((x) => x.ok).length, bad = r.results.filter((x) => !x.ok);
+      const ok = r.results.filter((x) => x.ok).length, moved = r.results.filter((x) => x.changed), bad = r.results.filter((x) => !x.ok && !x.changed);
       // 휴지통에서 건너뛴 네트워크 위치 파일은 선택을 남겨 두어 바로 [완전 삭제]·[암호화 보관]을 고를 수 있게 한다
       const skipped = action === "recycle" ? files.filter((f) => netIdx.has(f.index)) : [];
-      S.summary = r.summary; S.picked = new Set(skipped.map((f) => f.index));
+      S.summary = r.summary; S.picked = new Set(skipped.concat(moved).map((f) => f.index));
       await refreshFiles(true); renderSummaryBar();
       const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제나 암호화 보관을 고르세요)` : "";
+      if (moved.length) askRescan(moved, action, { lead: ok ? `고른 파일 가운데 ${fmt(ok)}개는 ${{ wipe: "완전 삭제했습니다", recycle: "휴지통으로 보냈습니다" }[action] || "예외로 표시했습니다"}. ` : "" });
+      if (moved.length && !bad.length && !skipMsg) return;
       toast((bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`) + skipMsg, skipped.length ? 9000 : 6000);
     });
   pick.bind();
@@ -1714,12 +1750,19 @@ const NOT_KEY = /[^\x20-\x7e]/;          // 자판의 영문·숫자·기호가 
 function confirmEncrypt(files) {
   let pwOk = false;
   const ready = () => { $("actOk").disabled = !pwOk || !pick.chosen().length; };
+  let kinds = new Map();
+  const note = () => {
+    const w = $("encWipe"), c = pick.chosen(), nNet = c.filter((f) => kinds.get(f.index) === "network").length; if (!w) return;
+    w.innerHTML = `${c.some((f) => kinds.get(f.index) === "ssd") ? "<b>SSD에 있는 파일이 있습니다.</b> 원본을 덮어써 지워도 SSD에는" : "원본을 덮어써 지워도 SSD에 있던 파일이면"} 이전 내용이 남을 수 있습니다. 장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+      + (nNet ? ` <b>네트워크 위치의 원본 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전에 내용이 남아 있을 수 있습니다.` : "");
+  };
   const pick = targetPicker(files, { onlyPii: true, onChange: (c) => {
-    $("actTitle").textContent = `암호화 보관 — ${fmt(c.length)}개 파일`;
+    $("actTitle").textContent = `암호화 보관 — ${fmt(c.length)}개 파일`; note();
     if (files.length > 1) $("actOk").textContent = `암호화 보관 (${fmt(c.length)}개)`;
     ready();
   } });
-  const body = `<p>${ACT.encrypt[1]}</p>${pick.html}
+  const body = `<p>${ACT.encrypt[1]}</p><div class="encpick">${pick.html}</div>
+    <p class="small" id="encWipe"></p>
     <label class="lbl" for="encPw">비밀번호 (8자 이상, 영문·숫자·특수문자 중 2종류 이상)</label>
     <div class="pwrow"><input type="password" id="encPw" autocomplete="new-password"><button type="button" class="btn sm" id="encShow" aria-pressed="false">비밀번호 보기</button></div>
     <label class="lbl" for="encPw2">비밀번호 확인</label>
@@ -1770,6 +1813,8 @@ function confirmEncrypt(files) {
     if (e.getModifierState) $("encCaps").hidden = !e.getModifierState("CapsLock");
   };
   pick.bind();
+  const box = $("encWipe");
+  pathKinds(files).then((k) => { kinds = k; if (box.isConnected) note(); });      // 저장 장치를 알아내는 동안 창을 기다리게 하지 않음
   setTimeout(() => $("encPw").focus(), 30);
 }
 // 암호화 보관 진행 창 (BACKLOG B-02): 뒤에서 도는 작업을 0.25초마다 확인한다
@@ -1827,6 +1872,7 @@ function fileName0(fi) { return (fileOf(fi) || {}).name || ""; }
 // 한 곳·한 파일의 같은 값은 확인 창 없이 바로 처리하고 [되돌리기]를 보여 줌. 넓은 범위(항목·열·모든 파일)는 대상을 보여 주고 확인 (D-201)
 async function markNow(fn, scope, fi, seq, reason = "") {
   const r = await call(fn, fi, seq, scope, reason);
+  if (r.changed) return askRescan([r], "review");
   if (r.error) return toast(r.error, 5000);
   S.summary = r.summary;
   await refreshFiles(true); renderSummaryBar();
