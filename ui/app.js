@@ -1392,6 +1392,7 @@ function openFirstFile() { const h = document.querySelector("#pane .fhead"); if 
 // 전체 발견 위치·결과 상세: 지금 쪽(S.pane.page)만 그림. 파일별로 묶으면 파일 20개씩, 아니면 100줄씩
 async function loadRows(fileIndex, all) {
   const byFile = all && S.byFile !== false;
+  const seq = S.rowSeq = (S.rowSeq || 0) + 1;   // 큰 파일의 목록이 늦게 와서 그새 고른 다른 파일의 화면을 덮지 않게 (D-225)
   let page = Math.max(1, S.pane.page || 1), r;
   for (let tries = 0; tries < 2; tries++) {
     r = byFile
@@ -1399,6 +1400,7 @@ async function loadRows(fileIndex, all) {
         "byfile", ALL_PER_FILE, (page - 1) * FILES_PER_PAGE, FILES_PER_PAGE)
       : await call("get_findings", fileIndex, S.pane.type, S.pane.grade, (page - 1) * ROWS_PER_PAGE, ROWS_PER_PAGE, S.pane.text, !!S.pane.group, S.pane.risk || "", S.pane.review || "",
         all ? "" : S.fileOrder === "risk" ? "risk" : "", 0);
+    if (seq !== S.rowSeq || !$("rows")) return;
     const units = byFile ? r.total_files || 0 : r.total, last = Math.max(1, Math.ceil(units / (byFile ? FILES_PER_PAGE : ROWS_PER_PAGE)));
     if (page <= last) break;
     page = last;                                // 조치·거름으로 줄어 지금 쪽이 비면 마지막 쪽으로
