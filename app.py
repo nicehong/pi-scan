@@ -11,6 +11,7 @@ if __name__ == "__main__":
 import json  # noqa: E402
 import os  # noqa: E402
 import platform  # noqa: E402
+import re  # noqa: E402
 import secrets  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
@@ -293,8 +294,14 @@ class Api:
         return {"ok": True, "summary": self._scanner.summary()}
 
     def forget_last_result(self):
+        """보관해 둔 결과와 지금 열려 있는 결과를 지운다. 검사한 파일과 답 기록(actions.json)은 그대로 둔다."""
+        if self._scanner.running or self._acting or self._enc_running() or self._tidy.running:
+            return {"error": "검사나 실행이 끝난 뒤 지울 수 있습니다."}
         self._flush_save()
         session_store.delete()
+        self._scanner.clear()
+        self._tidy.reset()
+        self._unsaved = False
         return {"ok": True}
 
     def close_warning(self):
@@ -779,7 +786,7 @@ class Api:
         return {"ok": True, "path": out}
 
     # ---------------------------------------------------------------- 정리하는 흐름 (D-258)
-    _TIDY = frozenset(("counts", "files", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "undo", "refresh", "check",
+    _TIDY = frozenset(("counts", "files", "ids", "hard", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "undo", "refresh", "check",
                        "recheck", "table", "row", "run_info", "run_notes", "run_start", "run_status", "run_stop", "done"))
 
     def tidy(self, what, *args):
@@ -1204,7 +1211,8 @@ class Api:
         return {"kinds": out, "shared": [i for i, m in zip(near, A.shared_before([paths[i] for i in near])) if m]}
 
     def _known(self, path):
-        return any(f["path"] == path for f in self._scanner.files)
+        """검사한 파일이거나 PI-Scan 이 만든 보관본인가 — 화면이 시키는 대로 아무 파일이나 열지 않는다."""
+        return any(f["path"] == path or (f.get("end") or {}).get("zip") == path for f in self._scanner.files)
 
     def open_file(self, path):
         if not self._known(path) or not os.path.exists(path):
@@ -1277,17 +1285,14 @@ def reveal_in_explorer(path: str):
 
 # ==================================================================== 데스크톱 모드
 def build_inline_ui() -> str:
-    """화면 파일(HTML·CSS·JS)을 한 문서로 합친다.
+    """화면 파일(HTML·CSS·JS)을 한 문서로 합친다. index.html 이 부르는 파일을 그 자리에 넣는다.
     pywebview 내장 웹서버를 거치지 않고 바로 띄워, 시작 직후 '인터넷 연결 없음' 페이지가 뜨는 문제를 없앤다 (D-28)."""
     def read(name):
         with open(os.path.join(UI_DIR, name), encoding="utf-8") as fh:
             return fh.read()
-    html = read("index.html")
-    html = html.replace('<link rel="icon" href="icon.svg">', "")
-    html = html.replace('<link rel="stylesheet" href="style.css">', "<style>\n" + read("style.css") + "\n</style>")
-    js = read("app.js").replace("</script", "<\\/script")
-    html = html.replace('<script src="app.js"></script>', "<script>\n" + js + "\n</script>")
-    return html
+    html = read("index.html").replace('<link rel="icon" href="icon.svg">', "")
+    html = re.sub(r'<link rel="stylesheet" href="([\w-]+\.css)">', lambda m: "<style>\n" + read(m[1]) + "\n</style>", html)
+    return re.sub(r'<script src="([\w-]+\.js)"></script>', lambda m: "<script>\n" + read(m[1]).replace("</script", "<\\/script") + "\n</script>", html)
 
 
 def _window_bg() -> str:
@@ -1302,7 +1307,7 @@ def _window_bg() -> str:
                 dark = winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
         except OSError:
             pass
-    return "#0B1622" if dark else "#F4F6F9"
+    return "#0E1116" if dark else "#F4F5F7"
 
 
 def run_desktop() -> bool:
@@ -1498,10 +1503,10 @@ def run_browser(port=0, open_browser=True):
     import webbrowser
     api = Api("browser")
     token = secrets.token_urlsafe(16)
-    files = {"/": "index.html", "/index.html": "index.html", "/style.css": "style.css", "/app.js": "app.js",
-             "/icon.svg": "icon.svg"}
     ctypes = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
               ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+    files = {"/" + n: n for n in os.listdir(UI_DIR) if os.path.splitext(n)[1] in ctypes}       # 화면 폴더에 있는 것만 준다
+    files["/"] = "index.html"
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):

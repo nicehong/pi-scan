@@ -110,7 +110,7 @@ class Tidy:
         c, plan = Counter(at), Counter(f["plan"] for f in files if f.get("plan"))
         planned = sum(1 for f, p in zip(files, at) if p == "todo" and f.get("plan"))
         un = [f for f, p in zip(files, at) if p == "unread" or self._decided(f)]
-        return {"files": len(files), "todo": c["todo"], "planned": planned, "unread": len(un), "fin": c["fin"], "none": c["none"], "empty": c["empty"],
+        return {"files": len(files), "found": sum(len(f["findings"]) for f in files), "todo": c["todo"], "planned": planned, "unread": len(un), "fin": c["fin"], "none": c["none"], "empty": c["empty"],
                 "unread_set": sum(1 for f in un if f.get("plan") or f.get("end")), "del": plan["del"], "lock": plan["lock"],
                 "stale": len(self.sc.stale), "undo": self._last()}
 
@@ -118,11 +118,23 @@ class Tidy:
         return {"id": self.hist[-1]["id"], "label": self.hist[-1]["label"]} if self.hist else None
 
     # ------------------------------------------------------------ 목록
-    def files(self, tab: str = "todo", sort: str = "risk", text: str = "", folder: str = "", offset: int = 0, limit: int = LIST) -> dict:
+    def _listed(self, tab: str, text: str = "", folder: str = "") -> list:
         files, at = self._places()
         t = (text or "").strip().lower()
-        L = [f for f, p in zip(files, at) if (p == tab or tab == "unread" and self._decided(f))
-             and (not t or t in f["path"].lower()) and (not folder or f["path"].startswith(folder))]
+        return [f for f, p in zip(files, at) if (p == tab or tab == "unread" and self._decided(f))
+                and (not t or t in f["path"].lower()) and (not folder or f["path"].startswith(folder))]
+
+    def ids(self, tab: str = "todo", text: str = "", folder: str = "") -> list:
+        """[모두 고르기]: 지금 거른 목록 전체의 파일 번호 (다른 쪽에 있는 것까지)."""
+        return [f["index"] for f in self._listed(tab, text, folder)]
+
+    def hard(self, indices) -> dict:
+        """고른 파일을 그대로 두기 전에 알릴 말 (암호화해야 하는 정보가 들어 있을 때)."""
+        return {"text": self._hard(self._pick(indices))}
+
+    def files(self, tab: str = "todo", sort: str = "risk", text: str = "", folder: str = "", offset: int = 0, limit: int = LIST) -> dict:
+        files, at = self._places()
+        L = self._listed(tab, text, folder)
         if tab == "todo":
             L.sort(key={"old": lambda f: (f.get("mtime_ns") or 0, f["path"]), "many": lambda f: (-f["total"], f["path"]),
                         "name": lambda f: (f["name"].lower(), f["path"])}.get(
@@ -130,6 +142,8 @@ class Tidy:
             self.order = [f["index"] for f in L]
         elif tab == "fin":
             L.sort(key=lambda f: (ended(f).get("at") or "", -f["index"]), reverse=True)
+        elif tab == "unread":                           # 까닭이 같은 것끼리 — 여러 개를 골라 한꺼번에 정하기 쉽게
+            L.sort(key=lambda f: (f["end"]["kind"] if self._decided(f) else R.unread(f)[0], f["path"]))
         out = {"tab": tab, "total": len(L), "offset": offset, "counts": self.counts(),
                "rows": [getattr(self, "_row_" + tab)(f) for f in L[offset: offset + limit]]}
         if tab == "todo":
@@ -174,6 +188,8 @@ class Tidy:
                  why=e.get("why") or "", rest=e.get("rest") or "", vault=bool(e.get("vault")), ran=self._ran(f))
         if w == "encrypt" and e.get("zip"):
             d["name"] = os.path.basename(e["zip"])
+        spot = e.get("zip") if w == "encrypt" and not e.get("vault") else f["path"] if w in ("encrypt", "fix") else ""
+        d["spot"] = spot if spot and os.path.isabs(spot) else ""              # [위치 열기]로 열 수 있는 것 (옛 결과에는 보관본의 이름만 있다)
         if not d["ran"]:
             d["ans"] = "검사하지 못함" if e.get("unread") else R.answers_text(*self._said(f, e)) or "새 검사에서는 다시 읽지 않음"
         return d
@@ -230,9 +246,11 @@ class Tidy:
         grades = Counter(x["grade"] for x in rows)
         d = dict(self._base(f), place=at, n=f["total"] + f.get("fp_count", 0), listed=len(rows), docs=f.get("docs") or 0, hit=v.docs, only=only,
                  grades=[{"g": g, "n": grades[g]} for g in ("sure", "likely", "suspect") if grades[g]], left=sum(1 for x in rows if x["grade"] == "suspect" and not R.said(x)),
+                 firm=sum(1 for x in rows if x["grade"] != "suspect" and R.said(x) != "no"),
                  pos=n, of=of, prev=prev, next=nx, groups=v.rows_view(rows, opened, q.get("show"), offset, sel), n_groups=len(v.groups), offset=offset,
                  ask=key if key and v.group(key) else "", sel=sel, opened=sorted(opened), hard=self._hard([f]), stale=f["index"] in self.sc.stale, notes=self._notes(f),
-                 unseen_total=0, undo=self._last(), sig=f"{len(rows)}/{f.get('mtime_ns')}/{f.get('rescanned')}")
+                 unseen_total=0, undo=self._last(), counts=self.counts(), sig=f"{len(rows)}/{f.get('mtime_ns')}/{f.get('rescanned')}")
+        d["unseen_total"] = len(rows) - sum(g["n"] - g["unseen"] for g in d["groups"])         # 화면에 나올 수 있는 것보다 많은 것
         d["card"] = self._card(f, v, sel, d["ask"])
         if not open_:
             e = ended(f)
@@ -789,7 +807,7 @@ class Tidy:
                 "tags": [{"id": t, "n": n} for t, n in d["tags"].most_common()], "n_files": len(d["files"]),
                 "files": [{"i": i, "name": n, "n": c} for i, n, c in sorted(d["files"], key=lambda a: -a[2])[:300]],
                 "yet": sum(yet.values()), "yet_files": len(yet), "yet_sure": sure,
-                "yet_list": [{"name": self.sc.files[i]["name"], "n": n} for i, n in yet.most_common(8)], "undo": self._last()}
+                "yet_list": [{"name": self.sc.files[i]["name"], "n": n} for i, n in yet.most_common(8)], "undo": self._last(), "counts": self.counts()}
 
     def _cell(self, r: int, group: bool) -> dict:
         f, s = self.sc.files[r >> 32], r & 0xFFFFFFFF

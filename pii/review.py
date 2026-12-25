@@ -172,11 +172,11 @@ class FileView:
     def ask(self, rows, key: str = "", after=None, skip=()) -> tuple:
         """아직 답하지 않은 '의심' 가운데 다음에 물을 것: (묶음 열쇠, 고를 검출 번호 또는 None).
         3건까지는 하나씩, 그보다 많으면 묶어서 묻는다. 하나에 답한 뒤(after)에는 같은 묶음의 다음 것으로 간다."""
-        skip = set(skip)
+        skip = set(skip)                                 # 넘어간 값의 번호, 통째로 넘어간 묶음의 열쇠
 
         def wait(item):
             return item[1][0] not in skip and not self.answer_of(rows, item)
-        todo = [g for g in self.groups if g.doubt and any(map(wait, g.items))]
+        todo = [g for g in self.groups if g.doubt and g.key not in skip and any(map(wait, g.items))]
         if not todo:
             return "", None
         g = next((g for g in todo if g.key == key), todo[0])

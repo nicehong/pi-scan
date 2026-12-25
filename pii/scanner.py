@@ -2229,6 +2229,13 @@ class Scanner:
                 "unreadable_dirs": list(self.unreadable_dirs), "started_at": self.started_at,
                 "finished_at": self.finished_at, "elapsed": round(self._elapsed(), 2)}
 
+    def clear(self):
+        """열려 있는 결과를 비운다 ([지난 결과 지우기]). 검사한 파일과 답 기록은 건드리지 않는다."""
+        if self.running:
+            raise RuntimeError("검사 중에는 결과를 지울 수 없습니다")
+        self._reset()
+        self._gen += 1
+
     def restore(self, data: dict):
         """보관해 둔 결과를 연다. 이후 조치·오탐·[검출 값 보기]는 지금 결과처럼 동작한다(파일이 바뀌었으면 값 보기 거부)."""
         if self.running:
