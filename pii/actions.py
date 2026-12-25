@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import getpass
 import hashlib
@@ -64,8 +65,37 @@ class CannotRead(ActionError):
     """답 기록이 있는데 지금 읽을 수 없음. 비었다고 보고 저장하면 기록이 모두 없어지므로 저장하지 않는다 (D-250)."""
 
 
+_held: dict = {}          # together() 안에서 함께 고치는 중인 답 기록 {스레드 번호: [기록 또는 None, 고쳤는가]}
+
+
+@contextlib.contextmanager
+def together():
+    """안에서 적는 여러 답을 끝날 때 한 번만 저장한다 — 파일 수백 개에 한꺼번에 답할 때. 다른 스레드의 답은 끝날 때까지 기다린다."""
+    me = threading.get_ident()
+    with _lock:
+        if me in _held:
+            yield
+            return
+        box = _held[me] = [None, False]
+        try:
+            yield
+        finally:
+            del _held[me]
+            if box[1]:
+                save(box[0])
+
+
 def load() -> dict:
     """답 기록 전체. 파일이 없을 때만 빈 기록이고, 지금 읽을 수 없으면 CannotRead. 깨졌으면 이름을 바꿔 두고 새로 시작한다."""
+    box = _held.get(threading.get_ident())
+    if box is None:
+        return _read()
+    if box[0] is None:
+        box[0] = _read()
+    return {k: v[:] if type(v) is list else v for k, v in box[0].items()}      # 고치기 전 기록(snapshot)이 함께 바뀌지 않게
+
+
+def _read() -> dict:
     p = _path()
     try:
         raw = patiently(read_bytes, p)
@@ -94,6 +124,10 @@ def _peek() -> dict:
 
 
 def save(d: dict):
+    box = _held.get(threading.get_ident())
+    if box is not None:
+        box[:] = d, True
+        return
     from .settings import write_private
     write_private(_path(), json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8"))   # 600, 원자적 (D-123 ⑤)
 
@@ -447,14 +481,15 @@ def _loc_detail(type_id, items, reason):
 _LOC_KINDS = {"fp": "locations", "ok": "ok_locations", "": "no_locations"}
 
 
-def answer_locations(path: str, items: list, verdict: str, reason: str = "", seen: dict = None) -> dict:
+def answer_locations(path: str, items: list, verdict: str | None, reason: str = "", seen: dict = None) -> dict:
     """이 파일의 여러 자리에 같은 답을 적는다: fp 오탐 / ok 개인정보 맞음 / 빈 글자 답하지 않은 것으로 (D-84·D-127·D-257).
+    None 이면 그 자리의 그 값에 한 답을 지우기만 한다 — 빈 글자는 열·항목의 넓은 답이 걸리지 않게 '답하지 않음'을 적어 두는 것.
     items: [(type_id, location, masked[, vh]), ...]. 값 지문(vh)이 있으면 그 자리의 그 값에만 걸린다 — 한 문단에 이름이 여럿이면
     자리만으로는 가를 수 없다. 없으면 그 자리의 그 항목 모두. 같은 자리의 다른 답은 지운다(판단을 바꿈).
     원본 지문 계산·저장·이력은 한 번."""
     if not items:
         return {"ok": True}
-    kind = _LOC_KINDS[verdict]
+    kind = _LOC_KINDS[verdict] if verdict is not None else None
     size, sha = _seen_sha(path, seen)
     want = {(t, loc, vh[0] if vh else ""): masked for t, loc, masked, *vh in items}
     with _lock:
@@ -470,14 +505,15 @@ def answer_locations(path: str, items: list, verdict: str, reason: str = "", see
                     continue
                 keep.append(x)
             d[k] = keep
-        d[kind] += [{"sha": sha, "size": size, "path": path, "type_id": t, "location": loc, **({"vh": vh} if vh else {}),
-                     "masked": masked, "reason": reason, "at": _now(), "user": _user()}
-                    for (t, loc, vh), masked in want.items() if (t, loc, vh) not in have]
+        if kind:
+            d[kind] += [{"sha": sha, "size": size, "path": path, "type_id": t, "location": loc, **({"vh": vh} if vh else {}),
+                         "masked": masked, "reason": reason, "at": _now(), "user": _user()}
+                        for (t, loc, vh), masked in want.items() if (t, loc, vh) not in have]
         by_type: dict = {}
         for t, loc, m, *_ in items:
             by_type.setdefault(t, []).append((loc, m))
         for t, its in by_type.items():
-            _history(d, {"fp": "fp_location", "ok": "ok_location", "": "no_location"}[verdict], path, detail=_loc_detail(t, its, reason),
+            _history(d, {"fp": "fp_location", "ok": "ok_location"}.get(verdict, "no_location"), path, detail=_loc_detail(t, its, reason),
                      of=(size, sha))
         save(d)
     return {"ok": True}
@@ -1254,14 +1290,15 @@ def encrypt_enabled() -> bool:
 
 
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
-                  progress=None, cancel=None, enter_wipe=None, leave_wipe=None) -> list:
+                  progress=None, cancel=None, enter_wipe=None, leave_wipe=None, on_result=None) -> list:
     """AES-256 암호 zip으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
     zip을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
 
-    progress(info): 진행 알림 — {"stage", "stage_label", "name", "done", "total", "files_done", "files_total"}.
+    progress(info): 진행 알림 — {"stage", "stage_label", "name", "path", "done", "total", "files_done", "files_total"}.
       done/total은 바이트 기준 작업량(압축 + 검증 + 원본 다시 확인 + 원본 삭제 = 파일 크기의 4배, steps=4)이다 (BACKLOG B-02, D-123).
     cancel(): True를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
+    on_result(r): 파일 하나가 끝날 때마다 그 결과를 바로 알린다.
     반환(paths 와 같은 차례): [{"path", "ok", "zip"|"error", "cancelled"?, "shared"?}] — shared: 원본 내용이 남은 다른 파일 (D-239)"""
     if not encrypt_enabled():
         raise ActionError(ENCRYPT_OFF_MSG)
@@ -1277,15 +1314,15 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
     # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123에서 '다시 확인' 추가)
     st = {"done": 0, "total": 4 * sum(sizes.values()), "steps": 4, "files_done": 0, "files_total": len(paths),
-          "stage": "compress", "name": ""}
+          "stage": "compress", "name": "", "path": ""}
     last = [0.0]
 
-    def report(stage=None, name=None, add=0, force=False, files=0):
+    def report(stage=None, path=None, add=0, force=False, files=0):
         st["files_done"] += files
         if stage:
             st["stage"] = stage
-        if name is not None:
-            st["name"] = name
+        if path is not None:
+            st["path"], st["name"] = path, os.path.basename(path)
         st["done"] = min(st["total"], st["done"] + add)
         now = time.monotonic()
         if progress and (force or now - last[0] >= 0.1):
@@ -1298,11 +1335,16 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
 
     groups = [list(paths)] if bundle else [[p] for p in paths]
     results = []
+
+    def add(r):
+        results.append(r)
+        if on_result:
+            on_result(r)
     cancelled = False
     for group in groups:
         if cancelled:
             for p in group:
-                results.append({"path": p, "ok": False, "cancelled": True, "error": "취소해 암호화하지 않았습니다"})
+                add({"path": p, "ok": False, "cancelled": True, "error": "취소해 암호화하지 않았습니다"})
             continue
         first = group[0]
         folder = os.path.dirname(os.path.abspath(first))
@@ -1325,7 +1367,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                         arc = f"{stem}({k}){ext}"
                         k += 1
                     names[p] = arc
-                    report("compress", os.path.basename(p), force=True)
+                    report("compress", p, force=True)
                     # 원본을 한 번만 읽으며 압축과 지문 계산을 함께 한다
                     zi = z.zipinfo_cls.from_file(long_path(p), arc)
                     zi.compress_type = pyzipper.ZIP_DEFLATED
@@ -1347,7 +1389,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             with pyzipper.AESZipFile(long_path(out)) as z:
                 z.setpassword(pw)
                 for p, arc in names.items():
-                    report("verify", os.path.basename(p), force=True)
+                    report("verify", p, force=True)
                     h = hashlib.sha256()
                     with z.open(arc) as fh:
                         while True:
@@ -1378,7 +1420,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 r = {"path": p, "ok": False, "error": err}
                 if word == "취소":
                     r["cancelled"] = True
-                results.append(r)
+                add(r)
                 log_action("encrypt", p, word, err)
             st["files_done"] += len(group)
             report(force=True)
@@ -1394,13 +1436,13 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             cancelled = True
             st["done"] = start_done + 4 * sum(sizes[p] for p in group)
             for p in group:
-                results.append({"path": p, "ok": False, "cancelled": True, "error": "취소해 원본을 지우지 않았습니다"})
+                add({"path": p, "ok": False, "cancelled": True, "error": "취소해 원본을 지우지 않았습니다"})
                 log_action("encrypt", p, "취소", "검증까지 마쳤으나 원본 삭제 전에 취소 — 원본 그대로, 암호 압축 파일은 지움")
             st["files_done"] += len(group)
             report(force=True)
             continue
         try:
-            wipe_group(group, out, digests, marks, report, real, results, reason)
+            wipe_group(group, out, digests, marks, report, real, add, reason)
         finally:
             if leave_wipe:
                 leave_wipe()
@@ -1409,10 +1451,10 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     return settle_shared(sorted(results, key=lambda r: asked[r["path"]]))
 
 
-def wipe_group(group, out, digests, marks, report, real, results, reason):
+def wipe_group(group, out, digests, marks, report, real, add, reason):
     """검증한 묶음의 원본을 지운다 — 파일마다 지우기 직전에 원본이 그대로인지 다시 확인 (D-123)."""
     for p in group:
-        report("wipe", os.path.basename(p), force=True)
+        report("wipe", p, force=True)
         try:
             w = wipe_file(p, on_bytes=lambda n: report(add=n), expect=dict(marks[p], sha256=digests[p]),
                           on_check=lambda n: report(add=n))
@@ -1420,12 +1462,12 @@ def wipe_group(group, out, digests, marks, report, real, results, reason):
                 report(add=1)
             log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
                        + (" (네트워크 위치)" if is_network_path(os.path.dirname(out)) else ""))
-            results.append(dict(w, path=p, zip=out))
+            add(dict(w, path=p, zip=out))
         except OriginalChanged as e:
             log_action("encrypt", p, "보류", f"{e} — 암호 압축 파일 {os.path.basename(out)} 에는 바뀌기 전 내용이 있음")
-            results.append({"path": p, "ok": False, "zip": out, "changed": True,
-                            "error": f"{e}. 암호 압축 파일에는 바뀌기 전 내용이 남아 있습니다"})
+            add({"path": p, "ok": False, "zip": out, "changed": True,
+                 "error": f"{e}. 암호 압축 파일에는 바뀌기 전 내용이 남아 있습니다"})
         except ActionError as e:
             log_action("encrypt", p, "일부 완료", f"암호 압축은 만들었으나 원본 삭제 실패: {e}")
-            results.append({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
+            add({"path": p, "ok": False, "zip": out, "error": f"암호 압축은 만들었지만 원본을 지우지 못했습니다: {e}"})
         report(files=1, force=True)

@@ -287,6 +287,16 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["mtime"] = st.st_mtime
         res["mtime_ns"] = st.st_mtime_ns          # 바뀌지 않은 파일 판단(D-60)
         res["exc_sig"] = exc_sig(exc, st.st_size)
+        # 파일 단위 예외(보관 근거 있음·파일 전체 오탐·직접 확인함): 내용이 그대로면 검사하지 않고 '예외'로 둔다 — 읽지 못하는 파일도 먼저 (D-258)
+        for x in (of_size(exc, st.st_size).get("files") or ()) if st.st_size else ():
+            if x["sha"] == sha.get():
+                from .actions import FILE_STATUS_LABEL
+                res["status"] = "excepted"
+                res["exception"] = x["status"]
+                res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
+                res["reason"] = x.get("reason") or ""
+                res["sha"] = x["sha"]
+                return _with_worker_meta(_finish(res, t0), settings)
         video = ext in VIDEO_EXT
         if video:
             base = os.path.splitext(long_path(path))[0]
@@ -306,16 +316,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if st.st_size == 0:
             res["message"] = "빈 파일 (0바이트)"
             return _with_worker_meta(_finish(res, t0), settings)
-        # 파일 단위 예외(보관 근거 있음·파일 전체 오탐): 내용이 그대로면 검사하지 않고 '예외'로 둔다
-        for x in of_size(exc, st.st_size).get("files") or ():
-            if x["sha"] == sha.get():
-                from .actions import FILE_STATUS_LABEL
-                res["status"] = "excepted"
-                res["exception"] = x["status"]
-                res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
-                res["reason"] = x.get("reason") or ""
-                res["sha"] = x["sha"]
-                return _with_worker_meta(_finish(res, t0), settings)
         src_path = long_path(path)
         reason = check_protected(src_path, ext) if ext in SUPPORTED_EXT else None
         # 확장자 변조·모르는 확장자 (D-149 ①): 확장자와 내용이 다르다고만 나온 파일(DRM 제품 표시 없음), 목록에 없는 확장자,

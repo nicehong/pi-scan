@@ -143,7 +143,7 @@ def _types_by_record(rows) -> dict:
 def pii_file(res: dict, rows: dict, need: int):
     """개인정보파일 가능성 (법 제2조제4호): 표 형식에서 같은 항목이 일정 행 이상 되풀이. rows: {항목: 그 항목이 나온 행 수} —
     답을 고칠 때 파일을 다시 읽지 않고 다시 정할 수 있게 결과에도 적어 둔다."""
-    if rows:
+    if rows or "type_rows" in res:
         res["type_rows"] = dict(rows)
     hit = sorted((t for t, n in rows.items() if n >= need), key=lambda t: (-rows[t], _ORDER[t]))      # 실행마다 차례가 달라지지 않게
     res["is_pii_file"] = bool(hit)
@@ -202,7 +202,7 @@ def reapply(res: dict, exc: dict, sha: Callable[[], str], need_rows: int = 10) -
         spent = new["elapsed"]
         _finish(new, 0, cases=False)
         new["elapsed"] = spent
-    if exact and "exc_sig" in new:                      # 정확하지 않으면 옛 지문 그대로 — 다음 검사가 다시 쓰지 않고 새로 읽게
+    if "exc_sig" in new and all_listed(res):            # 줄로 적지 않은 검출이 있으면 옛 지문 그대로 — 다음 검사가 새로 읽게
         new["exc_sig"] = exc_sig(exc, res["size"])
     if new.get("zparts") and not (same and all_listed(res)):
         del new["zparts"]                               # 나눠 검사한 부분의 보관본(D-137)은 옛 답으로 센 것 — 다음 검사에서 처음부터
