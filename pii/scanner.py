@@ -1040,7 +1040,7 @@ def _track_id(state: list, seg) -> None:
     state[1] = id_talk(seg.text)
 
 
-BARE13_SHAPE = re.compile(r"(?<!\d)\d{13}(?!\d)")
+BARE13_SHAPE = re.compile(r"(?<!\d)\d{6}\s{0,2}\d{7}(?!\d)")
 _PLATE_CASE = re.compile(r"(\d\d)([가-힣])\*\*\d\d")
 CASE_MIN = 5                # 이 건수 이상이고
 CASE_SHARE = 0.8            # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록

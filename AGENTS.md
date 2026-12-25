@@ -63,7 +63,7 @@
 ```bash
 python tests/parallel.py                              # 전체를 나눠 함께(리눅스 4코어 약 4분) — 빌드 전에는 이것, build.bat 도 같음 (D-206)
 python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-24 기준 842개, 건너뜀은 환경에 따라 3~5개 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (802개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-25 기준 908개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```

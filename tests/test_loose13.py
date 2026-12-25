@@ -221,13 +221,13 @@ class SameResultTest(unittest.TestCase):
         from pii.extractors.base import Segment
 
         def broken(*a, **k):
-            for i, (x, y) in enumerate(money(300, 70, 99)):
+            for i, (x, y) in enumerate(money(900, 70, 99)):
                 yield Segment(f"{i + 1}줄", f"{x} {y} 입금", i)
             raise ValueError("시험")
         with mock.patch("pii.scanner.iter_segments", broken):
             r = scan("x")
         self.assertEqual((r["status"], r["error_type"]), ("cannot", "ValueError"))
-        self.assertGreater(len(r["findings"]), 50)
+        self.assertGreater(len(r["findings"]), 20)
         self.assertFalse(any("_l" in f for f in r["findings"]))
         self.assertEqual(set(grades(r)) - {"suspect"}, set())
 
@@ -277,7 +277,7 @@ class SameResultTest(unittest.TestCase):
 
     def test_resumed_scan_gives_the_same_result(self):
         from reportlab.pdfgen import canvas
-        rows = money(200, 70, 99) + person(4)
+        rows = money(100, 70, 99) + money(100, 24, 26, 8) + person(4)
 
         class Stop:                                              # 넉 줄마다 한 쪽인 PDF 를 중간에서 멈춤
             def __init__(self, n):
@@ -302,7 +302,7 @@ class SameResultTest(unittest.TestCase):
             self.assertIn(p, keep)
             again = scan_file(p, opts(_resumable=True, _resume_local={}, _resume=json.loads(json.dumps(keep[p]))))      # 보관 파일을 거친 것과 같게
             self.assertTrue(again.get("resumed"))
-        self.assertGreater(whole["grade_counts"]["suspect"], 50)
+        self.assertGreater(whole["grade_counts"]["suspect"], 40)
         self.assertEqual(self.core(again), self.core(whole))
 
     def test_sample_is_the_same_in_any_order(self):

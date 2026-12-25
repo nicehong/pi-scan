@@ -11,7 +11,7 @@ from .settings import GRADE_ORDER, resource_dir
 IDENTIFIER_CATS = {"A", "B", "C"}
 RAISE = {"suspect": "likely", "likely": "sure", "sure": "sure"}
 KCD = re.compile(r"(?<![A-Za-z0-9])[A-Z]\d{2}(?:\.\d{1,2})?(?![A-Za-z0-9])")
-_is_korean_name = None
+_name_shaped = None
 _SENS_MEMO: tuple = (None, None, ())
 _SENS_BY_KEY: dict = {}
 
@@ -115,10 +115,10 @@ def _compile_sensitive(dictionary: dict[str, list[str]]):
 def _keyword_hits_low(text: str, low: str, w: str, ascii_alnum: bool, spans, places=()) -> bool:
     """키워드가 검출값(성명 등) 범위와 겹치거나 독립된 세 글자 이름의 일부이면 인정하지 않는다.
     예: 이름 '홍채원' 안의 '홍채'(생체특징) — DECISIONS D-17"""
-    global _is_korean_name
-    if _is_korean_name is None:
-        from .detectors import is_korean_name as _fn
-        _is_korean_name = _fn
+    global _name_shaped
+    if _name_shaped is None:
+        from .detectors import name_shaped as _fn
+        _name_shaped = _fn
     start = 0
     wlen = len(w)
     tlen = len(text)
@@ -144,7 +144,7 @@ def _keyword_hits_low(text: str, low: str, w: str, ascii_alnum: bool, spans, pla
         while b < tlen and "가" <= text[b] <= "힣":
             b += 1
         token = text[a:b]
-        if token != text[i:j] and len(token) == 3 and _is_korean_name(token):
+        if token != text[i:j] and len(token) == 3 and _name_shaped(token):
             continue
         return True
 
