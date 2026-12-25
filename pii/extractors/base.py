@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import codecs
+import errno
 import io
 import os
 import re
@@ -13,6 +14,22 @@ from ..labels import join_labels
 
 class CannotScan(Exception):
     """오류로 멈추지 않고 '검사 못함(사유)'로 기록할 때 쓴다."""
+
+
+NO_SPACE = "임시 폴더가 있는 디스크에 남은 공간이 없어"
+
+
+def no_space(e: BaseException) -> bool:
+    """디스크가 가득 차서 난 오류인지 (리눅스 ENOSPC·EDQUOT, Windows 39·112) — '손상된 파일'과 구분한다 (D-254)"""
+    return isinstance(e, OSError) and (e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+                                       or getattr(e, "winerror", None) in (39, 112))
+
+
+def fail_text(e: BaseException, verb: str = "읽지 못함") -> str:
+    """압축·첨부 안의 파일 하나를 읽다가 난 오류를 결과에 적을 까닭으로"""
+    if isinstance(e, CannotScan):
+        return str(e)
+    return f"{NO_SPACE} {verb}" if no_space(e) else f"{verb} ({type(e).__name__})"
 
 
 class EncryptedArchive(CannotScan):

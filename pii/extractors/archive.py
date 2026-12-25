@@ -25,7 +25,7 @@ import logging
 
 log = logging.getLogger("pi-scan")
 
-from .base import CannotScan, EncryptedArchive, MemPath, resume_marker, source, unread_mark, unread_prefix
+from .base import CannotScan, EncryptedArchive, MemPath, fail_text, resume_marker, source, unread_mark, unread_prefix
 
 MAX_MEMBERS = 20000
 MAX_ALL_MEMBERS = 100_000          # 중첩 압축·메일 첨부 전체에서 꺼내는 파일 수 상한 (D-167 — 같은 안쪽 zip 을 여러 번 넣은 증폭 방지)
@@ -48,6 +48,11 @@ def member_name(info: zipfile.ZipInfo) -> str:
         return info.filename.encode("cp437").decode("cp949")
     except (UnicodeEncodeError, UnicodeDecodeError):
         return info.filename
+
+
+def inner_ext(name: str) -> str:
+    """안의 파일의 확장자. 이름 끝의 점과 빈칸은 Windows 가 없는 것으로 치는 글자 — '명부.csv.' 도 csv (D-254)"""
+    return os.path.splitext(name.rstrip(". "))[1].lower()
 
 
 def _names(path: str) -> int:
@@ -163,8 +168,6 @@ def relabel(seg, k: int, root: bool, state: dict, ext: str):
     return seg
 
 
-
-
 def reveal_pick(settings: dict, depth: int, prefix: str, inner: str, ext: str):
     """[검출 값 보기]에서 압축 안의 압축을 다시 읽을 때 (D-130): 검출 위치(settings['_reveal_loc'])로 가는 길에 있는
     파일만 읽고, 그 파일이 PDF면 그 쪽만 읽는다. 전에는 안쪽 압축 전체(모든 쪽 글자 인식)를 다시 읽어 수 분 걸렸다.
@@ -195,7 +198,7 @@ def extract_archive(path: str, settings: dict, prefix: str = "", depth: int = 0,
 
 
 def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, state: dict = None):
-    from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext
+    from . import ARCHIVE_EXT, EXTRACTORS, VIDEO_EXT, allowed_ext, pieces
     from .protect import check_protected
     from .sniff import JAR_SCAN_EXT, can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -230,7 +233,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
         zf = zipfile.ZipFile(source(path))
     except (zipfile.BadZipFile, OSError) as e:
         raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
-    from ..tempfiles import make_dir
+    from ..tempfiles import make_dir, wipe_dir
     tmpdir = make_dir()                          # 주인 프로세스 번호를 적어 둠 — 강제 종료로 남으면 다음 실행 때 지움 (D-103)
     try:
         infos = [i for i in zf.infolist() if not i.is_dir()]
@@ -238,6 +241,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             raise CannotScan(f"압축 안의 파일이 너무 많음 ({len(infos):,}개, 상한 {MAX_MEMBERS:,}개)")
         if infos and all(i.flag_bits & 0x1 for i in infos):
             raise EncryptedArchive("암호가 걸린 압축 파일 (암호화 보관한 파일일 수 있음)")
+        parts = pieces.find(map(member_name, infos))
         prog = settings.get("_progress")
         n_mine = len(infos) if only is None else len([k for k in range(len(infos)) if k in only])
         pos = -1
@@ -260,7 +264,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 if stats is not None and report is not None:
                     stats.setdefault("marks", []).append((k, len(report)))   # 이 파일부터의 건너뜀 기록 시작 위치
             inner = member_name(info)
-            ext = os.path.splitext(inner)[1].lower()
+            ext = inner_ext(inner)
             if jar and ext not in JAR_SCAN_EXT:
                 continue                                 # jar 안의 .class·라이브러리 등은 건너뜀 (D-154)
             nested = ext in ARCHIVE_EXT
@@ -269,6 +273,11 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 continue                                 # [검출 값 보기]: 검출 위치로 가는 길이 아닌 파일 (D-130)
             if pick:
                 inner_settings = dict(inner_settings, **pick)
+            if inner in parts:                               # 여러 조각으로 나눈 압축: 묶음마다 한 번만 알림 (D-254)
+                lead, count = parts[inner]
+                if lead == inner:
+                    note(inner, pieces.why(inner, count))
+                continue
             probe = False
             if ext not in EXTRACTORS and not nested:
                 if ext in VIDEO_EXT:
@@ -310,6 +319,9 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 real = None
                 if not jar and info.file_size:
                     tmp, real = member_kind(tmp, ext, settings)      # 안의 파일도 내용으로 형식 판별 (D-154)
+                if pieces.is_piece(inner) and not pieces.is_whole(tmp, real):
+                    note(inner, pieces.LONE)
+                    continue
                 if real:
                     if real not in allow:
                         note(inner, f"{member_note(real)} — 설정 › 파일 형식에서 끈 형식")
@@ -346,7 +358,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             except Exception as e:                   # 깨진 문서는 어떤 오류든 낼 수 있음 — 그 파일만 건너뛰고 나머지는 끝까지 (D-248)
                 if not read_any:
                     state["scanned"] = done0            # 읽지 못한 파일은 세지 않음 — 하나도 읽지 못한 압축이 '이상 없음'이 되지 않게
-                note(inner, str(e) if isinstance(e, CannotScan) else f"꺼내지 못함 ({type(e).__name__})")
+                note(inner, fail_text(e, "꺼내지 못함"))
             finally:
                 unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):
@@ -358,4 +370,4 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
     finally:
         zf.close()
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        wipe_dir(tmpdir)

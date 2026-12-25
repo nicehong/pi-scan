@@ -203,15 +203,9 @@ def real_copy(path: str, real: str) -> tuple:
 
 
 def drop_copy(d: Optional[str]) -> None:
-    if not d:
-        return
-    import shutil
-    from .archive import _shred
-    from ..tempfiles import OWNER
-    for n in os.listdir(d) if os.path.isdir(d) else []:
-        if n != OWNER:
-            _shred(os.path.join(d, n))
-    shutil.rmtree(d, ignore_errors=True)
+    if d:
+        from ..tempfiles import wipe_dir
+        wipe_dir(d)
 
 
 # ------------------------------------------------------------------ 압축·메일 첨부 안의 파일 (D-154)

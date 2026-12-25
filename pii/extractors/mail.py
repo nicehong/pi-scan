@@ -10,9 +10,8 @@ from __future__ import annotations
 import os
 import re
 import secrets
-import shutil
 
-from .base import CannotScan, MemPath, Segment, open_rb, source, unread_mark, unread_prefix
+from .base import CannotScan, MemPath, Segment, fail_text, open_rb, source, unread_mark, unread_prefix
 
 SEP = " › "
 MAX_ATTACH = 200
@@ -53,8 +52,8 @@ def _body_segments(text: str, html: str, rid_start: int):
 def _attachments(items, settings: dict, rid_start: int):
     """items: [(이름, 바이트)] → 안의 문서 레코드. 지원하지 않거나 꺼 둔 형식은 건너뛰고 사유를 남긴다."""
     settings = dict(settings, _resumable=False, _resume_ck=None)   # 첨부 안의 PDF·동영상은 '여기까지 끝남'을 남기지 않음 (D-109)
-    from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext
-    from .archive import MAX_DEPTH, _shred, extract_archive, hinted_ext, on_disk
+    from . import ARCHIVE_EXT, EXTRACTORS, allowed_ext, pieces
+    from .archive import MAX_DEPTH, _shred, extract_archive, hinted_ext, inner_ext, on_disk
     from .protect import check_protected
     from .sniff import can_probe, member_kind, member_note
     report = settings.get("_zip_report")
@@ -66,7 +65,11 @@ def _attachments(items, settings: dict, rid_start: int):
         if report is not None:
             report.append((f"첨부 '{name}'", why))
 
-    from ..tempfiles import make_dir
+    def base_name(n, name):
+        return os.path.basename((name or "").replace("\\", "/")) or f"첨부{n + 1}"
+
+    parts = pieces.find(base_name(n, name) for n, (name, _) in enumerate(items)) if ".zip" in allow else {}
+    from ..tempfiles import make_dir, wipe_dir
     tmpdir = make_dir()                          # 주인 프로세스 번호를 적어 둠 — 강제 종료로 남으면 다음 실행 때 지움 (D-103)
     try:
         only = settings.get("_mail_attach")          # [검출 값 보기]: 그 첨부만 다시 읽음 (D-95)
@@ -76,8 +79,12 @@ def _attachments(items, settings: dict, rid_start: int):
             if n >= MAX_ATTACH:
                 note(name, f"첨부가 {MAX_ATTACH}개를 넘어 나머지는 검사하지 않음")
                 break
-            name = os.path.basename((name or "").replace("\\", "/")) or f"첨부{n + 1}"
-            ext = os.path.splitext(name)[1].lower()
+            name = base_name(n, name)
+            ext = inner_ext(name)
+            if name in parts:                        # 여러 조각으로 나눈 압축: 묶음마다 한 번만 알림 (D-254)
+                if parts[name][0] == name:
+                    note(name, pieces.why(name, parts[name][1]))
+                continue
             probe = ext not in EXTRACTORS and ext not in ARCHIVE_EXT
             if probe and not can_probe(ext, settings):
                 continue
@@ -97,6 +104,9 @@ def _attachments(items, settings: dict, rid_start: int):
                 real = None
                 if data:
                     tmp, real = member_kind(tmp, ext, settings)      # 첨부도 내용으로 형식 판별 (D-154)
+                if pieces.is_piece(name) and ".zip" in allow and not pieces.is_whole(tmp, real):
+                    note(name, pieces.LONE)
+                    continue
                 if real:
                     if real not in allow:
                         note(name, f"{member_note(real)} — 설정 › 파일 형식에서 끈 형식")
@@ -140,18 +150,16 @@ def _attachments(items, settings: dict, rid_start: int):
                     if real:
                         seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
                     yield seg
-            except CannotScan as e:
-                note(name, str(e))
             except MemoryError:
                 raise
             except Exception as e:                   # 깨진 첨부는 어떤 오류든 낼 수 있음 — 그 첨부만 건너뜀 (D-248)
-                note(name, f"읽지 못함 ({type(e).__name__})")
+                note(name, fail_text(e))
             finally:
                 unread_prefix(settings, un0, f"첨부 '{name}'")
                 if os.path.exists(tmp):
                     _shred(tmp)
     finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+        wipe_dir(tmpdir)
 
 
 # ------------------------------------------------------------------ .eml

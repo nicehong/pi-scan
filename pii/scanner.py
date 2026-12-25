@@ -18,7 +18,8 @@ from .context import apply_record_rules, load_sensitive
 from .detectors import CASE_ADMIN, Detector, TALK_NAME, TYPE_MAP, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
-from .extractors.base import from_extended, long_path, to_extended
+from .extractors import pieces
+from .extractors.base import NO_SPACE, from_extended, long_path, no_space, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .labels import join_labels
@@ -60,7 +61,7 @@ def _ctx_line(text: str) -> str:
     return text[:30] + " … " + text[-tail:]
 
 
-_INNER_FAIL = re.compile(r"못함|열 수 없음|손상|해석할 수 없음")      # 안의 파일을 열거나 읽다가 실패한 사유
+_INNER_FAIL = re.compile(r"못[함했]|열 수 없음|손상|해석할 수 없음")   # 안의 파일을 열거나 읽다가 실패한 사유 ('다 검사하지 못했을 수 있음'도)
 
 
 def _page_key(seg) -> tuple:
@@ -291,6 +292,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if not (settings.get("video_meta", True) or settings.get("video_subs", True) or settings.get("video_frames", True)):
                 res["video"] = True
                 raise CannotScan("검사하지 않음 — 동영상 (설정에서 동영상 검사를 모두 끔)" + sub_note)
+        why, together = pieces.beside(path)                # 여러 조각으로 나눈 압축 — '손상'·'DRM'·'확장자 변조'로 잘못 알리지 않게 (D-254)
+        if why:
+            raise CannotScan(why)
+        if together > 1:
+            res["pieces"] = together
         limit = int(settings["max_file_mb"]) * 1024 * 1024
         if st.st_size > limit and not video:     # 동영상은 차례로 풀어 읽어 메모리를 적게 쓰므로 크기 상한을 두지 않는다
             raise CannotScan(f"파일 크기 상한({settings['max_file_mb']}MB) 초과")
@@ -316,13 +322,17 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             real = real_kind(src_path, ext)
             if real and ext in _DOC_FAMILY_EXT and reason is None and real not in _DOC_FAMILY_EXT:
                 real = None                  # 문서 계열은 다른 문서 형식으로 판별될 때만 — 최소 구조 hwpx 를 '일반 zip'으로 보지 않게
-            if real and real in SUPPORTED_EXT:
+            piece = pieces.is_piece(name)    # 혼자 있는 첫 조각: 통째로 다 든 압축이면 보통 압축처럼 검사 (D-254)
+            if real and real in SUPPORTED_EXT and not (piece and not pieces.is_whole(src_path, real)):
                 spoof_dir, src_path = real_copy(src_path, real)
-                res["spoof"] = {"ext": ext or "(없음)", "real": real}
+                if not piece:
+                    res["spoof"] = {"ext": ext or "(없음)", "real": real}
                 res["real_ext"] = real
-                res["format"] = f"{FORMAT_NAME.get(real, real)} ({SPOOF_NOTE})"
+                res["format"] = FORMAT_NAME.get(real, real) + ("" if piece else f" ({SPOOF_NOTE})")
                 ext = real
                 reason = check_protected(src_path, ext)
+        if ext not in SUPPORTED_EXT and pieces.is_piece(name):
+            raise CannotScan(pieces.LONE)
         if reason:
             res["protected"] = True
             raise CannotScan(reason)
@@ -439,6 +449,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if chk is None and pbox is not None:
             chk = _worker_checkpoint(progress)       # 작업자 프로세스: 공유 사전의 일시 중지 표시를 보고 그 자리에서 기다림 (D-104)
         src_settings = dict(src_settings, _progress=progress, _checkpoint=chk)
+        if control is not None:
+            src_settings["_stop"] = control.cancel_event.is_set      # 7-Zip 이 압축을 푸는 동안에도 [중지]가 바로 듣게 (D-254)
         # 큰 파일 안에서 이어서 검사 (D-109): 지난번 멈춘 자리의 결과·상태로 시작하고, 추출기에는 다시 시작할 위치를 넘김
         resume = settings.get("_resume")
         if resume and not is_part and resume.get("size") == res["size"] and resume.get("mtime_ns") == res.get("mtime_ns"):
@@ -720,7 +732,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     except PermissionError:
         res["status"], res["message"] = "cannot", "파일 접근 권한 없음 (다른 프로그램에서 열려 있을 수 있음)"
     except Exception as e:  # 손상 파일 등: 멈추지 않고 기록 (4.2)
-        res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
+        res["status"] = "cannot"
+        res["message"] = f"{NO_SPACE} 검사하지 못함" if no_space(e) else f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
         res["error_type"] = type(e).__name__
     finally:
         if settle is not None:
@@ -1157,8 +1170,9 @@ def _load_exceptions() -> dict:
 # ------------------------------------------------------------------ 검사 관리자(주 프로세스)
 
 def cleanup_after_kill(pids, since: float):
-    """중지로 끝낸 작업자의 임시 폴더만 덮어써 지운다 (D-123 ④). 전에는 '이번 검사 시작 뒤에 만든 폴더'를 모두 지워
-    함께 실행 중인 다른 PI-Scan의 압축 해제 폴더까지 지울 수 있었음. 결과 수는 기록(파일 이름은 남기지 않음)."""
+    """끝난 작업자가 남긴 임시 폴더만 덮어써 지운다 (D-123 ④) — 중지로 끝냈거나, 오류로 꺼졌거나, 지우지 못하고 남긴 것 (D-254).
+    전에는 '이번 검사 시작 뒤에 만든 폴더'를 모두 지워 함께 실행 중인 다른 PI-Scan의 압축 해제 폴더까지 지울 수 있었음.
+    결과 수는 기록(파일 이름은 남기지 않음)."""
     from .tempfiles import cleanup_owned
     r = cleanup_owned(pids, since)
     if r["dirs"]:
@@ -1435,7 +1449,8 @@ class Scanner:
     def _list(self, emit=None, stop=lambda: False) -> list[str]:
         """검사할 파일 목록. emit 을 주면 찾는 대로 하나씩 넘긴다 — 목록을 만들면서 바로 검사 (D-198).
         실제로 같은 폴더에는 한 번만 들어간다 (D-247). 연결 폴더는 고른 폴더를 모두 훑은 뒤에 보고, 이미 훑은 곳으로 이어져 있으면 들어가지
-        않는다 — 원래 폴더와 함께 있어도, 위 폴더로 되돌아가는 연결이 있어도 파일은 원래 경로로 한 번만 나온다."""
+        않는다 — 원래 폴더와 함께 있어도, 위 폴더로 되돌아가는 연결이 있어도 파일은 원래 경로로 한 번만 나온다.
+        직접 고른 파일도 실제 위치로 견주어 한 번만 넣고, 여러 조각으로 나눈 압축은 묶음마다 하나만 넣는다 (D-254)."""
         out, seen = [], set()
         allow = allowed_ext(self.options.get("file_groups"))
         sniff = bool(self.options.get("sniff_content", True))
@@ -1463,15 +1478,19 @@ class Scanner:
                 g = GROUP_OF_EXT.get(ext, "")
                 self.skipped_by_type[g] = self.skipped_by_type.get(g, 0) + 1
                 return
-            if ext not in SUPPORTED_EXT:
+            if pieces.is_piece(base):
+                if ".zip" not in allow and not explicit:           # 여러 조각으로 나눈 압축 (D-254)
+                    self.skipped_by_type["zip"] = self.skipped_by_type.get("zip", 0) + 1
+                    return
+            elif ext not in SUPPORTED_EXT:
                 # 모르는 확장자(.dat·.bak·확장자 없음 등): 내용으로 본 실제 형식이 검사 대상이면 넣음 (D-149 ①)
                 if not sniff or base.startswith("~$") or p in seen:
                     return
                 try:
-                    real = real_kind(long_path(p), ext)
+                    kind = real_kind(long_path(p), ext)
                 except Exception:          # 판별 실패는 건너뜀 (목록 만들기를 멈추지 않음)
-                    real = None
-                if not real or real not in SUPPORTED_EXT or real not in allow:
+                    kind = None
+                if not kind or kind not in SUPPORTED_EXT or kind not in allow:
                     return
             if not base.startswith("~$") and p not in seen:
                 push(p, real)
@@ -1489,7 +1508,7 @@ class Scanner:
             return False
 
         def walk(top, real, linked=False):
-            """top 아래를 훑는다. real: top 의 실제 위치. linked: 고른 폴더 안의 연결 폴더를 따라온 것 — 파일마다 실제 위치를 남긴다."""
+            """top 아래를 훑는다. real: top 의 실제 위치. linked: 연결 폴더를 따라온 것 — 파일마다 실제 위치를 남긴다."""
             def at(p):                       # top 아래의 보이는 경로 → 실제 경로
                 return os.path.join(real, p[len(top):].lstrip(os.sep))
             tops.add(links.key(real))
@@ -1512,21 +1531,36 @@ class Scanner:
                     elif len(tops) == 1 or links.key(at(full)) not in tops:      # 이미 들어간 곳(따로 고른 폴더 등)은 건너뜀
                         keep.append(d)
                 dirs[:] = keep
+                part = pieces.find(files)
                 for f in sorted(files):
                     p = os.path.join(root, f)
-                    add(p, real=at(p) if linked else "")
+                    if part.get(f, (f,))[0] == f and not (picked and links.key(at(p)) in picked):
+                        add(p, real=at(p) if linked else "")
 
         later = []                    # 실제 위치가 다른 이름(연결 폴더·네트워크 드라이브 등)으로 고른 폴더 — 원래 이름으로도 골랐으면 그쪽을 먼저
-        for target in self.targets:
+        memo: dict = {}
+        chosen = [os.path.abspath(t) for t in self.targets]
+        picked: dict = {}             # 직접 고른 파일: 실제 위치 → 고른 경로. 같은 파일을 두 길로 골랐으면 원래 경로로
+        homes: dict = {}
+        for t in filter(os.path.isfile, chosen):
+            up, name = os.path.split(t)
+            if up not in homes:
+                homes[up] = links.real_dir(up)
+            spot = links.key(os.path.join(homes[up], name))
+            if spot not in picked or spot == links.key(t):
+                picked[spot] = t
+        part = pieces.find(picked.values())
+        firsts = {t for t in picked.values() if part.get(t, (t,))[0] == t}
+        for t in chosen:
             if halted():
                 break
-            t = os.path.abspath(target)
             if os.path.isfile(t):
-                ext = os.path.splitext(t)[1].lower()
-                if ext in SUPPORTED_EXT:
-                    add(t, explicit=True)   # 직접 고른 파일은 형식 설정과 관계없이 검사
-                else:
-                    push(t)        # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
+                if t not in firsts:
+                    continue
+                if os.path.splitext(t)[1].lower() in SUPPORTED_EXT:
+                    add(t, explicit=True, real=links.real_place(t, memo))   # 직접 고른 파일은 형식 설정과 관계없이 검사
+                elif t not in seen:
+                    push(t, links.real_place(t, memo))        # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
             elif os.path.isdir(t):
                 real = links.real_dir(t)
                 if links.key(real) != links.key(t):
@@ -1535,7 +1569,8 @@ class Scanner:
                     walk(t, real)
         for t, real in later:
             if not halted() and not walked(real):
-                walk(t, real)
+                # 연결 폴더인 줄 모르고 골랐을 수 있으므로 실제 위치를 남긴다 (네트워크 드라이브 등은 연결 폴더가 아님, D-254)
+                walk(t, real, linked=bool(links.real_place(os.path.join(t, "_"), memo)))
         while pending and not halted():
             link, spot = pending.popleft()
             real = links.real_dir(link)
@@ -1566,6 +1601,8 @@ class Scanner:
             return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
         if any(_INNER_FAIL.search(z.get("reason", "")) for z in old.get("zip_skipped") or []):
             return None                        # 읽지 못한 안의 파일이 있던 압축·메일도 그때뿐일 수 있음 (D-221)
+        if old.get("pieces") or any(pieces.beside(p)):
+            return None                        # 함께 읽는 다른 조각이 바뀌었을 수 있음 (D-254)
         try:
             st = os.stat(long_path(p))
         except OSError:
@@ -1746,6 +1783,7 @@ class Scanner:
             if lister is not None and lister.is_alive():      # 검사 쪽 오류로 먼저 끝남 — 다음 검사와 섞이지 않게 목록도 끝냄
                 feed.stop = True
                 lister.join()
+            tempfiles.retry_left()
             self._prev = {}
             self.total = self.listed
             self._feed = None
@@ -1767,6 +1805,13 @@ class Scanner:
 
     def _parallel(self, ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes=None, pause_ev=None):
         """여러 작업자 검사 (run에서 분리, D-97)."""
+        pids: set = set()                  # 이번 검사에서 띄운 작업자 — 끝난 뒤 그들의 임시 폴더만 정리 (D-123 ④)
+        try:
+            self._serve(ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes, pause_ev, pids)
+        finally:
+            cleanup_after_kill(pids, self.started_at)
+
+    def _serve(self, ctx, feed, workers, opts, splittable, tick, box, keys, key_seq, box_bytes, pause_ev, pids):
         if box is not None and box_bytes is None:
             try:
                 box_bytes = bytes(ForkingPickler.dumps(box))
@@ -1778,7 +1823,6 @@ class Scanner:
             groups: dict = {}              # 나눠 검사 중인 큰 파일 (D-77·D-78)
             gid_seq = itertools.count()
             killed = False
-            killed_pids: list = []         # 중지로 끝낸 작업자 — 그들의 임시 폴더만 정리 (D-123 ④)
             box_warned = False
 
             def path_of(job):
@@ -1867,6 +1911,7 @@ class Scanner:
             queue_limit = workers * 2
             sent_pause = False
             while (pending or remaining or feed.active()) and not (self.cancel_event.is_set() and not pending):
+                pids.update(getattr(ex, "_processes", None) or ())
                 want = bool(self.paused) and not self.cancel_event.is_set()
                 if pause_ev is not None:
                     pause_ev.value = int(want)
@@ -1890,7 +1935,6 @@ class Scanner:
                         killed = True
                         for proc in list(getattr(ex, "_processes", {}).values()):
                             try:
-                                killed_pids.append(proc.pid)
                                 proc.terminate()
                             except Exception:
                                 pass
@@ -1999,8 +2043,7 @@ class Scanner:
                 # 그 부분 진행은 빠지고 '끝난 부분 수'엔 아직 안 들어가 막대가 잠깐 내려갔다 올라왔음, D-114)
                 self.cur_files = live_files(time.time())
                 tick()
-        if killed:                           # 끝낸 작업자가 남겼을 수 있는 임시 파일(압축·첨부에서 꺼낸 것)을 덮어써 지움
-            cleanup_after_kill(killed_pids, self.started_at)
+            pids.update(getattr(ex, "_processes", None) or ())
 
     def _add(self, res: dict):
         self.partials.pop(res.get("path"), None)   # 끝까지 읽은 파일 — 멈춘 자리는 필요 없음

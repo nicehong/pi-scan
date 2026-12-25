@@ -77,8 +77,9 @@ def unread_rows(scanner):
 
 
 def _note(f) -> str:
-    """비고: 상태 안내와, 연결 폴더로 이어진 곳에서 찾은 파일의 실제 위치 (D-247)"""
+    """비고: 상태 안내와, 연결 폴더로 이어진 곳에서 찾은 파일의 실제 위치 (D-247), 함께 검사한 조각 압축의 수 (D-254)"""
     return " · ".join(x for x in (f["message"] if f["status"] != "cannot" else "",
+                                  f"조각으로 나눈 압축 — 조각 {f['pieces']}개를 함께 검사함" if f.get("pieces") else "",
                                   f"연결 폴더로 이어진 곳의 파일 — 실제 위치: {f['real_path']}" if f.get("real_path") else "") if x)
 
 
