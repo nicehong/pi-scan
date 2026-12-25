@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -148,7 +149,6 @@ class DeleteTest(Base):
     @unittest.skipIf(os.name == "nt", "Windows 에서는 test_original_outside_is_kept 가 진짜 기능으로 확인")
     def test_own_name_is_not_another_file(self):
         """경로를 다르게 적어도(짧은 이름·가상 드라이브처럼 실제 이름과 다른 경로) 자기 자신을 '다른 파일'로 세지 않는다."""
-        from unittest import mock
         p = self._link("hard")
         alias = os.path.join(self.out, "다른경로")
         os.symlink(self.tmp, alias)
@@ -195,7 +195,6 @@ class DeleteTest(Base):
     @unittest.skipUnless(SYM, "심볼릭 링크를 만들 수 없는 PC")
     def test_replaced_by_link_while_opening(self):
         """지우려고 여는 사이 고른 파일이 바깥 원본을 가리키는 링크로 바뀌어도 원본을 덮어쓰지 않는다."""
-        from unittest import mock
         p = self._w("a.csv", TXT)
         real = A._check_target
 
@@ -208,8 +207,128 @@ class DeleteTest(Base):
         self.assertEqual(r["shared"]["kind"], "sym")
         self.assertEqual(self._read(self.orig), TXT)
 
+    def _swap_in(self, p, text="다른 내용\n"):
+        """p 라는 이름을 새 보통 파일로 바꾼다 (다른 프로그램이 저장·동기화할 때처럼 한 번에)."""
+        with open(p + ".new", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(p + ".new", p)
+
+    @unittest.skipUnless(SYM, "심볼릭 링크를 만들 수 없는 PC")
+    def test_link_replaced_by_file_after_opening(self):
+        """바깥 원본을 가리키는 링크를 연 바로 뒤에 그 이름이 보통 파일로 바뀜 — 연 것은 바깥 원본이므로 덮어쓰면 안 된다 (D-249)."""
+        real = A.shared_with
+        for name, run in (("wipe", A.wipe_file), ("recycle", A.recycle_file)):
+            with self.subTest(name):
+                p = self._link("sym")
+
+                def swap(path, st=None):
+                    self._swap_in(p)
+                    return real(path, st)
+                with mock.patch.object(A, "shared_with", swap), self.assertRaises(A.ScannedChanged):
+                    run(p)
+                self.assertEqual((self._read(self.orig), self._read(p)), (TXT, "다른 내용\n"))
+                self.assertEqual(os.listdir(self.tmp), ["명부.csv"])
+                os.remove(p)
+
+    def test_id_not_told(self):
+        """파일 번호를 알려 주지 않는 저장 위치에서도 보통 파일은 지워지고, 크기가 다르면 다른 파일로 본다."""
+        class St:
+            def __init__(self, size, ino=0, dev=1):
+                self.st_size, self.st_ino, self.st_dev = size, ino, dev
+        self.assertTrue(A._same_file(St(5), St(5)))
+        self.assertFalse(A._same_file(St(5), St(6)))
+        self.assertTrue(A._same_file(St(5, 7, 0x1234ABCD), St(0, 7, 0x99991234ABCD)))        # 장치 번호를 32비트로 알려 주는 곳
+        self.assertFalse(A._same_file(St(5, 7, 1), St(5, 7, 2)))
+        self.assertFalse(A._same_file(St(5, 7), St(5, 8)))
+
+    @unittest.skipIf(os.name == "nt", "Windows 는 열어 둔 파일의 이름을 다른 프로그램이 바꿀 수 없음")
+    def test_new_file_while_overwriting_is_kept(self):
+        """덮어쓰는 사이 같은 이름으로 새 파일이 생기면 그 파일은 지우지 않고 알린다 (D-249). 본 내용은 덮어써 없앤 뒤다."""
+        p = self._w("a.csv", TXT)
+        real, keep = A.overwrite_passes, open(p, "rb")
+        self.addCleanup(keep.close)
+
+        def swap(*a, **k):
+            real(*a, **k)
+            self._swap_in(p)
+        with mock.patch.object(A, "overwrite_passes", swap), self.assertRaises(A.ScannedChanged) as e:
+            A.wipe_file(p)
+        self.assertIn("덮어써 지웠지만", str(e.exception))
+        self.assertEqual((keep.read(), self._read(p), os.listdir(self.tmp)), (b"", "다른 내용\n", ["a.csv"]))
+
+    @unittest.skipUnless(SYM, "심볼릭 링크를 만들 수 없는 PC")
+    def test_link_replaced_just_before_removing(self):
+        """링크만 지우려는데 그 이름이 보통 파일로 바뀌었으면 돌려놓는다 — 돌려놓을 이름이 또 생겼으면 덮어쓰지 않는다."""
+        p = self._link("sym")
+        real = os.replace
+
+        def swap(a, b):
+            if os.path.basename(b).startswith("~pis"):
+                self._swap_in(p)
+                real(a, b)
+                self._swap_in(p, "또 생김\n")
+            else:
+                real(a, b)
+        with mock.patch.object(A.os, "replace", swap), self.assertRaises(A.ScannedChanged):
+            A.wipe_file(p)
+        self.assertEqual(self._read(self.orig), TXT)
+        self.assertEqual({n: self._read(os.path.join(self.tmp, n)) for n in os.listdir(self.tmp)},
+                         {"명부.csv": "또 생김\n", "명부(2).csv": "다른 내용\n"})
+
+    @unittest.skipUnless(SYM, "심볼릭 링크를 만들 수 없는 PC")
+    def test_link_to_read_only_original(self):
+        """원본에 쓸 수 없어도 링크는 지울 수 있다 — 원본은 건드리지 않으므로 (D-249)."""
+        real = open
+
+        def deny(path, mode="r", *a, **k):
+            if "+" in mode and os.path.realpath(path) == os.path.realpath(self.orig):     # 관리자로 돌리는 시험에서는 읽기 전용이 소용없어 흉내
+                raise PermissionError(13, "Permission denied")
+            return real(path, mode, *a, **k)
+        os.chmod(self.orig, 0o444)
+        for action in ("wipe", "recycle"):
+            with self.subTest(action):
+                p = self._link("sym")
+                with mock.patch.object(A.os, "access", lambda p, m: False), mock.patch("builtins.open", deny):
+                    x = self._act(action, "명부.csv")["명부.csv"]
+                self.assertEqual((x["ok"], x["shared"]["kind"]), (True, "sym"), x)
+                self.assertFalse(os.path.lexists(p))
+                self.assertEqual(self._read(self.orig), TXT)
+        os.chmod(self.orig, 0o644)                                   # Windows 는 읽기 전용이면 시험 폴더를 지울 때 남음
+
+    def test_other_file_with_the_same_place_is_not_named(self):
+        """폴더에 붙인 드라이브·가상 드라이브처럼 드라이브 글자를 붙인 경로에 다른 파일이 있으면, 그것을 '남은 곳'이라고 하지 않는다."""
+        p, other = self._link("hard"), self._w("다른파일.csv", TXT)
+        with mock.patch.object(A, "_link_names", lambda lp: [os.path.splitdrive(x)[1] for x in (p, self.orig, other)]):
+            self.assertEqual([os.path.basename(x) for x in A._hard_link_names(p)], ["원본.csv"])
+
 
 class EncryptTest(Base):
+    @unittest.skipUnless(SYM, "심볼릭 링크를 만들 수 없는 PC")
+    def test_link_replaced_by_file(self):
+        """암호 보관도 같다: 원본을 지우려고 연 뒤 이름이 바뀌면 아무것도 지우지 않고, 만든 압축은 남긴다."""
+        p, real = self._link("sym"), A.shared_with
+
+        def swap(path, st=None):
+            with open(p + ".new", "w", encoding="utf-8") as fh:
+                fh.write("다른 내용\n")
+            os.replace(p + ".new", p)
+            return real(path, st)
+        with mock.patch.object(A, "shared_with", swap):
+            r = A.encrypt_files([p], PW)[0]
+        self.assertFalse(r["ok"])
+        self.assertEqual((self._read(self.orig), self._read(p)), (TXT, "다른 내용\n"))
+        self.assertEqual(self._zip(os.path.basename(r["zip"]), "명부.csv"), TXT)
+
+    def test_name_is_asked_the_same_way_as_opened(self):
+        """긴 경로는 열 때처럼 확장 경로로 물어본다 — 있는 압축 파일을 없다고 보면 덮어쓴다 (D-249)."""
+        p = os.path.join(self.tmp, "a_암호화.zip")
+        asked = []
+        with mock.patch.object(A, "long_path", lambda x: asked.append(x) or x):
+            self.assertEqual(A._unique(p), p)
+            open(p, "wb").close()
+            self.assertEqual(os.path.basename(A._unique(p)), "a_암호화(2).zip")
+        self.assertEqual(asked, [p, p, os.path.join(self.tmp, "a_암호화(2).zip")])
+
     def _zip(self, name, arc):
         import pyzipper
         with pyzipper.AESZipFile(os.path.join(self.tmp, name)) as z:

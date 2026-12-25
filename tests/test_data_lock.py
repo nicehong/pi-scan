@@ -1,4 +1,4 @@
-"""데이터 폴더의 비밀키와 지난 결과를 Windows 계정으로 잠그기, 완전 삭제한 파일의 답 기록 지우기 (D-240).
+"""데이터 폴더의 비밀키와 지난 결과를 Windows 계정으로 잠그기, 완전 삭제한 파일의 답 기록 지우기 (D-240), 답 기록 지키기 (D-250).
 Windows 가 아니면 '잠근 계정에서만 열리는' 흉내로, Windows 에서는 진짜 기능(DPAPI)으로 돈다. 값은 모두 합성."""
 from __future__ import annotations
 
@@ -49,7 +49,8 @@ class Account:
     @contextlib.contextmanager
     def on(self):
         with mock.patch.object(winlock, "protect", self.protect), mock.patch.object(winlock, "unprotect", self.unprotect), \
-                mock.patch.object(winlock, "available", lambda: self.works):
+                mock.patch.object(winlock, "available", lambda: self.works), \
+                mock.patch.object(winlock, "off_for_now", lambda: not self.works, create=True):
             yield self
 
 
@@ -180,10 +181,35 @@ class LockTest(Base):
         self.assertTrue(session_store.info()["exists"])                    # 예전 판이 둔 것도 읽음
         self.api._lock_old_data()
         self.assertTrue(read(session_store.path()).startswith(winlock.HEAD))
-        self.assertNotIn(session_store.path() + ".tmp", glob.glob(data_dir() + "/*"))
+        self.assertEqual(glob.glob(data_dir() + "/*.tmp"), [])
         with session_store.open_read() as fh:
             self.assertEqual(fh.read(), text)
         self.assertFalse(session_store.lock_old())                         # 두 번 하지 않음
+
+    def test_two_programs_saving_at_once(self):
+        """두 개를 함께 켜서 같은 때에 보관해도 임시 파일이 섞이지 않는다 (D-250)."""
+        def snap(n):
+            return {"state": "done", "targets": ["/x"], "options": {}, "files": [{"path": f"/x/{i}.txt", "status": "clean", "findings": []} for i in range(n)]}
+        real = session_store._swap
+
+        def other_first(tmp, dst):
+            with mock.patch.object(session_store, "_swap", real), mock.patch.object(session_store.os, "getpid", lambda: 1):
+                self.assertTrue(session_store.save(snap(5)))
+            real(tmp, dst)
+        with mock.patch.object(session_store, "_swap", other_first):
+            self.assertTrue(session_store.save(snap(3)))
+        self.assertEqual(len(session_store.load()["files"]), 3)
+        self.assertEqual(os.listdir(data_dir()), [session_store.NAME])
+
+    def test_leftover_temp_files_are_removed(self):
+        """쓰다 꺼져 남은 임시 파일은 켤 때 지운다. 방금 만든 것은 다른 쪽이 쓰는 중일 수 있어 둔다."""
+        self._done()
+        old, new = (os.path.join(data_dir(), n) for n in ("last_result.json.gz.tmp", "actions.json.77.tmp"))
+        for p in (old, new):
+            open(p, "wb").close()
+        os.utime(old, (1, 1))
+        self.api._lock_old_data()
+        self.assertEqual((os.path.exists(old), os.path.exists(new), session_store.info()["exists"]), (False, True, True))
 
     @unittest.skipUnless(os.name == "nt", "Windows 전용")
     def test_real_windows_lock(self):
@@ -229,6 +255,18 @@ class OtherAccountTest(Base):
         self.assertTrue(self.api.last_result_info()["exists"])
         self.assertEqual(A.lost_rules(), 2)
 
+    @unittest.skipIf(os.name == "nt", "Windows 가 아닌 곳에서만")
+    def test_windows_folder_opened_on_another_system(self):
+        """Windows 에서 쓰던 데이터 폴더를 Windows 가 아닌 곳으로 옮기면 다시 열릴 일이 없으므로, 다른 계정에서처럼 새로 시작한다."""
+        self._answers()
+        self.pc.works = False
+        with mock.patch.object(winlock, "off_for_now", lambda: False, create=True):
+            self.assertEqual({k: self.api.last_result_info()[k] for k in ("locked", "no_lock", "lost_rules")}, {"locked": True, "no_lock": False, "lost_rules": 2})
+            fi = self._done()["a.csv"]["index"]
+            self.assertTrue(self.api.last_result_info()["exists"])
+            self.assertTrue(self.api.mark_finding(fi, 1, "value").get("ok"))
+            self.assertEqual(self._scan()["a.csv"]["fp_count"], 1)
+
     def test_run_without_account_lock_leaves_files_alone(self):
         """암호 없이 도는 예약 작업처럼 이번 실행에서만 잠금을 쓸 수 없으면 파일과 답 기록을 건드리지 않는다."""
         self._answers()
@@ -240,6 +278,43 @@ class OtherAccountTest(Base):
         self.assertEqual((read(self.key), A.load(), os.path.exists(self.plain)), (old, d, False))
         self.pc.works = True
         self.assertEqual(A.local_key(), k)
+
+    def test_file_answers_after_moving(self):
+        """파일로 정한 답도 비밀키를 거친 지문으로 찾으므로, 다른 계정에서는 '적용 안 됨'으로 보이고 다시 정할 수 있다 (D-250)."""
+        idx = self._done()["a.csv"]["index"]
+        self.api.act_files([idx], "keep", "근거")
+        self.assertEqual(self._scan()["a.csv"]["status"], "excepted")
+        self.pc.user = "다른 계정"
+        self.assertEqual(self._scan()["a.csv"]["status"], "detected")
+        self.assertEqual(([x.get("dead") for x in self.api.list_exceptions()["files"]], A.lost_rules()), ([True], 1))
+        self.api.act_files([idx], "keep", "다시 정함")
+        self.assertEqual(self._scan()["a.csv"]["status"], "excepted")
+        dead, new = self.api.list_exceptions()["files"]
+        self.assertEqual((dead["reason"], dead["dead"], new["reason"], "dead" in new), ("근거", True, "다시 정함", False))
+        self.api.remove_exception("files", dead["sha"])
+        self.assertEqual((A.lost_rules(), self._scan()["a.csv"]["status"]), (0, "excepted"))
+
+    def test_run_without_account_lock_keeps_last_result_and_answers(self):
+        """이번 실행에서만 잠금을 쓸 수 없으면: 잠가 둔 지난 결과를 덮어쓰지 않고, 다음부터 맞지 않을 답은 적지 않고 알린다 (D-250)."""
+        self._answers()
+        old, d = read(session_store.path()), A.load()
+        self.pc.works = False
+        self.api = app.Api("browser")
+        info = self.api.init()["last_result"]
+        self.assertEqual((info["exists"], info["locked"], info["no_lock"], info["lost_rules"]), (False, True, True, 0))
+        fi = self._done()["a.csv"]["index"]
+        self.assertEqual(read(session_store.path()), old)
+        for scope in ("value", "location", "file_value", "file_type", "file_col"):
+            for how in (self.api.mark_finding, self.api.confirm_finding):
+                self.assertIn("답을 적을 수 없습니다", how(fi, 0, scope).get("error", ""), scope)
+        self.assertIn("답을 적을 수 없습니다", self.api.act_files([fi], "keep")["results"][0]["error"])
+        self.assertEqual({k: A.load()[k] for k in A._RULE_KINDS}, {k: d[k] for k in A._RULE_KINDS})
+        self.pc.works = True                                               # 다음 보통 실행: 답도 지난 결과도 그대로
+        self.api = app.Api("browser")
+        info = self.api.init()["last_result"]
+        self.assertEqual((info["exists"], A.lost_rules()), (True, 0))
+        f = self._scan()["a.csv"]
+        self.assertEqual((f["fp_count"], f["ok_count"]), (1, 1))
 
     def test_pc_where_lock_never_works(self):
         """계정 잠금을 쓸 수 없는 곳: 예전처럼 그대로 저장하고, 화면에 잠그지 못했다고 알릴 수 있게 한다."""
@@ -323,6 +398,75 @@ class ForgetWipedTest(Base):
         self.api.act_files([files["b.csv"]["index"]], "wipe")
         self.assertEqual(A.load()["locations"], [])
 
+    def _elsewhere(self, *names):
+        """이번 결과에 없는 다른 폴더에 같은 내용의 파일을 만들고 거기서 답한다."""
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        here, self.tmp = self.tmp, other
+        self._answers(*names)
+        self.tmp = here
+        return [os.path.join(other, n) for n in names]
+
+    def test_original_outside_the_result_keeps_answers(self):
+        """사본만 든 폴더를 검사해 사본을 지워도, 다른 폴더의 원본에 한 답은 남는다 (D-250). 원본까지 지우면 그때 지운다."""
+        orig, = self._elsewhere("원본.csv")
+        x = self._done("사본.csv")["사본.csv"]
+        self.assertEqual(x["fp_count"], 1)
+        self.assertTrue(self.api.act_files([x["index"]], "wipe")["results"][0]["ok"])
+        d = A.load()
+        self.assertEqual([x["path"] for x in d["locations"]], [orig])
+        self.assertTrue(any("***" in h["detail"] for h in d["history"] if h["path"] == orig))
+        self.assertTrue(self.api._undo)
+        m = A.file_marks([orig])
+        os.remove(orig)
+        A.forget_wiped([orig], m)
+        self.assertEqual(A.load()["locations"], [])
+        self.assertFalse(any("***" in h["detail"] for h in A.load()["history"]))
+
+    def test_rule_moves_to_the_remaining_file(self):
+        """답은 지운 사본에 적혔고 원본은 이력에만 있어도 남긴다. 기록의 경로는 남은 원본으로 바꾼다."""
+        copy = self._answers("사본.csv")["사본.csv"]
+        orig = os.path.join(self.appdata, "원본.csv")
+        shutil.copyfile(os.path.join(self.tmp, "사본.csv"), orig)
+        A.confirm_file(orig)
+        A.remove_exception("ok_files", A.file_print(orig))
+        self.api.act_files([copy], "wipe")
+        self.assertEqual([x["path"] for x in A.load()["locations"]], [orig])
+
+    def test_place_that_cannot_be_asked_keeps_answers(self):
+        """빼 둔 이동식 디스크와 연결하지 않은 네트워크 위치는 남아 있다고 본다 — 확인하느라 기다리지도 않는다."""
+        for name, fake in (("디스크를 뺌", mock.patch.object(A.os.path, "splitdrive", lambda p: ("/없는 드라이브", p))),
+                           ("네트워크", mock.patch.object(A, "is_network_path", lambda p: "원본" in p))):
+            with self.subTest(name):
+                orig, = self._elsewhere("원본.csv")
+                x = self._done("사본.csv")["사본.csv"]
+                os.remove(orig)
+                m = A.file_marks([x["path"]])
+                with fake:
+                    self.assertEqual(A.forget_wiped([x["path"]], m), set())
+                self.assertEqual([x["path"] for x in A.load()["locations"]], [orig])
+                self.assertEqual(A.forget_wiped([x["path"]], m), set(m.values()))        # 확인할 수 있고 실제로 없으면 지움
+                self.assertEqual(A.load()["locations"], [])
+
+    def test_history_by_another_path_of_the_same_file(self):
+        """연결한 드라이브와 서버 경로처럼 같은 파일을 다르게 적은 이력의 가린 값도 지운다 (D-250). 예전 판이 지문 없이 적은 이력도."""
+        for old in (False, True):
+            with self.subTest(old=old):
+                self._answers("a.csv")
+                d, p = A.load(), os.path.join(self.tmp, ".", "a.csv")
+                self.assertTrue(any("***" in h["detail"] for h in d["history"]))
+                if old:
+                    for h in d["history"]:
+                        h.pop("sha", None)
+                    A.save(d)
+                m = A.file_marks([p])
+                os.remove(p)
+                A.forget_wiped([p], m)
+                d = A.load()
+                self.assertEqual(d["locations"], [])
+                self.assertFalse([h for h in d["history"] if h["action"] == "fp_location" and "***" in h["detail"]])
+                A.save(A._empty())
+
     def test_other_actions_keep_answers(self):
         """되살릴 수 있거나 내용이 남는 조치에서는 답을 지우지 않는다: 휴지통, 암호 보관, 다른 파일과 내용을 함께 쓰는 이름."""
         for how in ("recycle", "encrypt", "link"):
@@ -351,6 +495,108 @@ class ForgetWipedTest(Base):
         big = self._w("b.csv", TXT * 3)
         with mock.patch.object(A, "_rule_sha", side_effect=AssertionError("읽지 않아야 함")):
             self.assertEqual(A.file_marks([big, os.path.join(self.tmp, "없음.csv")]), {})
+
+
+class RecordTest(Base):
+    """답 기록 파일 지키기 (D-250)."""
+    def _some(self):
+        fi = self._done()["a.csv"]["index"]
+        self.api.mark_finding(fi, 1, "location")
+        self.api.confirm_finding(fi, 3, "value")
+        return fi
+
+    @contextlib.contextmanager
+    def _blocked(self, times=10 ** 9):
+        """다른 프로그램이 답 기록 파일을 잡고 있어 읽을 수 없음."""
+        real, left = open, [times]
+
+        def deny(path, mode="r", *a, **k):
+            if path == A._path() and "r" in mode and left[0] > 0:
+                left[0] -= 1
+                raise PermissionError(13, "Permission denied")
+            return real(path, mode, *a, **k)
+        with mock.patch("builtins.open", deny), mock.patch("time.sleep") as sleep:
+            yield sleep
+
+    def test_file_prints_need_the_key(self):
+        """내용의 SHA-256 을 그대로 적으면 한두 건만 든 파일은 가린 자리를 하나씩 맞춰 볼 수 있다 — 비밀키를 거친 지문만 적는다."""
+        p = self._w("a.csv", TXT)
+        fi = self._scan()["a.csv"]["index"]
+        for scope in ("location", "file_value", "file_type", "file_col"):
+            for how in (self.api.mark_finding, self.api.confirm_finding):
+                self.assertTrue(how(fi, 1, scope).get("ok"), scope)
+        self.api.confirm_finding(fi, 1, "file")
+        self.api.undo_review()
+        self.api.act_files([fi], "keep")
+        raw = read(A._path()).decode()
+        self.assertNotIn(A.file_sha256(p), raw)
+        self.assertNotRegex(raw, "[0-9a-f]{64}")
+        self.assertEqual({x["sha"] for x in A._of_file(A.load())}, {A.file_print(p)})
+
+    def test_old_records_are_changed_without_reading_files(self):
+        """예전 판이 적은 파일 지문은 켤 때 그 자리에서 바꾼다. 답은 그대로 적용되고, 이제 없는 파일의 기록도 바뀐다."""
+        p = self._w("a.csv", TXT)
+        size, sha, gone = os.path.getsize(p), A.file_sha256(p), hashlib.sha256(b"x").hexdigest()
+        d = A._empty()
+        d["files"] = [{"sha": s, "size": n, "path": q, "status": "keep", "reason": "근거", "at": "", "user": ""}
+                      for s, n, q in ((sha, size, p), (gone, 1, p + ".없음"))]
+        A.save(d)
+        with mock.patch.object(A, "file_sha256", side_effect=AssertionError("읽지 않아야 함")):
+            self.api._lock_old_data()
+        raw = read(A._path()).decode()
+        self.assertFalse(sha in raw or gone in raw)
+        f = self._scan()["a.csv"]
+        self.assertEqual(f["status"], "excepted")
+        self.api.act_files([f["index"]], "unexcept")
+        self.assertEqual([x["path"] for x in A.load()["files"]], [p + ".없음"])
+        self.assertEqual(self.api._scanner.files[0]["status"], "detected")
+
+    def test_record_held_for_a_moment(self):
+        fi = self._some()
+        d = A.load()
+        with self._blocked(3):
+            self.assertTrue(self.api.mark_finding(fi, 0, "location").get("ok"))
+        self.assertEqual((len(A.load()["locations"]), A.load()["ok_values"]), (2, d["ok_values"]))
+
+    def test_unreadable_record_is_not_replaced_by_an_empty_one(self):
+        """답 기록을 끝내 읽을 수 없으면 새 답을 적지 않고 알린다. 파일 삭제는 되고, 전에 적은 답은 모두 남는다."""
+        fi, p = self._some(), self._w("b.csv", TXT * 2)
+        fi, b = (self._scan()[n]["index"] for n in ("a.csv", "b.csv"))
+        old = read(A._path())
+        with self._blocked() as sleep:
+            self.assertIn("읽을 수 없습니다", self.api.mark_finding(fi, 0, "location")["error"])
+            waited = sleep.call_count
+            self.assertIn("읽을 수 없습니다", self.api.list_exceptions()["error"])
+            self.assertIn("읽을 수 없습니다", self.api.remove_exception("files", "x")["error"])
+            self.assertIn("읽을 수 없습니다", self.api.act_files([fi], "keep")["results"][0]["error"])
+            self.assertTrue(self.api.act_files([b], "wipe")["results"][0]["ok"])
+            self.assertEqual((waited, sleep.call_count), (7, 7))           # 같은 파일을 되풀이해 기다리지 않음
+        self.assertFalse(os.path.exists(p))
+        self.assertEqual(read(A._path()), old)
+        self.assertTrue(self.api.mark_finding(fi, 0, "location").get("ok"))
+        self.assertEqual(len(A.load()["locations"]), 2)
+
+    def test_record_that_cannot_be_written(self):
+        """지운 뒤 이력을 적지 못해도 '지우지 못함'이라고 알리지 않는다."""
+        idx = self._done()["a.csv"]["index"]
+        with mock.patch.object(A, "save", side_effect=PermissionError(13, "Permission denied")):
+            r = self.api.act_files([idx], "wipe")
+        self.assertTrue(r["results"][0]["ok"], r)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "a.csv")))
+
+    def test_damaged_record_is_set_aside(self):
+        """쓰다 잘리거나 다른 내용이 된 기록은 지우지 않고 이름을 바꿔 둔 뒤 새로 시작한다."""
+        fi = self._some()
+        whole = read(A._path())
+        for n, bad in enumerate((whole[:len(whole) // 2], b"", b"[]", b"\xff\xfe\x00"), 1):
+            with open(A._path(), "wb") as fh:
+                fh.write(bad)
+            with mock.patch.object(A.time, "strftime", lambda f, n=n: f"2026-{n}"):
+                self.assertTrue(self.api.mark_finding(fi, 0, "location").get("ok"))
+            kept = glob.glob(A._path() + "*.broken")
+            self.assertEqual(len(kept), n)
+            self.assertIn(bad, [read(p) for p in kept])
+            self.assertEqual(len(A.load()["locations"]), 1)
 
 
 if __name__ == "__main__":

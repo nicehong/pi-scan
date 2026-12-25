@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import glob
 import gzip
 import hashlib
 import json
@@ -22,7 +23,7 @@ import sys
 import time
 
 from . import VERSION, winlock
-from .settings import data_dir
+from .settings import data_dir, patiently
 
 log = logging.getLogger("pi-scan")
 
@@ -36,6 +37,19 @@ NO_EFFECT = {"theme", "list_width", "col_widths", "allow_reveal", "workers", "ke
 
 def path() -> str:
     return os.path.join(data_dir(), NAME)
+
+
+def _tmp() -> str:
+    """다 쓴 뒤 바꿔 끼울 임시 파일. 두 개를 함께 켜도 서로의 것을 덮어쓰지 않게 실행마다 이름이 다르다 (D-250)."""
+    return f"{path()}.{os.getpid()}.tmp"
+
+
+def drop_leftovers():
+    """쓰다 꺼져 데이터 폴더에 남은 임시 파일을 지운다. 켤 때 한 번 — 다른 쪽이 쓰는 중일 수 있어 한 시간이 지난 것만."""
+    for p in glob.glob(os.path.join(glob.escape(data_dir()), "*.tmp")):
+        with contextlib.suppress(OSError):
+            if time.time() - os.path.getmtime(p) > 3600:
+                os.remove(p)
 
 
 def _h(obj) -> str:
@@ -109,20 +123,12 @@ def open_read():
 
 
 def _swap(tmp: str, dst: str):
-    """다 쓴 임시 파일을 보관 파일과 바꿔 끼운다. Windows: 방금 쓴 보관 파일을 백신·색인 등이 잠깐 잡고 있으면 '접근 거부'로
-    실패할 수 있음 → 잠깐씩 기다렸다 다시 (합계 약 3.6초, D-113)"""
+    """다 쓴 임시 파일을 보관 파일과 바꿔 끼운다."""
     try:
         os.chmod(tmp, 0o600)
     except OSError:
         pass
-    for i in range(8):
-        try:
-            os.replace(tmp, dst)
-            return
-        except PermissionError:
-            if i == 7:
-                raise
-            time.sleep(0.1 * (i + 1))
+    patiently(os.replace, tmp, dst)
 
 
 def lock_old() -> bool:
@@ -135,9 +141,9 @@ def lock_old() -> bool:
             if raw.read(len(winlock.HEAD)) == winlock.HEAD:
                 return False
             raw.seek(0)
-            with open(dst + ".tmp", "wb") as new, winlock.writer(new) as out:
+            with open(_tmp(), "wb") as new, winlock.writer(new) as out:
                 shutil.copyfileobj(raw, out, winlock.BLOCK)
-        _swap(dst + ".tmp", dst)
+        _swap(_tmp(), dst)
         return True
     except FileNotFoundError:
         return False
@@ -146,9 +152,21 @@ def lock_old() -> bool:
         return False
 
 
+def _is_locked() -> bool:
+    try:
+        with open(path(), "rb") as fh:
+            return fh.read(len(winlock.HEAD)) == winlock.HEAD
+    except OSError:
+        return False
+
+
 def save(snapshot: dict) -> bool:
-    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79)."""
+    """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79).
+    이번 실행에서만 계정 잠금을 쓸 수 없으면 잠가 둔 지난 결과를 잠그지 않은 것으로 덮어쓰지 않는다 (D-250)."""
     from .compact import rows_file
+    if winlock.off_for_now() and _is_locked():
+        winlock.warn_once("이번 실행에서는 Windows 계정으로 잠글 수 없어 결과를 보관하지 않음 — 잠가 둔 지난 결과는 그대로 둠")
+        return False
     try:
         os.makedirs(data_dir(), mode=0o700, exist_ok=True)
         data = dict(snapshot, format=FORMAT, app_version=VERSION, saved_at=time.time())
@@ -158,13 +176,11 @@ def save(snapshot: dict) -> bool:
             files = json.loads(files)
         data["files_total"] = len(files)
         data["files_found"] = sum(1 for f in files if f.get("status") in ("detected", "need_check"))
-        dst = path()
-        tmp = dst + ".tmp"
-        with open(tmp, "wb") as raw, winlock.writer(raw) as out, gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as gz:
+        with open(_tmp(), "wb") as raw, winlock.writer(raw) as out, gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as gz:
             gz.write((_dumps(data) + "\n").encode("utf-8"))
             for i in range(0, len(files), _BATCH):
                 gz.write(("\n".join(_dumps(rows_file(f)) for f in files[i:i + _BATCH]) + "\n").encode("utf-8"))
-        _swap(tmp, dst)
+        _swap(_tmp(), path())
         return True
     except (OSError, TypeError, ValueError):
         log.exception("지난 결과를 저장하지 못함")
@@ -234,10 +250,11 @@ def header() -> dict | None:
 
 
 def info() -> dict:
-    """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다. locked: 보관본이 있지만 이 Windows 계정으로 열 수 없음 (D-240)."""
+    """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다. locked: 보관본이 있지만 이 Windows 계정으로 열 수 없음 (D-240).
+    no_lock: 계정 잠금을 이번 실행에서 쓸 수 없어서 못 여는 것 — 보관본은 그대로 두므로 다음에 열린다 (D-250)."""
     d = _read(True, False)
     if not d or d.get("locked"):
-        return {"exists": False, "locked": bool(d)}
+        return {"exists": False, "locked": bool(d), "no_lock": bool(d) and winlock.off_for_now()}
     return {"exists": True, "saved_at": d.get("saved_at", 0), "targets": d.get("targets", []),
             "state": d.get("state", "done"), "app_version": d.get("app_version", ""),
             "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0),

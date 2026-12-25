@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import sys
+import time
 
 from . import APP_ID
 
@@ -51,6 +52,29 @@ def secure_data_dir() -> str:
     return d
 
 
+_stuck: dict = {}                # 기다려도 되지 않은 파일 → 그때
+
+
+def patiently(fn, *args):
+    """파일을 읽거나 이름을 바꾸는 일(마지막 인자가 그 파일). Windows 에서는 방금 쓴 파일을 백신·색인 프로그램이 잠깐 잡고 있으면
+    '접근 거부'로 실패한다 → 잠깐씩 기다렸다 다시 (모두 약 2.8초, D-113). 끝내 안 된 파일은 1분 동안 기다리지 않는다 —
+    파일을 여러 개 지울 때 이력을 적을 때마다 기다리면 멈춘 것처럼 보인다 (D-250)."""
+    for i in range(8):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if i == 7:
+                _stuck[args[-1]] = time.monotonic()
+            if i == 7 or time.monotonic() - _stuck.get(args[-1], -60) < 60:
+                raise
+            time.sleep(0.1 * (i + 1))
+
+
+def read_bytes(path: str) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 def write_private(path: str, data: bytes):
     """처음 만드는 순간부터 이 사용자만 읽는 파일(600)로 쓰고 원자적으로 바꿔 끼운다 (D-123 ⑤)."""
     secure_dir = os.path.dirname(path)
@@ -64,7 +88,7 @@ def write_private(path: str, data: bytes):
             os.fsync(fh.fileno())
         if os.name != "nt":
             os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        patiently(os.replace, tmp, path)
     except BaseException:
         try:
             os.remove(tmp)

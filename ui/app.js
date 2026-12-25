@@ -498,8 +498,10 @@ function renderLastBox(lr) {
   const box = $("lastBox");
   $("btnOpenLast").hidden = !!(lr && lr.locked);
   if (lr && lr.locked) {                 // 다른 PC·다른 Windows 계정에서 보관한 것 (D-240)
-    $("lastText").innerHTML = `<strong>지난 검사 결과를 열 수 없습니다</strong> <span class="muted">다른 PC나 다른 Windows 계정에서 보관했거나, 계정 암호를 초기화했거나, 보관 파일이 깨진 경우입니다. 다시 검사하면 새로 보관합니다.${lr.lost_rules
-      ? ` 값으로 정한 '항상 제외'와 '어디서나 맞음' ${fmt(lr.lost_rules)}개도 적용되지 않으니 필요하면 다시 정하세요(설정 › 예외·오탐).` : ""}</span>`;
+    $("lastText").innerHTML = lr.no_lock
+      ? `<strong>지난 검사 결과를 열 수 없습니다</strong> <span class="muted">이번 실행에서는 Windows 계정 잠금을 쓸 수 없습니다. 보관한 결과와 답은 그대로 두었으니, Windows에 로그인한 상태에서 PI-Scan을 다시 켜면 열립니다. 이번에 검사한 결과와 답은 보관하지 않습니다.</span>`
+      : `<strong>지난 검사 결과를 열 수 없습니다</strong> <span class="muted">다른 PC나 다른 Windows 계정에서 보관했거나, 계정 암호를 초기화했거나, 보관 파일이 깨진 경우입니다. 다시 검사하면 새로 보관합니다.${lr.lost_rules
+      ? ` 전에 답한 오탐·맞음·예외 ${fmt(lr.lost_rules)}개도 적용되지 않으니 필요하면 다시 정하세요(설정 › 예외·오탐).` : ""}</span>`;
     $("btnResumeLast").hidden = $("btnRestartLast").hidden = true;
     box.classList.remove("unfinished"); box.hidden = false;
     return;
@@ -1970,29 +1972,30 @@ function confirmOk(scope, fi, seq) {
 }
 async function loadExceptions() {
   const ex = await call("list_exceptions");
+  if (ex.error) return toast(ex.error, 5000);
   const typeName = (id) => (S.info.catalog.find((t) => t.id === id) || {}).name || id;
   const row = (title, sub, kind, ident) => `<div class="exrow"><div class="t"><b>${esc(title)}</b><span>${esc(sub)}</span></div>
       <button class="btn sm" data-unex="${kind}" data-ident="${esc(ident)}">해제</button></div>`;
   $("exValCount").textContent = `${fmt(ex.values.length)}개`;
-  // 다른 PC·다른 Windows 계정에서 정해 이제 맞춰 볼 수 없는 값 (D-240)
+  // 다른 PC·다른 Windows 계정에서 정해 이제 맞춰 볼 수 없는 것 (D-240·D-250)
   const dead = (v) => v.dead ? "적용 안 됨 · " : "";
-  const deadHow = (list) => (list || []).some((v) => v.dead) ? `<p class="muted small">'적용 안 됨'은 다른 PC나 다른 Windows 계정에서 정해, 이 PC에서는 같은 값인지 알아볼 수 없는 것입니다. 필요하면 검사 결과에서 다시 정하세요.</p>` : "";
+  const deadHow = (list) => (list || []).some((v) => v.dead) ? `<p class="muted small">'적용 안 됨'은 다른 PC나 다른 Windows 계정에서 정해, 이 PC에서는 같은 값이나 같은 파일인지 알아볼 수 없는 것입니다. 필요하면 검사 결과에서 다시 정하세요.</p>` : "";
   $("exValues").innerHTML = deadHow(ex.values) + (ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${dead(v)}${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`);
   // 이 파일의 이 항목 모두(D-127)는 위치 단위 오탐 목록 맨 위에 한 줄씩
-  const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`))
-    .concat((ex.file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_cols", `${v.sha}|${v.type_id}|${v.col}`)));
+  const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`))
+    .concat((ex.file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_cols", `${v.sha}|${v.type_id}|${v.col}`)));
   $("exLocCount").textContent = `${fmt(ex.locations.length + fts.length)}개`;
-  $("exLocs").innerHTML = fts.concat(ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`))).join("") || `<p class="muted small">없음</p>`;
+  $("exLocs").innerHTML = deadHow([].concat(ex.locations, ex.file_types || [], ex.file_cols || [])) + (fts.concat(ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`))).join("") || `<p class="muted small">없음</p>`);
   $("exFileCount").textContent = `${fmt(ex.files.length)}개`;
   const oks = [].concat(
     (ex.ok_values || []).map((v) => row(`이 값은 어디서나: ${typeName(v.type_id)} ${v.masked}`, `${dead(v)}${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "ok_values", v.hash)),
-    (ex.ok_file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_types", `${v.sha}|${v.type_id}`)),
-    (ex.ok_file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_cols", `${v.sha}|${v.type_id}|${v.col}`)),
-    (ex.ok_locations || []).map((v) => row(`이 위치: ${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_locations", `${v.sha}|${v.type_id}|${v.location}`)),
-    (ex.ok_files || []).map((v) => row(`파일 전체: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_files", v.sha)));
+    (ex.ok_file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_types", `${v.sha}|${v.type_id}`)),
+    (ex.ok_file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_cols", `${v.sha}|${v.type_id}|${v.col}`)),
+    (ex.ok_locations || []).map((v) => row(`이 위치: ${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_locations", `${v.sha}|${v.type_id}|${v.location}`)),
+    (ex.ok_files || []).map((v) => row(`파일 전체: ${baseName(v.path)}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_files", v.sha)));
   $("exOkCount").textContent = `${fmt(oks.length)}개`;
-  $("exOks").innerHTML = deadHow(ex.ok_values) + (oks.join("") || `<p class="muted small">없음</p>`);
-  $("exFiles").innerHTML = ex.files.map((v) => row(`${baseName(v.path)} — ${v.status === "keep" ? "보관 근거 있음" : "파일 전체 오탐"}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "files", v.sha)).join("") || `<p class="muted small">없음</p>`;
+  $("exOks").innerHTML = deadHow([].concat(ex.ok_values || [], ex.ok_file_types || [], ex.ok_file_cols || [], ex.ok_locations || [], ex.ok_files || [])) + (oks.join("") || `<p class="muted small">없음</p>`);
+  $("exFiles").innerHTML = deadHow(ex.files) + (ex.files.map((v) => row(`${baseName(v.path)} — ${v.status === "keep" ? "보관 근거 있음" : "파일 전체 오탐"}`, `${dead(v)}${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "files", v.sha)).join("") || `<p class="muted small">없음</p>`);
 }
 $("setBody").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-unex]"); if (!b) return;

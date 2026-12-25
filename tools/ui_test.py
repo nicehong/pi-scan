@@ -531,6 +531,10 @@ def other_account(app):
     check("다른 계정에서 보관한 지난 결과는 열 수 없다고 알림", "열 수 없습니다" in text and "1개도 적용되지 않" in text
           and [page.is_visible("#" + b) for b in ("btnOpenLast", "btnResumeLast", "btnRestartLast", "btnForgetLast")] == [False, False, False, True], text)
     app.shot("9_other_account")
+    page.evaluate("renderLastBox({exists: false, locked: true, no_lock: true, lost_rules: 0})")          # 이번 실행에서만 잠금을 쓸 수 없음 (D-250)
+    text = page.text_content("#lastText") or ""
+    check("이번 실행에서만 못 여는 것이면 다시 켜라고 알림", "다시 켜면 열립니다" in text and "보관하지 않습니다" in text and "새로 보관" not in text, text)
+    app.shot("9_no_lock")
     page.click("#btnSettings")
     page.click("#setTabs [data-tab=except]")
     wait_js(page, "document.querySelector('#exValues').textContent.includes('010-****-0000')", 10)

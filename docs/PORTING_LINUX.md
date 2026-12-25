@@ -40,7 +40,7 @@
 | 7 | 빌드·설치 | `build.bat`, `installer/pi-scan.iss`, `tools/setup_build_env.*`, `.github/workflows/build-windows.yml` | PyInstaller + Inno Setup | 없음 | `build.sh` 작성(PyInstaller `--onedir`는 리눅스에서도 동작), rpm은 `rpmbuild` spec 또는 fpm. 실행 파일은 **가장 오래된 대상 RHEL에서 빌드** (glibc 호환). 메뉴 등록용 `.desktop` 파일 추가 |
 | 8 | 검사 중 절전 막기 (D-107) | `pii/power.py` `keep_awake_tick` (검사 감시 스레드 `Scanner._watch` 가 30초마다 부름) | `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` 로 자동 절전만 늦춤 | 아무것도 하지 않음 (긴 검사 중 자동 절전 가능 — 깨어나면 그 자리부터 이어지고, 걸린 시간에서 절전 시간은 빠짐) | 검사 동안 `systemd-inhibit --what=sleep:idle --mode=block` 로 자식 프로세스를 띄워 두거나 D-Bus `org.freedesktop.login1.Manager.Inhibit` 를 잡았다가 끝나면 풀기 |
 | 9 | 새 버전 알림 (D-99) | `pii/update.py` `LATEST_URL`·`PAGE_PREFIX`, 설정 `update_check` | GitHub 릴리스의 latest.json 을 읽고 Windows 설치 파일 페이지를 엶 | 같은 코드가 동작하지만 **Windows 설치 파일 페이지**로 안내함 | 리눅스판은 기본값을 끔(`update_check: False`)으로 하거나, 리눅스용 배포 위치(rpm 저장소·내부 서버)의 latest.json 주소로 바꾸기 (BACKLOG B-27 내부 서버 주소와 함께) |
-| 10 | 비밀키·지난 결과 잠그기 (D-240) | `pii/winlock.py` `protect`/`unprotect`/`available` | 로그인한 계정으로 잠금 (DPAPI, `crypt32.dll`) | 잠그지 않음. 비밀키는 `local.key` 그대로, 지난 결과는 gzip 그대로 두고 권한(600)만 씀 | 데스크톱은 Secret Service(GNOME 키링·KWallet), 서버는 systemd-creds 나 기관의 키 관리 도구로 세 함수만 바꾸면 됨 |
+| 10 | 비밀키·지난 결과 잠그기 (D-240) | `pii/winlock.py` `protect`/`unprotect`/`available`/`off_for_now` | 로그인한 계정으로 잠금 (DPAPI, `crypt32.dll`) | 잠그지 않음. 비밀키는 `local.key` 그대로, 지난 결과는 gzip 그대로 두고 권한(600)만 씀 | 데스크톱은 Secret Service(GNOME 키링·KWallet), 서버는 systemd-creds 나 기관의 키 관리 도구로 이 함수들만 바꾸면 됨. `off_for_now` 는 '잠금이 있지만 이번 실행에서만 쓸 수 없음'일 때 참 — 참이면 잠가 둔 것을 덮어쓰지 않음(D-250) |
 
 ### 3-1. 이미 리눅스에 맞춰 둔 부분
 

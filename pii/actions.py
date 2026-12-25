@@ -5,27 +5,30 @@
 - 이력: 누가·언제·무엇을 했는지 기록 (원문 값은 기록하지 않음).
 저장 위치: %APPDATA%\\PI-SCAN\\actions.json, 지문용 비밀키 %APPDATA%\\PI-SCAN\\account.key
 가린 자리가 몇 자리뿐이라 비밀키가 있으면 지문으로 원래 값을 되짚을 수 있다 — 그래서 비밀키는 Windows 계정으로 잠근다 (D-240).
+파일 지문도 같은 비밀키를 거친다 — 그대로 적으면 한두 건만 든 작은 파일은 가린 자리를 하나씩 맞춰 볼 수 있다 (D-250).
 """
 from __future__ import annotations
 
 import functools
 import getpass
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
+import stat
 import threading
 import time
 
 from . import links, winlock
 from .extractors.base import from_extended, long_path
-from .settings import data_dir
+from .settings import data_dir, patiently, read_bytes
 
 log = logging.getLogger("pi-scan")
-_lock = threading.Lock()
+_lock = threading.RLock()        # 답 기록을 고치다가 비밀키를 새로 만들게 되면 같은 기록에 표시를 남긴다
 FILE_STATUS_LABEL = {"keep": "보관 근거 있음", "false_positive": "파일 전체 오탐"}
 ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle": "휴지통으로 보내기", "keep": "예외: 보관 근거 있음",
                 "false_positive": "예외: 파일 전체 오탐", "fp_location": "오탐: 이 위치", "fp_value": "오탐: 이 값 항상 제외",
@@ -49,14 +52,40 @@ def _empty() -> dict:
             "file_cols": [], "ok_file_cols": []}                      # 이 파일의 이 열에서 나온 이 항목 모두 (D-201)
 
 
+class ActionError(Exception):
+    pass
+
+
+class CannotRead(ActionError):
+    """답 기록이 있는데 지금 읽을 수 없음. 비었다고 보고 저장하면 기록이 모두 없어지므로 저장하지 않는다 (D-250)."""
+
+
 def load() -> dict:
+    """답 기록 전체. 파일이 없을 때만 빈 기록이고, 지금 읽을 수 없으면 CannotRead. 깨졌으면 이름을 바꿔 두고 새로 시작한다."""
+    p = _path()
     try:
-        with open(_path(), encoding="utf-8") as fh:
-            d = json.load(fh)
-        for k, v in _empty().items():
-            d.setdefault(k, v)
+        raw = patiently(read_bytes, p)
+    except FileNotFoundError:
+        return _empty()
+    except OSError as e:
+        log.warning("답 기록을 읽지 못함 (%s)", type(e).__name__)
+        raise CannotRead("답 기록(오탐·맞음·조치 이력)을 지금 읽을 수 없습니다. 다른 프로그램이 잡고 있을 수 있으니 잠시 뒤 다시 하세요")
+    try:
+        d = json.loads(raw)
+        d.update({k: d.get(k) or v for k, v in _empty().items()})
         return d
-    except (OSError, ValueError):
+    except (ValueError, AttributeError, TypeError):
+        kept = f"{p}.{time.strftime('%Y%m%d-%H%M%S')}.broken"
+        patiently(os.replace, p, kept)
+        log.error("답 기록 파일이 깨져 새로 시작함 — 깨진 파일은 %s 로 남겨 둠", os.path.basename(kept))
+        return _empty()
+
+
+def _peek() -> dict:
+    """보여 주기·검사용: 지금 읽을 수 없으면 빈 기록으로 본다. 이 값으로 저장하지 않는다."""
+    try:
+        return load()
+    except (CannotRead, OSError):
         return _empty()
 
 
@@ -105,9 +134,9 @@ def local_key() -> bytes:
     try:
         k = _read_locked_key(locked)
     except winlock.CannotUnlock:
-        if not (can and _set_aside_lost_key(locked)):
+        if winlock.off_for_now() or not _set_aside_lost_key(locked):
             # 이번 실행에서만 계정 잠금을 쓸 수 없는 것일 수 있어(암호 없이 도는 예약 작업) 파일은 건드리지 않는다
-            log.warning("비밀키를 열 수 없어 이번 실행에서만 쓸 비밀키를 만듦 — 값으로 정한 규칙은 적용되지 않음")
+            winlock.warn_once("비밀키를 열 수 없어 이번 실행에서만 쓸 비밀키를 만듦 — 답 기록은 적용되지 않고 새로 적지도 않음")
             return _spare_key()
         k = b""
     if not can:
@@ -160,31 +189,45 @@ def _spare_key() -> bytes:
     return secrets.token_bytes(32)
 
 
+NO_LOCK_NOW = "이번 실행에서는 Windows 계정으로 잠가 둔 비밀키를 열 수 없어 답을 적을 수 없습니다. Windows에 로그인한 상태에서 PI-Scan을 다시 켠 뒤 하세요"
+
+
+def _answer_key() -> bytes:
+    """답을 적을 때의 비밀키. 이번 실행에서만 쓰는 비밀키로 적으면 다음부터 맞지 않는데 적용 중으로 보이므로, 적지 않고 알린다 (D-250)."""
+    k = local_key()
+    if k == _spare_key():
+        raise ActionError(NO_LOCK_NOW)
+    return k
+
+
 def _set_aside_lost_key(p: str) -> bool:
     """이 계정으로 열 수 없는 비밀키(다른 PC·계정에서 옮겨 온 폴더, 관리자가 암호를 초기화한 계정)는 지우지 않고 이름만 바꿔 둔다.
-    그 열쇠로 만든 지문은 다시 맞춰 볼 수 없으므로 값으로 정한 규칙에 dead 표시를 남긴다 — 목록에서 '적용 안 됨'으로 보인다."""
-    try:
-        os.replace(p, f"{p}.{time.strftime('%Y%m%d-%H%M%S')}.lost")
-    except FileNotFoundError:
-        return True                                  # 함께 켠 다른 쪽이 먼저 바꿈
-    except OSError:
-        return False
+    그 열쇠로 만든 지문은 다시 맞춰 볼 수 없으므로 그때까지 적은 답에 dead 표시를 남긴다 — 목록에서 '적용 안 됨'으로 보인다."""
     with _lock:
-        d = load()
-        lost = [x for x in d["values"] + d["ok_values"] if not x.get("dead")]
+        try:
+            d = load()                               # 먼저 — 표시를 남길 수 없으면 비밀키도 그대로 둔다
+        except (OSError, CannotRead):
+            return False
+        try:
+            os.replace(p, f"{p}.{time.strftime('%Y%m%d-%H%M%S')}.lost")
+        except FileNotFoundError:
+            return True                              # 함께 켠 다른 쪽이 먼저 바꿈
+        except OSError:
+            return False
+        lost = [x for k in _RULE_KINDS for x in d[k] if not x.get("dead") and not _plain_print(x)]
         for x in lost:
             x["dead"] = True
         if lost:
             save(d)
-    log.warning("비밀키를 이 Windows 계정으로 열 수 없어 새로 만듦 — 값으로 정한 규칙 %d개는 적용되지 않음", len(lost))
+    log.warning("비밀키를 이 Windows 계정으로 열 수 없어 새로 만듦 — 전에 적은 답 %d개는 적용되지 않음", len(lost))
     return True
 
 
 def lost_rules() -> int:
-    """비밀키가 바뀌어 적용되지 않는 '항상 제외'·'어디서나 맞음' 수."""
+    """비밀키가 바뀌어 적용되지 않는 답(오탐·맞음·보관 근거) 수."""
     local_key()
-    d = load()
-    return sum(1 for x in d["values"] + d["ok_values"] if x.get("dead"))
+    d = _peek()
+    return sum(1 for k in _RULE_KINDS for x in d[k] if x.get("dead"))
 
 
 _NON_DIGIT = re.compile(r"\D+")
@@ -221,6 +264,47 @@ def value_hash(key: bytes, type_id: str, value: str) -> str:
     return oh.hexdigest()[:40]
 
 
+def file_mac(key: bytes, sha: str) -> str:
+    """답 기록에 적는 파일 지문: 내용의 SHA-256 을 비밀키로 한 번 더 계산한 40자. SHA-256(64자)을 그대로 적으면 내용이 거의 알려진
+    작은 파일은 가린 자리를 하나씩 넣어 보아 원래 값을 맞힐 수 있다 (D-250)."""
+    return hmac.new(key, b"file:" + sha.encode(), hashlib.sha256).hexdigest()[:40]
+
+
+def _plain_print(x: dict) -> bool:
+    """예전 판(0.5.49까지와 그 뒤 개발판)이 비밀키 없이 적은 파일 지문인가."""
+    return len(x.get("sha") or "") == 64
+
+
+def _upgrade(d: dict, key: bytes) -> bool:
+    """예전 판이 적은 파일 지문을 비밀키를 거친 것으로 바꾼다 — 파일을 다시 읽지 않아도 된다. 바꾼 것이 있으면 True."""
+    old = [x for k in _FILE_RULES for x in d[k] if _plain_print(x)] if key != _spare_key() else []
+    for x in old:
+        x["sha"] = file_mac(key, x["sha"])
+    return bool(old)
+
+
+def _begin() -> dict:
+    """답 기록을 고치려고 연다 (_lock 안에서 부르고, 고친 뒤 save)."""
+    key = local_key()
+    d = load()
+    _upgrade(d, key)
+    return d
+
+
+def current() -> dict:
+    """검사·보여 주기용 답 기록. 예전 판이 적은 파일 지문은 이때 바꿔 저장한다 (켤 때도 한 번 부름). 지금 읽을 수 없으면 빈 기록."""
+    key = local_key()                                # 먼저 — 비밀키가 바뀌면 그때까지 적은 답에 dead 표시가 붙는다
+    with _lock:
+        d = _peek()
+        if _upgrade(d, key):
+            try:
+                save(d)
+                log.info("답 기록의 파일 지문을 비밀키를 거친 것으로 바꿈")
+            except OSError as e:
+                log.warning("답 기록의 파일 지문을 바꿔 저장하지 못함 (%s)", type(e).__name__)
+        return d
+
+
 def file_sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(long_path(path), "rb") as fh:
@@ -243,6 +327,11 @@ def _rule_sha(path: str) -> str:
     return last[1]
 
 
+def file_print(path: str) -> str:
+    """이 파일의 답 기록용 지문."""
+    return file_mac(local_key(), _rule_sha(path))
+
+
 def _user() -> str:
     try:
         return getpass.getuser()
@@ -262,46 +351,38 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _history(d: dict, action: str, path: str = "", result: str = "완료", detail: str = ""):
+def _history(d: dict, action: str, path: str = "", result: str = "완료", detail: str = "", of: tuple = None):
+    """of: 어느 파일에 대한 답인지 (크기, 파일 지문) — 완전 삭제할 때 다른 경로로 적힌 같은 파일의 이력도 찾는다 (D-250)."""
     d["history"].append({"at": _now(), "user": _user(), "action": action, "label": ACTION_LABEL.get(action, action),
-                         "path": path, "result": result, "detail": detail})
+                         "path": path, "result": result, "detail": detail, **({"size": of[0], "sha": of[1]} if of and of[1] else {})})
     if len(d["history"]) > 20000:
         d["history"] = d["history"][-20000:]
 
 
 # ------------------------------------------------------------------ 검사기에 넘길 예외 묶음
 def exceptions_for_scan() -> dict:
-    key = local_key()                                # 먼저 — 비밀키가 바뀌면 값 규칙에 dead 표시가 붙는다
-    d = load()
+    d = current()
+
+    def rows(kind, *more):
+        return [{**{k: x[k] for k in ("sha", "size", *more)}, "reason": x.get("reason", "")} for x in d[kind] if not x.get("dead")]
     return {
-        "key": key.hex(),
+        "key": local_key().hex(),
         "values": {v["hash"]: v.get("reason", "") for v in d["values"] if not v.get("dead")},
-        "locations": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "location": x["location"],
-                       "reason": x.get("reason", "")} for x in d["locations"]],
-        "files": [{"sha": x["sha"], "size": x["size"], "status": x["status"], "reason": x.get("reason", "")}
-                  for x in d["files"]],
-        # 사람 검토 '개인정보 맞음' (D-84): 값 지문 / 파일(크기+SHA)·항목·위치 / 파일 전체
+        "locations": rows("locations", "type_id", "location"),
+        "files": rows("files", "status"),
+        # 사람 검토 '개인정보 맞음' (D-84): 값 지문 / 파일(크기+지문)·항목·위치 / 파일 전체
         "ok_values": {v["hash"]: v.get("reason", "") for v in d["ok_values"] if not v.get("dead")},
-        "ok_locations": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "location": x["location"],
-                          "reason": x.get("reason", "")} for x in d["ok_locations"]],
-        "ok_files": [{"sha": x["sha"], "size": x["size"], "reason": x.get("reason", "")} for x in d["ok_files"]],
+        "ok_locations": rows("ok_locations", "type_id", "location"),
+        "ok_files": rows("ok_files"),
         # 이 파일의 이 항목 모두 오탐·맞음 (D-127): 위치마다 적지 않고 규칙 한 줄 — 상세 상한 뒤의 검출까지 적용
-        "file_types": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "reason": x.get("reason", "")}
-                       for x in d["file_types"]],
-        "ok_file_types": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "reason": x.get("reason", "")}
-                          for x in d["ok_file_types"]],
-        "file_cols": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "col": x["col"], "reason": x.get("reason", "")}
-                      for x in d["file_cols"]],
-        "ok_file_cols": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "col": x["col"], "reason": x.get("reason", "")}
-                         for x in d["ok_file_cols"]],
+        "file_types": rows("file_types", "type_id"),
+        "ok_file_types": rows("ok_file_types", "type_id"),
+        "file_cols": rows("file_cols", "type_id", "col"),
+        "ok_file_cols": rows("ok_file_cols", "type_id", "col"),
     }
 
 
 # ------------------------------------------------------------------ 검사한 그 파일인지 확인 (D-228)
-class ActionError(Exception):
-    pass
-
-
 class ScannedChanged(ActionError):
     """검사한 뒤 파일이 바뀜(또는 그대로인지 알 수 없음) — 보지 않은 내용을 지우거나 예외·검토 판단으로 적지 않는다."""
 
@@ -324,12 +405,13 @@ def check_seen(path: str, seen: dict | None, st=None):
 
 
 def _seen_sha(path: str, seen: dict | None, sha_of=None) -> tuple:
-    """판단을 적을 파일의 (크기, 내용 지문). 지문을 재기 전과 잰 뒤에 모두 확인해, 그 사이 바뀐 내용에도 적지 않는다."""
+    """판단을 적을 파일의 (크기, 파일 지문). 지문을 재기 전과 잰 뒤에 모두 확인해, 그 사이 바뀐 내용에도 적지 않는다."""
+    key = _answer_key()
     check_seen(path, seen)
     size = os.path.getsize(long_path(path))
     sha = (sha_of or _rule_sha)(path)
     check_seen(path, seen)
-    return size, sha
+    return size, file_mac(key, sha)
 
 
 # ------------------------------------------------------------------ 예외 등록·해제
@@ -338,11 +420,11 @@ def mark_file(path: str, status: str, reason: str = "", seen: dict = None) -> di
         raise ValueError(status)
     size, sha = _seen_sha(path, seen, file_sha256)
     with _lock:
-        d = load()
+        d = _begin()
         d["files"] = [x for x in d["files"] if x["sha"] != sha]
         d["files"].append({"sha": sha, "size": size, "path": path, "status": status, "reason": reason,
                            "at": _now(), "user": _user()})
-        _history(d, status, path, detail=reason)
+        _history(d, status, path, detail=reason, of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -365,7 +447,7 @@ def mark_locations(path: str, items: list, reason: str = "", seen: dict = None) 
         return {"ok": True}
     size, sha = _seen_sha(path, seen)
     with _lock:
-        d = load()
+        d = _begin()
         for type_id, location, masked in items:
             same = _same_loc(sha, type_id, location)
             d["ok_locations"] = [x for x in d["ok_locations"] if not same(x)]
@@ -376,7 +458,7 @@ def mark_locations(path: str, items: list, reason: str = "", seen: dict = None) 
         for t, loc, m in items:
             by_type.setdefault(t, []).append((loc, m))
         for t, its in by_type.items():
-            _history(d, "fp_location", path, detail=_loc_detail(t, its, reason))
+            _history(d, "fp_location", path, detail=_loc_detail(t, its, reason), of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -393,7 +475,7 @@ def _file_type_rule(path: str, type_id: str, reason: str, kind: str, seen: dict 
     size, sha = _seen_sha(path, seen)
     same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
     with _lock:
-        d = load()
+        d = _begin()
         d[other] = [x for x in d[other] if not same(x)]
         d[other_loc] = [x for x in d[other_loc] if not same(x)]
         other_col = "ok_file_cols" if kind == "file_types" else "file_cols"
@@ -402,7 +484,7 @@ def _file_type_rule(path: str, type_id: str, reason: str, kind: str, seen: dict 
         d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "reason": reason,
                         "at": _now(), "user": _user()})
         _history(d, "fp_file_type" if kind == "file_types" else "ok_file_type", path,
-                 detail=f"{_tname(type_id)} 모두" + (f" — {reason}" if reason else ""))
+                 detail=f"{_tname(type_id)} 모두" + (f" — {reason}" if reason else ""), of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -441,14 +523,14 @@ def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str, se
     size, sha = _seen_sha(path, seen)
     same = lambda x: x["sha"] == sha and x["type_id"] == type_id      # noqa: E731
     with _lock:
-        d = load()
+        d = _begin()
         for k in (kind, other):
             d[k] = [x for x in d[k] if not (same(x) and x["col"] == col)]
         d[other_loc] = [x for x in d[other_loc] if not (same(x) and col_key(x["location"]) == col)]
         d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "col": col, "reason": reason,
                         "at": _now(), "user": _user()})
         _history(d, "fp_file_col" if kind == "file_cols" else "ok_file_col", path,
-                 detail=f"{_tname(type_id)} — {col} 모두" + (f" — {reason}" if reason else ""))
+                 detail=f"{_tname(type_id)} — {col} 모두" + (f" — {reason}" if reason else ""), of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -467,7 +549,7 @@ _RULE_KINDS = ("files", "locations", "values", "ok_files", "ok_locations", "ok_v
 
 
 def snapshot() -> dict:
-    d = load()
+    d = _begin()
     return {k: d[k] for k in _RULE_KINDS}
 
 
@@ -484,11 +566,12 @@ def changes(before: dict) -> dict:
 
 def revert(ch: dict, path: str, label: str) -> dict:
     with _lock:
-        d = load()
+        d = _begin()
         for k, (added, gone) in ch.items():
             d[k] = [x for x in d[k] if x not in added]
             d[k] += [x for x in gone if x not in d[k]]
-        _history(d, "undo", path, detail=label)
+        of = next(((x["size"], x["sha"]) for added, gone in ch.values() for x in added + gone if x.get("sha")), None)
+        _history(d, "undo", path, detail=label, of=of)
         save(d)
     return {"ok": True}
 
@@ -496,6 +579,7 @@ def revert(ch: dict, path: str, label: str) -> dict:
 def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str = "") -> dict:
     if not vh:
         raise ValueError("지문 없음")
+    _answer_key()
     with _lock:
         d = load()
         d["ok_values"] = [x for x in d["ok_values"] if x["hash"] != vh]
@@ -513,7 +597,7 @@ def confirm_locations(path: str, items: list, reason: str = "", seen: dict = Non
         return {"ok": True}
     size, sha = _seen_sha(path, seen)
     with _lock:
-        d = load()
+        d = _begin()
         for type_id, location, masked in items:
             same = _same_loc(sha, type_id, location)
             d["locations"] = [x for x in d["locations"] if not same(x)]
@@ -524,7 +608,7 @@ def confirm_locations(path: str, items: list, reason: str = "", seen: dict = Non
         for t, loc, m in items:
             by_type.setdefault(t, []).append((loc, m))
         for t, its in by_type.items():
-            _history(d, "ok_location", path, detail=_loc_detail(t, its, reason))
+            _history(d, "ok_location", path, detail=_loc_detail(t, its, reason), of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -538,6 +622,7 @@ def confirm_value(vh: str, type_id: str, masked: str, path: str = "", reason: st
     """사람 검토: 이 값은 어디서 나와도 개인정보가 맞음. 같은 값의 '오탐(항상 제외)'은 지운다."""
     if not vh:
         raise ValueError("지문 없음")
+    _answer_key()
     with _lock:
         d = load()
         d["values"] = [x for x in d["values"] if x["hash"] != vh]
@@ -553,10 +638,10 @@ def confirm_file(path: str, reason: str = "", seen: dict = None) -> dict:
     """사람 검토: 이 파일의 검출(오탐 처리한 것 빼고)은 모두 개인정보가 맞음. 파일 내용이 바뀌면 풀린다(크기+SHA)."""
     size, sha = _seen_sha(path, seen, file_sha256)
     with _lock:
-        d = load()
+        d = _begin()
         d["ok_files"] = [x for x in d["ok_files"] if x["sha"] != sha]
         d["ok_files"].append({"sha": sha, "size": size, "path": path, "reason": reason, "at": _now(), "user": _user()})
-        _history(d, "ok_file", path, detail=reason)
+        _history(d, "ok_file", path, detail=reason, of=(size, sha))
         save(d)
     return {"ok": True}
 
@@ -564,7 +649,7 @@ def confirm_file(path: str, reason: str = "", seen: dict = None) -> dict:
 def remove_exception(kind: str, ident: str) -> dict:
     """kind: files(sha) / locations(sha|type|location) / values(hash) / file_types(sha|type) — ok_ 붙은 것도 같음"""
     with _lock:
-        d = load()
+        d = _begin()
         before = len(d[kind])
         if kind in ("files", "ok_files"):
             gone = [x for x in d[kind] if x["sha"] == ident]
@@ -591,7 +676,7 @@ def remove_exception(kind: str, ident: str) -> dict:
             what = (f"{_tname(g['type_id'])} " + (g.get("masked") or (f"— {g['col']} 모두" if g.get("col") else "모두")) if g.get("type_id")
                     else ("파일 전체" if ok_kind else FILE_STATUS_LABEL.get(g.get("status", ""), "")))
             _history(d, "unconfirm" if ok_kind else "unexcept", g.get("path") or g.get("first_path", ""),
-                     detail=f"{what} " + ("'개인정보 맞음' 확인을 취소" if ok_kind else "예외를 해제"))
+                     detail=f"{what} " + ("'개인정보 맞음' 확인을 취소" if ok_kind else "예외를 해제"), of=(g.get("size"), g.get("sha")))
         save(d)
         return {"ok": True, "removed": before - len(d[kind])}
 
@@ -605,67 +690,108 @@ WIPED_NOTE = "(파일을 완전 삭제할 때 가린 값과 위치를 지움)"
 SAME_SIZE_READ = 200 << 20      # 남은 파일과 내용이 같은지 볼 때 읽는 양의 한도 (넘으면 같다고 보고 기록을 둔다)
 
 
+def _of_file(d: dict) -> list:
+    """어느 파일에 대한 것인지 적힌 줄 모두: 맞음·오탐 기록과 조치 이력."""
+    return [x for k in _FILE_RULES for x in d[k]] + [h for h in d["history"] if h.get("sha")]
+
+
+def _mark_of(x: dict) -> tuple:
+    return x.get("size"), x.get("sha")
+
+
 def file_marks(paths) -> dict:
-    """{경로: (크기, 내용 지문)} — 맞음·오탐 기록이 걸린 파일만. 지우기 전에 부른다. 크기가 같은 기록이 없는 파일은 읽지 않는다."""
-    d = load()
-    rules = {(x["size"], x["sha"]) for k in _FILE_RULES for x in d[k]}
-    sizes, out = {n for n, _ in rules}, {}
+    """{경로: (크기, 파일 지문)} — 답하거나 조치한 기록이 있는 파일만. 지우기 전에 부른다. 크기가 같은 기록이 없는 파일은 읽지 않는다."""
+    d, key = current(), local_key()
+    known = {_mark_of(x) for x in _of_file(d)}
+    sizes, out = {n for n, _ in known}, {}
     for p in paths:
         try:
             n = os.path.getsize(long_path(p))
-            if n in sizes and (n, _rule_sha(p)) in rules:
-                out[p] = (n, _rule_sha(p))
+            m = (n, file_mac(key, _rule_sha(p))) if n in sizes else None
+            if m in known:
+                out[p] = m
         except OSError:
             pass                                     # 지우는 쪽에서 사유와 함께 알림
     return out
 
 
-def _still_there(marks: set, left) -> set:
-    """marks 가운데 같은 내용의 파일이 아직 남아 있는 것. left: 남은 파일의 (경로, 크기). 크기가 같은 것만 읽어 비교한다."""
-    same, budget = set(), SAME_SIZE_READ
+def _still_there(marks: set, left) -> dict:
+    """marks 가운데 같은 내용의 파일이 아직 남아 있는 것 → 그 경로. left: 남은 파일의 (경로, 크기). 크기가 같은 것만 읽어 비교한다.
+    읽지 못하거나 읽는 양의 한도를 넘어 같을 수도 있다고 본 것은 경로를 비워 둔다."""
+    same, budget, key = {}, SAME_SIZE_READ, local_key()
     for p, n in left:
-        of_size = {m for m in marks - same if m[0] == n}
+        of_size = {m for m in marks if m not in same and m[0] == n}
         if not of_size:
             continue
         budget -= n
         try:
-            same |= of_size if budget < 0 else of_size & {(n, _rule_sha(p))}
+            hit = {} if budget < 0 else {(n, file_mac(key, _rule_sha(p))): p}
         except FileNotFoundError:
-            pass
+            continue
         except OSError:
-            same |= of_size                          # 읽을 수 없으면 같을 수도 있다고 본다
+            hit = {}
+        same.update({m: hit[m] for m in of_size if m in hit} if hit else dict.fromkeys(of_size, ""))
     return same
 
 
-def forget_wiped(paths, marks: dict, left=()):
-    """완전 삭제한 파일의 흔적을 지운다: 그 파일에만 걸린 맞음·오탐 기록(가린 값·위치)과 조치 이력에 적힌 가린 값.
-    같은 내용의 파일이 결과에 남아 있으면(left) 그 기록은 둔다 — 지우면 남은 파일을 다시 물어야 한다. '항상 제외'·'어디서나 맞음'은
-    파일이 아니라 값에 대한 규칙이라 두고, 조치 이력은 언제 누가 무엇을 했는지만 남긴다."""
+def _other_places(d: dict, marks: set, paths: set, online: set) -> tuple:
+    """지운 파일과 내용이 같은 파일이 전에 있던 다른 위치 — 이번 결과에 없는 폴더의 원본은 여기서만 안다 (D-250).
+    돌려주는 것: (지금 확인할 수 없어 남아 있다고 보는 것 {지문: 경로}, 확인할 것 [(경로, 크기)]).
+    online: 네트워크 위치에서 지운 것의 지문 — 이것만 네트워크에 물어본다. 연결이 끊긴 서버는 대답을 오래 기다리게 되므로."""
+    unsure, look = {}, []
+    for p, m in {(x["path"], _mark_of(x)) for x in _of_file(d) if x.get("path") and x["path"] not in paths and _mark_of(x) in marks}:
+        try:
+            if (is_network_path(p) and m not in online) or not os.path.exists(os.path.splitdrive(p)[0] + os.sep):
+                unsure[m] = p                        # 빼 둔 이동식 디스크, 연결하지 않은 네트워크 드라이브
+            else:
+                look.append((p, os.path.getsize(long_path(p))))
+        except (FileNotFoundError, NotADirectoryError):
+            pass                                     # 그 뒤에 없어진 파일
+        except OSError:
+            unsure[m] = p
+    return unsure, look
+
+
+def forget_wiped(paths, marks: dict, left=()) -> set:
+    """완전 삭제한 파일의 흔적을 지운다: 그 파일에만 걸린 맞음·오탐 기록(가린 값·위치)과 조치 이력에 적힌 가린 값. 돌려주는 것: 지운 지문.
+    같은 내용의 파일이 결과(left)나 전에 답한 다른 위치에 남아 있으면 그 기록은 둔다 — 지우면 남은 파일을 다시 물어야 한다.
+    '항상 제외'·'어디서나 맞음'은 파일이 아니라 값에 대한 규칙이라 두고, 조치 이력은 언제 누가 무엇을 했는지만 남긴다.
+    이력은 같은 파일을 다른 경로로 적은 것도 지운다(연결한 드라이브와 \\서버 경로). 그 경로에 지금 파일이 있으면 다른 파일이므로 둔다."""
     paths, gone, changed = set(paths), {marks[p] for p in paths if p in marks}, False
 
     def mine(x):
-        return (x["size"], x["sha"]) in gone or x.get("path") in paths
+        return _mark_of(x) in gone or x.get("path") in paths
 
-    d = load()
-    stay = _still_there({(x["size"], x["sha"]) for k in _FILE_RULES for x in d[k] if mine(x)}, left)
+    d = _begin()
+    about = {_mark_of(x) for x in _of_file(d) if mine(x)}
+    unsure, look = _other_places(d, about, paths, {marks[p] for p in paths if p in marks and is_network_path(p)})
+    stay = {**unsure, **_still_there(about - set(unsure), list(left) + look)}
+    there, same_file = {p for p, _ in look}, set(paths)
     with _lock:
-        d = load()
+        d = _begin()
         for k in _FILE_RULES:
-            keep = [x for x in d[k] if not mine(x) or (x["size"], x["sha"]) in stay]
-            changed |= len(keep) < len(d[k])
+            keep = [x for x in d[k] if not mine(x) or _mark_of(x) in stay]
+            if len(keep) < len(d[k]):
+                changed = True
+                same_file |= {x.get("path") for x in d[k] if mine(x) and _mark_of(x) not in stay} - there
             d[k] = keep
+            for x in keep:
+                if x.get("path") in paths and stay[_mark_of(x)]:       # 남은 파일의 경로로 바꿔 적음
+                    x["path"], changed = stay[_mark_of(x)], True
         for h in d["history"]:
-            if h.get("path") in paths and h.get("action") in _SHOWS_VALUE and h.get("detail") != WIPED_NOTE:
+            if h.get("action") in _SHOWS_VALUE and h.get("detail") != WIPED_NOTE and \
+                    (h.get("path") in same_file or (_mark_of(h) in gone and _mark_of(h) not in stay and h.get("path") not in there)):
                 h["detail"], changed = WIPED_NOTE, True
         for x in d["values"] + d["ok_values"]:
             if x.get("first_path") in paths:
                 x["first_path"], changed = "", True
         if changed:
             save(d)
+    return gone - set(stay)
 
 
 def list_exceptions() -> dict:
-    d = load()
+    d = _begin()
     return {"files": d["files"], "locations": d["locations"],
             "values": [{k: v for k, v in x.items()} for x in d["values"]],
             "ok_files": d["ok_files"], "ok_locations": d["ok_locations"],
@@ -675,7 +801,7 @@ def list_exceptions() -> dict:
 
 
 def history() -> list:
-    return load()["history"]
+    return _peek()["history"]
 
 
 def log_action(action: str, path: str, result: str, detail: str = ""):
@@ -683,9 +809,12 @@ def log_action(action: str, path: str, result: str, detail: str = ""):
         real = real_place(path)
         detail += (" · " if detail and real else "") + (f"실제 위치: {real}" if real else "")
     with _lock:
-        d = load()
-        _history(d, action, path, result, detail)
-        save(d)
+        try:
+            d = load()
+            _history(d, action, path, result, detail)
+            save(d)
+        except (CannotRead, OSError) as e:           # 조치는 이미 끝났으므로 이력을 못 적었다고 실패로 알리지 않는다
+            log.warning("조치 이력을 적지 못함: %s %s (%s)", action, result, type(e).__name__)
 
 
 # ------------------------------------------------------------------ 삭제
@@ -693,6 +822,8 @@ def _check_target(path: str):
     lp = long_path(path)
     if not os.path.isfile(lp):
         raise ActionError("파일을 찾을 수 없습니다")
+    if os.path.islink(lp):
+        return                                       # 링크는 이름만 지우므로 원본에 쓸 수 있는지는 보지 않는다 (D-249)
     if not os.access(lp, os.W_OK):
         raise ActionError("읽기 전용 파일이라 조치할 수 없습니다 (파일 속성을 확인하세요)")
     try:
@@ -744,16 +875,38 @@ def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
             sync()
 
 
+# ------------------------------------------------------------------ 이름이 지금도 그 파일인지 (D-249)
+SWAPPED = "지우는 사이 같은 이름이 다른 파일로 바뀌어 지우지 않았습니다. 다시 검사해 결과를 확인한 뒤 하세요"
+SWAPPED_LATE = "원본은 덮어써 지웠지만, 그 사이 같은 이름으로 생긴 다른 파일은 지우지 않았습니다"
+
+
+def _same_file(name, opened) -> bool:
+    """이름이 가리키는 파일(os.lstat)이 연 그 파일(os.fstat)인지. 파일 번호를 알려 주지 않는 저장 위치면 크기로 견준다.
+    장치 번호는 아래 32비트만 본다 — Windows 는 묻는 방법에 따라 32비트나 64비트로 알려 준다."""
+    if name.st_ino and opened.st_ino:
+        return name.st_ino == opened.st_ino and not (name.st_dev ^ opened.st_dev) & 0xFFFFFFFF
+    return name.st_size == opened.st_size
+
+
+def _put_back(tmp: str, lp: str):
+    """지우려고 바꾼 이름이 우리가 본 그 파일이 아니었을 때 원래 이름으로 돌려놓는다. 그새 그 이름이 또 생겼으면 덮어쓰지 않고 다른 이름을 준다."""
+    patiently(os.rename, tmp, long_path(_unique(lp)))
+
+
 # ------------------------------------------------------------------ 내용을 다른 이름과 함께 쓰는 파일 (D-239)
 def shared_with(path: str, st=None) -> dict | None:
     """이 파일의 내용을 고르지 않은 다른 파일도 쓰는지. 그렇다면 덮어쓰지 않는다 — 그 파일까지 비게 된다.
     {"kind": "sym", "n": 1, "names": [원본]} 다른 곳의 원본을 가리키는 링크 /
     {"kind": "hard", "n": 다른 이름 수, "names": [알아낸 다른 이름]} 한 내용에 이름이 여럿(하드 링크) / None 이 이름만의 내용.
-    st: 이미 연 손잡이의 os.fstat 값(없으면 경로로 확인)."""
+    st: 이미 연 손잡이의 os.fstat 값. 이름이 그새 다른 파일로 바뀌었으면 ScannedChanged — 링크였던 이름이 보통 파일로 바뀌면
+    손잡이는 고르지 않은 바깥 원본이라, 이름만 보고 '링크 아님'으로 알면 그 원본을 덮어쓴다 (D-249)."""
     lp = long_path(path)
-    if os.path.islink(lp):
+    name = os.lstat(lp)
+    if stat.S_ISLNK(name.st_mode):
         return {"kind": "sym", "n": 1, "names": [from_extended(os.path.realpath(lp))]}
-    n = (st or os.stat(lp)).st_nlink - 1
+    if st is not None and not _same_file(name, st):
+        raise ScannedChanged(SWAPPED)
+    n = name.st_nlink - 1
     return {"kind": "hard", "n": n, "names": _hard_link_names(path)} if n > 0 else None
 
 
@@ -762,11 +915,18 @@ def _hard_link_names(path: str) -> list:
     try:
         lp = long_path(path)
         me = from_extended(os.path.realpath(lp))             # 짧은 이름(ABCDEF~1)이나 가상 드라이브로 적힌 경로여도 자기 자신을 세지 않게
-        drive = os.path.splitdrive(me)[0]
-        return [n for n in (drive + x for x in _link_names(lp))
-                if os.path.normcase(n) != os.path.normcase(me) and os.path.exists(long_path(n))]
+        drive, st = os.path.splitdrive(me)[0], os.stat(lp)
+        return [n for n in (drive + x for x in _link_names(lp)) if os.path.normcase(n) != os.path.normcase(me) and _is_file(n, st)]
     except Exception:
         return []
+
+
+def _is_file(path: str, st) -> bool:
+    """그 경로에 바로 그 파일이 있는지 — 폴더에 붙인 드라이브나 가상 드라이브에서는 드라이브 글자를 붙인 경로가 다른 파일일 수 있다 (D-249)."""
+    try:
+        return _same_file(os.stat(long_path(path)), st)
+    except OSError:
+        return False
 
 
 def _link_names(lp: str) -> list:
@@ -830,7 +990,7 @@ def shared_before(paths) -> list:
             st = os.stat(long_path(p))
             m = shared_with(p, st)
             out.append({"id": (st.st_dev, st.st_ino), **({"shared": m} if m else {})})
-        except OSError:
+        except (OSError, ActionError):
             out.append({})
     return [r.get("shared") for r in settle_shared(out, moved=True)]
 
@@ -844,9 +1004,9 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
     seen: 검사 결과에서 온 조치면 scan_mark(결과) — 검사한 뒤 바뀐 파일이면 지우지 않고 ScannedChanged (D-228)."""
     _check_target(path)
     lp = long_path(path)
-    size = os.path.getsize(lp)
+    size, link = os.path.getsize(lp), os.path.islink(lp)
     try:
-        with open(lp, "r+b", buffering=0) as fh:
+        with open(lp, "rb" if link else "r+b", buffering=0) as fh:
             st = os.fstat(fh.fileno())                      # 확인한 그 손잡이로 덮어씀 — 확인과 삭제 사이에 바꿔치기할 수 없게
             if seen is not None:
                 check_seen(path, seen, st)
@@ -867,7 +1027,9 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
                     raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
                 size = now["size"]
                 fh.seek(0)
-            shared = shared_with(path, os.fstat(fh.fileno()))      # 연 뒤에 봄 — 여는 사이 링크로 바뀌어도 원본을 덮어쓰지 않게
+            shared = shared_with(path, os.fstat(fh.fileno()))      # 연 뒤에 봄 — 여는 사이 링크로(또는 링크에서) 바뀌어도 원본을 덮어쓰지 않게
+            if link and not shared:
+                raise ScannedChanged(SWAPPED)
             if not shared:
                 overwrite_passes(fh, size, on_bytes, lambda: os.fsync(fh.fileno()))
                 fh.seek(0)
@@ -875,17 +1037,14 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
                 os.fsync(fh.fileno())
             elif on_bytes:
                 on_bytes(size)                              # 덮어쓰지 않아도 진행 막대의 몫은 채움
-            opened = file_mark(os.fstat(fh.fileno()))
-        if expect is not None:
-            try:
-                cur = file_mark(os.stat(lp))
-            except OSError:
-                cur = None
-            # 덮어쓰는 사이 경로가 다른 파일로 바뀌었으면(리눅스) 그 파일은 건드리지 않음 — 지운 것은 처음 확인한 원본뿐
-            if cur is None or (opened["ino"] and cur["ino"] and (opened["ino"], opened["dev"]) != (cur["ino"], cur["dev"])):
-                raise OriginalChanged("원본은 덮어써 지웠지만, 그 사이 같은 이름으로 생긴 다른 파일은 지우지 않았습니다")
-        tmp = os.path.join(os.path.dirname(lp), "~pis" + secrets.token_hex(8) + ".tmp")
+            opened = os.fstat(fh.fileno())
+        # 덮어쓰는 사이 같은 이름으로 다른 파일이 생겼으면 그 파일은 지우지 않음. 우리만 아는 이름으로 옮긴 뒤에 견주므로 그 사이가 없음
+        tmp = long_path(os.path.join(os.path.dirname(lp), "~pis" + secrets.token_hex(8) + ".tmp"))
         os.replace(lp, tmp)
+        now, sym = os.lstat(tmp), bool(shared) and shared["kind"] == "sym"
+        if stat.S_ISLNK(now.st_mode) != sym or not (sym or _same_file(now, opened)):
+            _put_back(tmp, lp)
+            raise (OriginalChanged if expect is not None else ScannedChanged)(SWAPPED if shared else SWAPPED_LATE)
         os.remove(tmp)
     except (OriginalChanged, ScannedChanged):
         raise
@@ -1069,13 +1228,13 @@ def check_password(pw: str) -> str:
 
 
 def _unique(path: str) -> str:
-    if not os.path.exists(path):
-        return path
+    """아직 없는 이름. 긴 경로도 열 때와 같은 방법으로 물어본다 — 있는데 없다고 하면 앞서 만든 암호 압축 파일을 덮어쓴다 (D-249)."""
     stem, ext = os.path.splitext(path)
-    n = 2
-    while os.path.exists(f"{stem}({n}){ext}"):
+    n = 1
+    while os.path.lexists(long_path(path)):
         n += 1
-    return f"{stem}({n}){ext}"
+        path = f"{stem}({n}){ext}"
+    return path
 
 
 class Cancelled(Exception):

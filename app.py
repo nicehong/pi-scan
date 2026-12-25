@@ -234,10 +234,12 @@ class Api:
             t.join(timeout)
 
     def _lock_old_data(self):
-        """예전 판(0.5.49까지)이 잠그지 않고 둔 비밀키와 지난 결과를 Windows 계정으로 잠근다 (D-240)."""
+        """예전 판(0.5.49까지)이 잠그지 않고 둔 비밀키와 지난 결과를 Windows 계정으로 잠그고(D-240), 답 기록의 파일 지문을 비밀키를
+        거친 것으로 바꾼다(D-250)."""
         try:
+            session_store.drop_leftovers()
+            _actions.current()
             if winlock.available():
-                _actions.local_key()
                 with self._store_lock:
                     if session_store.lock_old():
                         log.info("예전 지난 결과를 Windows 계정으로 잠금")
@@ -249,7 +251,7 @@ class Api:
             return {"exists": False}
         info = session_store.info()
         if info.get("locked"):
-            info["lost_rules"] = _actions.lost_rules()      # 같은 까닭으로 적용되지 않는 값 규칙 수
+            info["lost_rules"] = _actions.lost_rules()      # 같은 까닭으로 적용되지 않는 답의 수
         return info
 
     def open_last_result(self):
@@ -783,7 +785,7 @@ class Api:
                     A.mark_file(path, action, reason, seen=seen[i])
                     rescan.append(i)
                 elif action == "unexcept":
-                    A.remove_exception("files", A.file_sha256(path))
+                    A.remove_exception("files", A.file_print(path))
                     rescan.append(i)
                 else:
                     A.log_action("rescan", path, "완료")
@@ -816,8 +818,13 @@ class Api:
         if not paths:
             return
         with self._review_lock:
-            self._undo = [u for u in self._undo if u["path"] not in paths]
-            _actions.forget_wiped(paths, marks, [(f["path"], f.get("size")) for f in self._scanner.files if f["status"] != "removed"])
+            try:
+                gone = _actions.forget_wiped(paths, marks, [(f["path"], f.get("size")) for f in self._scanner.files if f["status"] != "removed"])
+            except (_actions.ActionError, OSError) as e:
+                log.warning("완전 삭제한 파일의 답 기록을 지우지 못함 (%s)", type(e).__name__)      # 파일은 이미 지웠으므로 조치는 성공
+                gone = set()
+            self._undo = [u for u in self._undo if u["path"] not in paths
+                          and not any((x.get("size"), x.get("sha")) in gone for added, cut in u["ch"].values() for x in added + cut)]
 
     def _mark_shared(self, i, path, shared, did):
         """고른 이름만 처리하고 내용은 다른 파일에 남은 것 (D-239) — '완전 삭제함'이라고 적지 않는다."""
@@ -1023,6 +1030,8 @@ class Api:
             ch = A.changes(before)
         except A.ScannedChanged as e:
             return {"error": str(e), "changed": True, "index": fi, "name": os.path.basename(path)}
+        except A.ActionError as e:
+            return {"error": str(e)}
         except (OSError, ValueError, IndexError, TypeError) as e:
             return {"error": f"처리하지 못했습니다 ({type(e).__name__})"}
         paths = [self._scanner.files[t]["path"] for t in targets]
@@ -1056,9 +1065,9 @@ class Api:
             u = self._undo.pop()
             try:
                 A.revert(u["ch"], u["path"], u["label"])
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, A.ActionError) as e:
                 self._undo.append(u)
-                return {"error": f"되돌리지 못했습니다 ({type(e).__name__})"}
+                return {"error": f"되돌리지 못했습니다 ({e if isinstance(e, A.ActionError) else type(e).__name__})"}
         if set(u["paths"]) <= self._review_dirty:          # 연속 검토 중이라 아직 결과에 반영하지 않은 판단
             return {"ok": True, "undo": len(self._undo), "label": u["label"], "pending": True}
         r = self._review_apply(u["paths"])
@@ -1067,7 +1076,10 @@ class Api:
 
     def list_exceptions(self):
         from pii import actions as A
-        d = A.list_exceptions()
+        try:
+            d = A.list_exceptions()
+        except A.ActionError as e:
+            return {"error": str(e)}
         for v in d["values"]:
             v.pop("hash_full", None)
         return d
@@ -1078,7 +1090,10 @@ class Api:
                         "file_cols", "ok_file_cols"):
             return {"error": "알 수 없는 예외 종류"}
         with self._review_lock:
-            r = A.remove_exception(kind, ident)
+            try:
+                r = A.remove_exception(kind, ident)
+            except A.ActionError as e:
+                return {"error": str(e)}
         rescanned = 0
         if not self._scanner.running and self._scanner.files:
             # '개인정보 맞음' 해제는 확인이 붙은 파일을, 예외·오탐 해제는 예외·오탐이 있는 파일을 다시 검사 (3차 검토 B-2)
