@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..labels import join_labels
+
 
 class CannotScan(Exception):
     """오류로 멈추지 않고 '검사 못함(사유)'로 기록할 때 쓴다."""
@@ -262,8 +264,8 @@ _WS = re.compile(r"\s+")
 
 
 def norm_header(s: str) -> str:
-    """열 제목의 줄바꿈·연속 공백을 공백 하나로 ('법인\n등록번호' → '법인 등록번호', D-146)"""
-    return _WS.sub(" ", s or "").strip()
+    """열 제목의 줄바꿈·연속 공백을 공백 하나로 ('법인\n등록번호' → '법인 등록번호', D-146), 글자를 띄어 쓴 표지는 붙임 ('성    명' → '성명', D-252)"""
+    return join_labels(_WS.sub(" ", s or "").strip()).strip()
 
 
 _HDR_WORD = re.compile(r"성명|이름|성함|주소|연락처|전화|휴대|핸드폰|생년|생일|주민|외국인|이메일|메일|부서|소속|직위|직급|직책|계좌|은행|예금주|"
@@ -292,9 +294,10 @@ _BANNER = re.compile(r"(?:19|20)\d{2}|(?:명단|명부|목록|현황|대장|내�
 def banner_header_rows(top: list, sub: list) -> bool:
     """첫 줄은 표 제목 하나('2026년 신청자 명단,,,')이고 둘째 줄이 진짜 열 제목인가 (D-194 보완).
     둘째 줄은 두 칸 이상이 모두 짧고 숫자는 '전화1' 같은 한 자리만, 절반 이상이 열 제목 낱말이어야 한다."""
-    if len(top) < 2 or not top[0].strip() or any(x.strip() for x in top[1:]) or not _BANNER.search(top[0].strip()):
-        return False
-    filled = [x.strip() for x in sub if x.strip()]
+    title = top[0].strip() if top else ""
+    if len(top) < 2 or not title or any(x.strip() for x in top[1:]) or not (_BANNER.search(title) or _BANNER.search(title.replace(" ", ""))):
+        return False                                       # '참 석 자 명 단'처럼 띄어 쓴 제목도 (D-252)
+    filled = [norm_header(x) for x in sub if x.strip()]
     if len(filled) < 2 or any(len(x) > 15 or re.search(r"\d{2}|@", x) for x in filled):
         return False
     return sum(1 for x in filled if _HDR_WORD.search(x)) * 2 >= len(filled)

@@ -171,7 +171,7 @@ def extract_rtf(path: str, settings: dict):
     for name, v in infos:
         rid += 1
         yield Segment(f"문서 정보 '{name}'", v, rid, "항목")
-    from .base import build_row
+    from .base import build_row, norm_header
     para = tbl = 0
     for kind, val in paras:
         if kind == "p":
@@ -180,7 +180,7 @@ def extract_rtf(path: str, settings: dict):
             yield Segment(f"{para}번째 문단", val, rid, "문단")
             continue
         tbl += 1                                  # 표: 첫 행을 열 제목으로 (워드 표와 같은 위치 표기)
-        headers = val[0]
+        headers = [norm_header(v) for v in val[0]]
         for r, row in enumerate(val, 1):
             if not any(c for c in row):
                 continue

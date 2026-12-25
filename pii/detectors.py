@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Callable, Optional
 
+from .labels import join_labels
 from .legal_basis import CATEGORIES
 from .loose13 import BARE13
 from .settings import GRADE_ORDER, resource_dir
@@ -187,7 +188,14 @@ def _whole_word_re(k: str):
     return None
 
 
-_LEFT_BOUND_KW = {"환자", "본인", "집전화"}
+# '국제 전화'·'안내 번호'·'과제 번호' 속의 '제 전화'·'내 번호'·'제 번호'도 아님 (D-252)
+_LEFT_BOUND_KW = {"환자", "본인", "집전화", "제 번호", "제 전화", "내 번호"}
+
+
+def _kw_alt(keywords) -> str:
+    """여러 표지를 한 번에 찾는 식 — 긴 것부터, 다른 낱말의 끝에서 걸리면 안 되는 것은 낱말 첫머리에서만 (D-252).
+    앞 글자 확인을 낱말 뒤에 둔다 — 앞에 두면 정규식 엔진이 첫 글자로 건너뛰지 못해 일곱 배 느림"""
+    return "|".join(re.escape(k) + (f"(?<![가-힣]{re.escape(k)})" if k in _LEFT_BOUND_KW else "") for k in sorted(keywords, key=len, reverse=True))
 
 
 # 한 글자씩 띄운 숫자 구간 — 숫자 8개 이상이 모두 빈칸(또는 ' - ')으로 떨어져 있을 때만 (보통 묶음 '010 1234 5678' 은 해당 없음)
@@ -1358,9 +1366,9 @@ TEL_OFFICE_KW = ("대표전화", "대표 전화", "대표번호", "대표 번호
                  "기관전화", "기관연락처", "기관 연락처", "부서전화", "부서 전화", "부서연락처", "부서 연락처", "부서대표", "부서 대표",
                  "공용번호", "업체전화", "업체 전화", "매장전화", "매장 전화", "시설전화", "시설 전화", "사업장전화", "사업장 전화")   # D-187    # '문자 전송'·'상품 교환'은 아님 (D-182, H-06)
 # 사적 표지(두 글자 이상)도 넣어 값에 가장 가까운 표지가 '보호자'면 앞의 '팩스'로 버리지 않음 — '팩스 없음, 보호자 031-…' (D-182, H-06)
-_TEL_ANY_LABEL = re.compile("|".join(re.escape(k) for k in sorted(
+_TEL_ANY_LABEL = re.compile(_kw_alt(
     TEL_OFFICE_KW + ("전화", "tel", "연락처", "phone", "휴대", "핸드폰", "자택", "직통", "담당")
-    + tuple(k for k in TEL_PRIVATE_KW if len(k) >= 2), key=len, reverse=True)))
+    + tuple(k for k in TEL_PRIVATE_KW if len(k) >= 2)))
 
 
 # 부서·기관 이름 꼬리 — 번호 바로 앞 낱말이 이것으로 끝나면 부서·기관 공용번호 (D-181). '사무실'은 개인의 사무실 번호로도 흔해 뺌
@@ -1479,7 +1487,7 @@ def _other_person_cell(ctx) -> bool:
                 r = True
                 break
             v = ctx.text[c[0]:c[1]].strip()
-            if 2 <= len(v) <= 5 and not _CEO_HDR.fullmatch(h) and near_name_ok(v.replace(" ", "")) and v not in _DONG_NAMES and v not in _CITY_NAMES:
+            if 2 <= len(v) <= 5 and not _CEO_HDR.fullmatch(h) and near_name_ok(v.replace(" ", "")) and not _dong_name(v) and v not in _CITY_NAMES:
                 r = True
                 break
         ctx._opc = r
@@ -1517,7 +1525,7 @@ def _tel_office_label(ctx, m) -> Optional[str]:
     (같은 칸 바로 앞에 자택·신청인 같은 사적 표지가 있으면 예외) ② 아니면 값에 가장 가까운 전화 표지가 기관 표지인가 (D-180·D-182)"""
     global _TEL_PRIVATE_IN
     if _TEL_PRIVATE_IN is None:
-        _TEL_PRIVATE_IN = re.compile("|".join(re.escape(k) for k in sorted(TEL_PRIVATE_KW, key=len, reverse=True)))
+        _TEL_PRIVATE_IN = re.compile(_kw_alt(TEL_PRIVATE_KW))
     win = ctx.text[max(0, m.start() - 25): m.start()].lower()
     win = win[max(win.rfind("\t"), win.rfind("\n")) + 1:]          # 같은 칸·줄 안만 (D-182, H-06·M-04)
     hdr = (ctx.header(m.start()) or "").lower()
@@ -2040,9 +2048,11 @@ _VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "
 
 # 성씨 글자로 시작하는 문서 낱말 — 담당·문의·작성·강사 옆에서 이름으로 읽히던 것 (D-209, 사용자 결과 파일 2026-12-22)
 _NOT_NAME_RAW = _load_words("not_name_words_ko.txt")
-_NOT_NAME = frozenset(w.lstrip("~") for w in _NOT_NAME_RAW)      # '…로 보내 주시기 바랍니다'·'지난주' — 이름일 수 없는 일상 낱말 (D-242)
+_NOT_NAME = frozenset(w.lstrip("~=") for w in _NOT_NAME_RAW)      # '…로 보내 주시기 바랍니다'·'지난주' — 이름일 수 없는 일상 낱말 (D-242)
 # 사람 이름이기도 한 낱말('노숙자 지원'과 '성명: 노숙자') — 표지·직위가 붙었거나 번호가 바로 이어질 때만 이름 (D-246)
 _WORD_NAMES = frozenset(w[1:] for w in _NOT_NAME_RAW if w[0] == "~")
+# 직위가 뒤따라도 낱말인 것 — '조선대 교수'. '성명:' 바로 뒤와 '성명' 열에서만 이름 (D-252)
+_LABEL_ONLY = frozenset(w[1:] for w in _NOT_NAME_RAW if w[0] == "=")
 _GIVEN2 = _load_words("given_names_ko.txt")                      # 두 글자 이름 — 이름일 근거를 더하고(D-242), 드문 글자가 든 이름도 찾음(D-246)
 _COMMON_GIVEN = frozenset(w for w in _GIVEN2 if w[0] not in "-+")
 _GIVEN3 = _load_words("given_names_more_ko.txt")                 # 덜 흔한 이름 — 앞 두 글자가 보통 낱말이 아닐 때만 근거로 씀 (D-246)
@@ -2050,7 +2060,7 @@ _LESS_GIVEN = frozenset(w[0] + c for w in _GIVEN3 if w[0] != "-" for c in w[2:])
 _COMMON_GIVEN_NOT = frozenset(w[1:] for w in _GIVEN2 + _GIVEN3 if w[0] == "-")
 _NAME_ANYWAY = frozenset(w[1:3] + c for w in _GIVEN2 if w[0] == "+" for c in w[4:])      # '+이미:나란' → 이미나·이미란 (D-246)
 # 문장에서는 늘 낱말로 읽히지만 '성명:' 바로 뒤·'성명' 열에 있으면 이름인 것 — '이동한 거리'와 '성명: 이동한' (D-246)
-_LABEL_NAMES = frozenset("이동한 이상은 이상인 이수한 이용한 이주한 조성하 조성한 조정은 지정은".split()) | _WORD_NAMES
+_LABEL_NAMES = frozenset("이동한 이상은 이상인 이수한 이용한 이주한 조성하 조성한 조정은 지정은".split()) | _WORD_NAMES | _LABEL_ONLY
 _COMMON_SURNAMES = frozenset("김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현")
 _DOC_WORDS = frozenset("""부서명 부호명 부품명 차량명 강의명 도서명 양식명 원본명 장소명 전시명 문서명 서류명 하시기 하시면 경영진 임원진 단시간
 장애성 성지향 정례화 정식화 방법론 최종본 황금률 인솔자 고시문 고지문 표준임""".split())
@@ -2060,9 +2070,24 @@ _DOC_WORDS = frozenset("""부서명 부호명 부품명 차량명 강의명 도�
 _NAME_HEADS = frozenset(_load_words("name_heads_ko.txt")) | frozenset(w for w in COMMON2 | LAW_WORDS if len(w) == 2)
 
 
+# 두 글자 성('동방'·'서문'·'선우')과 모양이 같은 상호의 끝 — '동방의원'·'서문화원'. 덜 흔한 이름과 같은 것(석재·화원)도 상호로 봄 (D-252)
+_FIRM_TAIL = frozenset("의원 학원 화재 운수 석재 철강 세탁 미용 보석 정육 화원 중학 요양 안과 소아".split())
+
+
 def _has_final(c: str) -> bool:
     """받침이 있는 글자인가 — 조사 '은'은 받침 뒤에만 온다 ('목록은'은 낱말+조사, '유지은'은 이름)"""
     return (ord(c) - 0xAC00) % 28 != 0
+
+
+def _josa_fits(v: str) -> bool:
+    """끝 글자가 앞 글자의 받침과 맞는 조사(또는 님·씨)인가 — '박서연과'·'김민수가'는 예, '신정상가'·'서문상가'는 아니요 (D-252)"""
+    return v[-1] in "님씨" or (v[-1] in "과은이") == _has_final(v[-2]) and not v.endswith("안과")      # '강서안과 02-…'는 병원
+
+
+def _particle_form(v: str) -> bool:
+    """'이동은'·'상황은'처럼 '보통 낱말 + 조사 은·이'로도 읽히는 세 글자 (D-252). 공개 글 2,368만 자에 나온 867번이 모두 낱말이었다.
+    '박정은'·'이영은'처럼 이름으로 읽히는 것은 given_names_ko.txt 에 '+'로 적어 둔다."""
+    return len(v) == 3 and v[2] in "은이" and v[:2] in _NAME_HEADS and _has_final(v[1]) and v not in _NAME_ANYWAY
 
 
 def _known_word(v: str) -> bool:
@@ -2112,7 +2137,7 @@ def listed_name(v: str) -> bool:
     성과 합치면 보통 낱말이 되는 것(유성구·이정표 …)과 낱말 목록에 있는 말은 아님. '정상화'처럼 앞 두 글자만 낱말인 것은
     여기서 거르지 않는다 — '성명:' 뒤처럼 자리가 분명하면 이름이고, 문장 속에서는 _sent_name_ok 가 가른다."""
     given = v[1:] if len(v) == 3 and v[0] in _COMMON_SURNAMES else v[2:] if len(v) == 4 and v[:2] in SURNAMES else ""
-    if given not in _COMMON_GIVEN and (given not in _LESS_GIVEN or len(v) == 3 and v[:2] in _NAME_HEADS):
+    if given not in _COMMON_GIVEN and (given not in _LESS_GIVEN or (v[:2] in _NAME_HEADS if len(v) == 3 else given in _FIRM_TAIL)):
         return False
     return (v not in _COMMON_GIVEN_NOT and v not in _ADJ_STOP and v not in _DONG_NAMES and v not in _CITY_NAMES
             and (v in _NAME_ANYWAY or not _known_word(v)))
@@ -2159,14 +2184,25 @@ def near_name_ok(v: str) -> bool:
 
 
 @functools.lru_cache(maxsize=8192)
-def common_name(v: str) -> bool:
-    """문장 속에서도 흔한 이름인가 ('박서연'은 예, '이야길'은 아니요). 이름일 근거를 더하는 데 쓴다 — 아니라고 해서 이름이 아니라고 보지 않음 (D-242)"""
+def known_name(v: str) -> bool:
+    """이름 목록에 있고 문장 속에서도 이름 모양인가 — 표지·직위가 붙어 이름인 것이 분명한 자리에서 쓴다 (D-252)"""
     return listed_name(v) and near_name_ok(v)
+
+
+@functools.lru_cache(maxsize=8192)
+def common_name(v: str) -> bool:
+    """문장 속에서도 흔한 이름인가 ('박서연'은 예, '이야길'은 아니요). 이름일 근거를 더하는 데 쓴다 — 아니라고 해서 이름이 아니라고 보지 않음 (D-242).
+    '이동은'처럼 낱말 + 조사로도, '강진서'처럼 지명 + 관서로도 읽히는 것은 모양만 이름인 낱말로 다룬다 (D-252)"""
+    return known_name(v) and not _particle_form(v) and not _short_office(v)
 
 
 def has_common_name(text: str) -> bool:
     """줄(행)에 흔한 이름이 적혀 있는가 — 명단의 번호를 다른 숫자와 따로 셀 때 (D-251)"""
-    return any(common_name(v) or v[-1] in "님씨" and common_name(v[:-1]) for v in _HANGUL_WORD.findall(text) if len(v) > 2)
+    for w in _HANGUL_WORD.finditer(text):
+        v = w.group()
+        if len(v) > 2 and (known_name(v) and not _word_here(text, *w.span()) or v[-1] in "님씨" and known_name(v[:-1])):
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ 문장 속 이름 (D-61)
@@ -2188,6 +2224,9 @@ SENT_NIM = re.compile(r"(?<=[가-힣])님" + _JOSA[len("(?:님)?"):])
 SENT_ROLE = re.compile(r"(?P<kw>" + "|".join(sorted(map(re.escape, ROLE_BEFORE), key=len, reverse=True)) +
                        r")(?:[ \t]*[:：][ \t]*|[ \t]+)(?P<word>[가-힣]{2,6})(?P<tail>[ \t]+(?:" +
                        "|".join(sorted(map(re.escape, PERSON_TITLES), key=len, reverse=True)) + r")" + _JOSA + r")?(?=[^가-힣]|$)")
+# 편지·메일의 맺음말 (D-252): '박서연 드림', '총무과 박서연 올림', '박서연 배상'. '배상'·'씀'은 줄 끝일 때만 — '손해 배상 청구'·'글을 씀으로써'
+_SIGN_WORDS = ("드림", "올림", "배상", "씀")
+SENT_SIGN = re.compile(r"(?<=[가-힣])[ \t]+(?P<kw>(?:드림|올림)(?![가-힣])|(?:배상|씀)(?=[ \t.]*(?:\n|$)))")
 # 이름 뒤 영문 직함 (D-131): '박서연 PM'·'한도윤PL'
 EN_TITLES = ("PMO", "PM", "PL", "PO", "PD", "CEO", "CTO", "CFO", "COO", "CIO", "CISO", "CPO")
 SENT_EN_TITLE = re.compile(r"(?<=[가-힣])[ \t]*(?P<kw>" + "|".join(sorted(EN_TITLES, key=len, reverse=True)) +
@@ -2203,7 +2242,7 @@ _CHAIN_WORD = re.compile(r"[가-힣]{3,4}(?![가-힣])")
 _SENT_GATE2 = re.compile("|".join(sorted(EN_TITLES, key=len, reverse=True)) + "|성명|이름|성함|담당자")
 _JOSA_WORDS = ("께서", "에게", "한테", "으로", "이며", "이고", "입니다", "이다", "께", "은", "는", "이", "가", "을", "를", "의",
                "과", "와", "도", "로", "만", "님")
-SENT_GATE = re.compile("|".join(sorted(map(re.escape, PERSON_TITLES + ROLE_BEFORE + ("님",)), key=len, reverse=True)))
+SENT_GATE = re.compile("|".join(sorted(map(re.escape, PERSON_TITLES + ROLE_BEFORE + ("님",) + _SIGN_WORDS), key=len, reverse=True)))
 # 성씨로 시작하지만 이름이 아닌 흔한 낱말 (문장 규칙에만 적용; 측정으로 보탬)
 SENT_STOP = NAME_STOP | {
     "공무원", "연구원", "관리자", "사용자", "담당자", "책임자", "신청자", "부서장", "기관장", "작성자", "실무자", "대상자", "이용자",
@@ -2231,7 +2270,9 @@ SENT_STOP = NAME_STOP | {
 
 
 # 이름 끝으로는 드문 어미·명사형 끝 글자 ("하세요", "합니다", "알림" 등)
-_SENT_END = ("들", "요", "다", "고", "며", "면", "게", "까", "데", "죠", "음", "함", "됨", "습", "니다")
+_SENT_END = ("들", "요", "다", "고", "며", "면", "게", "까", "데", "죠", "음", "함", "됨", "습", "니다",
+             # '문의시'·'권익위'·'예매가'·'단기간' — 이름 목록의 두 글자 이름 8,000여 개에서 끝에 쓰이지 않는 글자('민시'만 예외) (D-252)
+             "시", "위", "가", "각", "간", "류", "마", "바", "야")
 
 
 # 세 글자 시 이름 중 이름 모양(성씨 + 흔한 이름 글자)과 겹치는 것 — 시설 목록의 기관 전화가 '같은 줄에 이름' 으로 남던 원인 (D-192)
@@ -2248,10 +2289,12 @@ def _sent_name_ok(v: str) -> bool:
     두 글자 이름(성+1자)은 흔한 낱말과 가를 수 없어 문장 속 규칙으로는 찾지 않는다."""
     if listed_name(v):
         return v in _NAME_ANYWAY or not _word_and_tail(v)
-    if v in SENT_STOP or v in _CITY_NAMES or v.endswith(_SENT_END) or _KO_3_4.fullmatch(v) is None or plain_word(v):
+    if v in SENT_STOP or v in _CITY_NAMES or v.endswith(_SENT_END) or _KO_3_4.fullmatch(v) is None or plain_word(v) or _short_office(v):
         return False
     if len(v) == 4:
         sur, given = v[:2], v[2:]
+        if given in _FIRM_TAIL or given in _NAME_HEADS or given in SENT_STOP or given in _NOT_NAME:      # '동방건설' — 이름 목록에 없는 보통 낱말 (D-252)
+            return False
     else:
         sur, given = v[0], v[1:]
     if len(v) == 3 and v[:2] in COMMON2 and v[2] in NOUN_SUFFIX:   # 정보원·신청인·소비자·공정성 …
@@ -2283,6 +2326,10 @@ def sentence_names(text: str) -> list:
         pw = _PREV_WORD.search(text, max(0, m.start() - 4), m.start())
         if pw and (_sent_name_ok(pw.group()) or pw.group() in _WORD_NAMES):
             add(pw.start(), pw.end(), pw.group(), ["뒤에 호칭 '님'"], False)
+    for m in SENT_SIGN.finditer(text) if any(k in text for k in _SIGN_WORDS) else ():       # 이름 목록에 있는 이름만 — '배송해 드림'·'제보자 드림' (D-252)
+        pw = _PREV_WORD.search(text, max(0, m.start() - 5), m.start())
+        if pw and known_name(pw.group()) and not (pw.group()[-1] == "해" and pw.group()[:2] in _NAME_HEADS):
+            add(pw.start(), pw.end(), pw.group(), [f"뒤에 맺음말 '{m.group('kw')}'"], False)
     for m in SENT_ROLE.finditer(text):
         if m.start() and "가" <= text[m.start() - 1] <= "힣":     # 낱말 가운데(정보화담당관실 등)는 역할어가 아님
             continue
@@ -2293,12 +2340,12 @@ def sentence_names(text: str) -> list:
             continue
         stripped = [w[:-len(j)] for j in _JOSA_WORDS if w.endswith(j) and len(w) - len(j) >= 2]
         # 이름 끝 글자로 흔한 조사 모양은 '은'(다은·지은)뿐 — 그 밖의 조사로 끝나면 이름 목록에 있을 때(김영만·박가을)만 그대로, 아니면 조사를 뗀다
-        opts = ([w] if not stripped or w.endswith("은") or common_name(w) else []) + stripped
+        opts = ([w] if not stripped or w.endswith("은") or listed_name(w) else []) + stripped
         # '담당 정상화 과장'처럼 앞뒤에 모두 표지가 있으면 앞 두 글자가 보통 낱말인 이름도 이름으로 (D-246)
         v = next((o for o in opts if _sent_name_ok(o) or tail and (listed_name(o) or o in _WORD_NAMES)), None)
-        if not v:
-            continue
         s0 = m.start("word")
+        if not v or v == w and _word_here(text, s0, s0 + len(v)):      # '문의 방향은 다음과 같다' (D-252)
+            continue
         # 뒤에 직위가 있으면 직위 근거는 위 규칙(SENT_TITLE)이 이미 적었으므로 역할어만 보태고 '가능성 높음'으로
         add(s0, s0 + len(v), v, [f"앞에 역할어 '{m.group('kw')}'"], bool(tail))
         if v == w:                            # 조사를 뗀 이름 뒤로는 잇지 않음
@@ -2384,7 +2431,8 @@ def check_name(m, ctx):
             ok = name_shaped(v) and (listed_name(v) or v[-1] not in "한인해라")
         why = "성씨 목록 일치"
     elif sep:                          # 띄어쓰기만: 두 글자는 낱말과 구분이 어려워 세 글자 이상만 ('이름 모양'·'성명 표지')
-        ok = len(v) >= 3 and (near_name_ok(v) or (v in _WORD_NAMES or _did(v) and not _known_word(v)) and not _HANGUL_NEXT.match(ctx.text, m.end()))
+        ok = len(v) >= 3 and (near_name_ok(v) and not _word_here(ctx.text, *m.span("val"))        # '담당자 변동은 따로 알립니다' (D-252)
+                              or (v in _WORD_NAMES or _did(v) and not _known_word(v)) and not _HANGUL_NEXT.match(ctx.text, m.end()))
         why = "성씨·이름 글자 일치"
     else:
         ok = len(v) >= 3 and near_name_ok(v)
@@ -2646,9 +2694,9 @@ TYPES: list[TypeDef] = [
             check_address, needs_digit=True),
     TypeDef("name", "성명", "C", 13, NAME_MARKERS,
             # 이름 자리가 다른 표지어로 시작하면 건너뜀 — '신청인 성명: 박서연'에서 '신청인'이 '성명'을 먹지 않게 (D-134)
-            # 표지 꾸밈: '성 명', '성명(한글)', '[성명]', '**성명**', 구분 '=' '|' (D-163)
+            # 표지 꾸밈: '성명(한글)', '[성명]', '**성명**', 구분 '=' '|' (D-163). 띄어 쓴 '성 명'은 join_labels 가 붙여 둠 (D-252)
             # 자기소개형: '이름은 김재형이에요', '제 이름이 박지훈입니다', '저는 김완수입니다' (D-165, KDPII)
-            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|성[ \t]명|(?<![가-힣])저는)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
+            re.compile(r"(?P<kw>" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) + r"|(?<![가-힣])저는)(?:\((?:한글|국문|실명)\))?[\]】*]{0,2}"
                        r"(?P<pt>(?<=이름|성함)(?:은|는|이))?[ \t]*[:：=|]?[ \t]*(?!" + _kwpat(NAME_MARKERS + NAME_ROLE_MARKERS) +
                        r")(?P<val>[가-힣]{2,4}?)(?P<cop>이에요|예요|입니다|이고|이며|이라고|라고|이야|이요|이래요|래요|씨|님)?(?![가-힣])"),
             check_name, needs_digit=False, group="val"),
@@ -2770,7 +2818,7 @@ def catalog() -> list[dict]:
 
 
 # ------------------------------------------------------------------ 표 열 제목 기반 검출 (성명·비밀번호·기타 식별번호)
-NAME_HEADER = re.compile(r"성명|성 명|이름|고객명|성함|신청인|보호자|예금주|수령인|담당자|환자명|대표자|수취인|받는\s?분|민원인|피의자|피해자|신고자|신고인|청구인|"
+NAME_HEADER = re.compile(r"성명|이름|고객명|성함|신청인|보호자|예금주|수령인|담당자|환자명|대표자|수취인|받는\s?분|민원인|피의자|피해자|신고자|신고인|청구인|"
                          r"참고인|발신인|customer_?name|full_?name|person_?name|수취인명|담당자명", re.I)     # 역할·영문 열 제목 (D-163)
 # 역할 이름으로 끝나는 열과 줄임 영문 열 — '강사료'·'참석자 수'·'교육생 소속'은 아님 (D-197, 수행사 원본의 '강사명' 열 놓침)
 _ROLE_NAME_HDR = re.compile(r"(?:강사|교육생|수강생|참석자|참가자|참여자|수료생|수료자|심사위원|평가위원|심의위원|자문위원|위원|위원장|주문자)"     # 주문자: D-215
@@ -2818,6 +2866,22 @@ def _place_name_hdr(hdr: str) -> bool:
     return _PLACE_HEADER.search(hdr.strip()) is not None and _PERSON_IN_HEADER.search(hdr) is None
 
 
+@functools.lru_cache(maxsize=4096)
+def _tight_hdr(hdr: str) -> str:
+    """열 제목 '성    명'·'이 름' → '성명'·'이름' (D-252)"""
+    return join_labels(hdr).strip()
+
+
+# 열 제목이 곳·노선·물건을 가리키는 칸('동명'·'행정동'·'지역'·'노선명') — 그 칸의 '구로동'·'서대문'은 사람이 아님 (D-252)
+_PLACE_COL = re.compile(r"(?:시도|시군구|시군|구군|자치구|읍면동|읍면|행정동|법정동|행정구역|관할구역|관할지역|권역|지역|구역|동|역|노선|정류장|정류소|건물|지점|지사|장소|위치"
+                        r"|소재지|하천|품목|품|상품|제품|메뉴|브랜드)(?:명|명칭|이름)?")
+
+
+@functools.lru_cache(maxsize=4096)
+def _place_col(hdr: str) -> bool:
+    return _PLACE_COL.fullmatch(re.sub(r"[\s·/]", "", hdr)) is not None
+
+
 _VACANT = frozenset(("공석", "공석중"))      # 자리가 빈 칸 — 성씨 '공'으로 보이던 것 (D-202)
 _HDR_KIND: dict[str, str] = {}
 
@@ -2826,6 +2890,7 @@ def _header_kind(hdr: str) -> str:
     """열 제목 종류 캐시(D-132): 같은 열 제목이 수십만 행 이어질 때 정규식 3개를 매 칸마다 돌리지 않는다."""
     kind = _HDR_KIND.get(hdr)
     if kind is None:
+        key, hdr = hdr, _tight_hdr(hdr)
         if ((NAME_HEADER.search(hdr) or _ROLE_NAME_HDR.search(hdr.strip())) and not NOT_PERSON_HEADER.search(hdr)
                 and not _place_name_hdr(hdr)):
             kind = "name"
@@ -2841,7 +2906,7 @@ def _header_kind(hdr: str) -> str:
             kind = ""
         if len(_HDR_KIND) > 4096:
             _HDR_KIND.clear()
-        _HDR_KIND[hdr] = kind
+        _HDR_KIND[key] = kind
     return kind
 
 
@@ -2876,7 +2941,7 @@ def header_cells(text: str, cells) -> list:
                 and val not in _CITY_NAMES and val not in _VACANT:
             out.append(("name", vs, vs + len(val), "likely", [f"열 제목 '{hdr}'", "칸 전체가 이름", "성씨 목록 일치"],
                         mask_name(val)))
-        elif kind == "name?" and len(val) >= 3 and near_name_ok(val) and val not in _DONG_NAMES and any(
+        elif kind == "name?" and len(val) >= 3 and near_name_ok(val) and not _dong_name(val) and any(
                 c[-1] and _PERSON_COLS.search(c[-1]) for c in cells):
             out.append(("name", vs, vs + len(val), "suspect", [f"열 제목 '{hdr}'", "칸 전체가 이름 모양 — 사람 이름 열인지 확인 필요"],
                         mask_name(val)))
@@ -2907,7 +2972,7 @@ _ADJ_BAD_HDR = re.compile(r"상호|업체|업소|기관|회사|법인|기업|시
 def _adj_name_ok(v: str) -> bool:
     if listed_name(v):                                  # '김성구'·'이형도' — 지명·물건 낱말은 목록에서 이미 뺌 (D-246)
         return _sent_name_ok(v)
-    return v not in _ADJ_STOP and not v.endswith(_ADJ_END) and (_sent_name_ok(v) or v in _WORD_NAMES) and v not in _DONG_NAMES
+    return v not in _ADJ_STOP and not v.endswith(_ADJ_END) and (_sent_name_ok(v) or v in _WORD_NAMES) and not _dong_name(v)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -2939,8 +3004,13 @@ class _Spans:
         return i > 0 and self.e[i - 1] > s
 
 
-def adjacent_names(text: str, mobiles, header_at, known=()) -> list:
-    """[(시작, 끝, 근거)] — mobiles: 휴대전화 검출의 [(시작, 끝)], known: 이미 찾은 성명의 [(시작, 끝)]"""
+_NAME_BY_ID = re.compile(r"(?<![가-힣])(?P<n>[가-힣]{3,4})(?:[ \t]?[씨님])?[ \t]*[(\[:：,/|·\-]?[ \t]*"
+                         r"(?:(?:주민(?:등록)?(?:번호)?|외국인(?:등록)?번호)[ \t]*[.:：)]?[ \t]*)?\(?$")
+
+
+def adjacent_names(text: str, mobiles, header_at, known=(), ids=()) -> list:
+    """[(시작, 끝, 근거)] — mobiles: 휴대전화 검출의 [(시작, 끝)], known: 이미 찾은 성명의 [(시작, 끝)],
+    ids: 주민·외국인등록번호 검출의 [(시작, 끝, 항목 이름, 표지도 붙임표도 없는 번호인가)] (D-252)"""
     out, used = [], _Spans()
     for a, b in known:
         if not used.hit(a, b):
@@ -2953,8 +3023,13 @@ def adjacent_names(text: str, mobiles, header_at, known=()) -> list:
             used.add(s, e)
     for a, b in mobiles:
         for m in (_NAME_BY_TEL.search(text, max(0, a - 24), a), _TEL_BY_NAME.match(text, b)):
-            if m and not used.hit(*m.span("n")) and _adj_name_ok(m.group("n")):
+            if m and not used.hit(*m.span("n")) and _adj_name_ok(m.group("n")) and not _word_here(text, *m.span("n")):
                 add(*m.span("n"), "휴대전화번호 바로 옆")
+    for a, b, what, bare in ids:
+        for m in (_NAME_BY_ID.search(text, max(0, a - 24), a), _TEL_BY_NAME.match(text, b)):
+            if m and not used.hit(*m.span("n")) and _adj_name_ok(m.group("n")) and not _word_here(text, *m.span("n")) \
+                    and (not bare or common_name(m.group("n"))):
+                add(*m.span("n"), what + " 바로 옆")
     if text.count(",") + text.count("·") + text.count("/") + text.count("、") + text.count("，") >= 2:
         for m in _ROSTER.finditer(text):
             run = []
@@ -2979,7 +3054,7 @@ _D6 = re.compile(r"\d{6}")
 # 거름망: 낱말 여러 개를 한 번에 찾음. 주소는 정식 도 이름(전라남도·경상북도·충청북도 등)도 — 줄임말(전남·경북)만 보면
 # 그런 주소는 아예 검사하지 않았음 (D-134)
 _REGION_ANY = re.compile("|".join(map(re.escape, REGIONS + ["충청", "전라", "경상"])))
-_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|성[ \t]명|저는")
+_NAME_ANY = re.compile("|".join(map(re.escape, NAME_MARKERS + NAME_ROLE_MARKERS)) + "|저는")
 _OTHER_ANY = re.compile("|".join(map(re.escape, OTHER_ID_KW)))
 # 아래는 각 항목 정규식이 일치하려면 **반드시** 들어 있어야 하는 짧은 조각 (D-213) — 없으면 그 정규식을 돌리지 않음.
 # 정규식을 넓힐 때는 조각도 함께 넓힐 것 (tests/test_gate_equiv.py 가 조각 없이 돌린 결과와 견줌)
@@ -3049,6 +3124,16 @@ def _name_words(text: str) -> tuple:
     return tuple(spans), frozenset(labeled)
 
 
+def _row_words(text: str, cells) -> tuple:
+    """_name_words 에서, 표의 '동명'·'지역'·'노선명' 같은 열에 든 낱말을 뺀 것 (D-252)"""
+    spans, labeled = _name_words(text)
+    if cells and spans:
+        places = [(c[0], c[1]) for c in cells if c[-1] and _place_col(c[-1])]
+        if places:
+            spans = tuple(w for w in spans if w in labeled or not any(a <= w[0] < b for a, b in places))
+    return spans, labeled
+
+
 _PERSON_NO_LINE = re.compile(r"(?<!\d)01[016789][-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|(?<!\d)\d{6}-[1-4]\d{6}(?!\d)")
 # 한 사람의 기록이 줄마다 이어지는 메모·양식 — 바로 앞 줄들의 개인 표지 (D-191)
 _PERSON_LABEL_LINE = re.compile(r"성명|이름\s*[:：]|주민|자택|여권|운전면허|외국인등록|예금주|계좌|카드번호|휴대전화|핸드폰|보호자|신청인"
@@ -3081,12 +3166,62 @@ _LAST_WORD = re.compile(r"([가-힣]{2,4})[ \t]*$")
 # 이름과 번호 사이에 있어도 '바로 옆'으로 보는 것: 조사·구두점, '담당자', 이름 바로 뒤에 적은 소속, 값의 칸 이름
 _BESIDE_GAP = re.compile(r"(?:[ \t]?(?:씨|님))?(?:과|와|은|는|이|가|의)?[\s:：;,，、·ㆍ/|()（）\[\]<>{}\"'=~*○●■□-]*"
                          r"(?:담당자[\s:：,/|()（）-]*)?"
-                         r"(?:(?P<dept>[가-힣A-Za-z0-9·]{1,14}(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|위원회|공단|공사|재단|협회|학교|병원))[\s:：,/|()（）-]*)?"
+                         r"(?:(?P<dept>(?!연락처)[가-힣A-Za-z0-9·]{1,14}(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|위원회|공단|공사|재단|협회|학교|병원))[\s:：,/|()（）-]*)?"
                          r"(?:(?:직통|내선|전화|전화번호|연락처|번호|휴대폰|휴대전화|핸드폰|TEL|HP|H\.P|T|M|☎|☏|이메일|전자우편|전자메일|메일|E-?mail"
                          r"|주소|거주지|주소지|배송지|자택|집|생년월일|생일|출생|생년|DOB|차량|차량번호|차번호)(?:번호)?(?:은|는)?\.?[\s:：;,/|()（）\[\]\"'=-]*){0,3}", re.I)
 
 
 _CONTACT_VALUE = re.compile(_PHONE_LIKE.pattern + "|" + _EMAIL_LIKE.pattern)
+
+
+# ------------------------------------------------------------------ '이동은'·'방향은' — 이름인가, 낱말 + 조사인가 (D-252)
+_WORD_BEFORE = re.compile(r"(?<![가-힣])([가-힣]{1,13}) +$")
+# 이름 앞에 오는 말: 부서·기관('총무과 이동은 044-…'), 지역, 직위
+_LEAD_ORG = re.compile(r"[가-힣]{1,12}(?:과|팀|실|부|국|처|단|청|센터|본부|사업소|사무소|연구소|보건소|위원회|공단|공사|재단|협회|조합|은행|학교|대학|병원|의원|의회|지사|지점)")
+_REGION_FULL = "(?:" + "|".join(REGIONS) + r")(?:특별시|광역시|특별자치시|특별자치도|시|도)?"
+_LEAD_OTHER = re.compile(_REGION_FULL + r"|[가-힣]{2,3}[군구](?<!입구)(?<!상구)(?<!출구)"
+                         r"|[가-힣]{0,8}(?:위원|의원|회장|사장|대표|장관|차관|교장|교감|계장|조합장|사무장|관장|반장|지점장|학예사|지도사|수사관|수의사|비서|상무|전무"
+                         r"|경감|경위|경장|경사|경정)")
+# 번호에 조사가 붙음 — '차량 이동은 044-…로 연락 바랍니다'
+_SENT_NUMBER = re.compile(r"[^\n\t]{0,30}?(?:" + _CONTACT_VALUE.pattern + r"|\d{6}[- ]?\d{7})[)）\]]? ?(?:번)?(?:으로|로|에서|에게|에)(?![가-힣])")
+# 이름 뒤에 이어질 수 있는 말 — '이동은 외 2명'·'이동은 여 1985년'·'이동은 서울특별시 …'
+_AFTER_NAME = re.compile(r" +(?:(?:외|등|및|군|양|여사|[남녀여])|" + _REGION_FULL + r")(?![가-힣])")
+_NEXT_HANGUL = re.compile(r" +([가-힣]{2,4})(?![가-힣])")
+# 이름 뒤에 적는, 사람을 가리키는 말 — 바로 뒤가 연락처이거나 줄·칸의 끝일 때만: '이동은 매니저 044-…'. '이동은 담당자에게 문의'는 문장이다.
+# 직위 목록(PERSON_TITLES)에 아직 없는 말들이라 이름의 근거로는 세지 않는다 (BACKLOG B-67)
+_PERSON_NEXT = re.compile(r"[ \t]+[가-힣]{0,6}(?:매니저|실무관|실무원|팀원|부원|직원|요원|대원|위원|의원|상담원|상담사|복지사|영양사|치료사|설계사|중개사|지도사|학예사|기사"
+                          r"|간사|감사|이사|상무|전무|대표|고문|회장|사장|점장|파트장|계장|반장|조장|통장|이장|동장|면장|읍장|교장|교감|교사|조교|사서|총무|서무|비서|코치"
+                          r"|감독|작가|선생|책임|선임|수석|프로|담당|담당자|담당관|실무자|관리자|접수자|회원|고객|학생|원아|원생|수강생|교육생)(?:님)?"
+                          r"(?=(?P<num>[ \t]*[(（\[/,·|:：☎☏]?[ \t]*(?:(?:\+82|0\d{1,2})[-.) ]{0,2}\d{3}|[A-Za-z0-9][A-Za-z0-9._%+-]*@))|[ \t]*(?:$|[\n\t|;,)）]))")
+
+
+def _after_word(text: str, x: int) -> bool:
+    """바로 앞이 이름을 이끄는 말(부서·기관·지역·직위·역할·다른 사람)이 아니라 보통 낱말인가 — '차량 이동은'·'진행 방향은'"""
+    m = _WORD_BEFORE.search(text, max(0, x - 16), x)
+    if not m:
+        return False
+    w = m.group(1)
+    if w.endswith(("작성", "문의")):                     # '문의 방향은'·'작성 방향은' — 역할어로도 쓰이지만 여기서는 문장
+        return True
+    if _TITLE_BEFORE.search(text, max(0, x - 16), x):
+        return False
+    if _LEAD_ORG.fullmatch(w):
+        return w in _DEPT_NOT or w.endswith(_DEPT_NOT_TAIL)
+    return _LEAD_OTHER.fullmatch(w) is None and w not in _CITY_NAMES and not known_name(_bare_name(w))
+
+
+def _word_here(text: str, s: int, e: int) -> bool:
+    """text[s:e]('이동은')가 그 자리에서 이름이 아니라 낱말 + 조사로 읽히는가: 뒤에 문장이 이어지거나('이동은 버스로 …'),
+    보통 낱말 뒤에 있고 번호에 조사가 붙었을 때('차량 이동은 044-…로 연락'). 직위·부서·다른 이름이 이어지면 이름이다."""
+    if not _particle_form(text[s:e]) or _TITLE_AFTER.match(text, e):
+        return False
+    m = _PERSON_NEXT.match(text, e)
+    if m:                                                                # '이동은 매니저 044-…' — 이름일 수 있음
+        return _after_word(text, s) and (m.group("num") is None or _SENT_NUMBER.match(text, e) is not None)
+    if text[e: e + 1] == " " and _THEN_WORD.match(text, e) and not _AFTER_NAME.match(text, e):
+        m = _NEXT_HANGUL.match(text, e)
+        return not (m and known_name(_bare_name(m.group(1))))            # '이동은 박서연 …' — 이름을 늘어놓은 것
+    return _after_word(text, s) and _SENT_NUMBER.match(text, e) is not None
 
 
 def _name_reason(rank: int, who: str, what: str, above: bool = False) -> str:
@@ -3113,7 +3248,7 @@ def _weak_id_reason(tid: str) -> str:
 
 def _bare_name(v: str) -> str:
     """조사가 붙은 이름 모양 낱말에서 이름만 — '박서연과' → '박서연'"""
-    return v[:-1] if len(v) >= 3 and not near_name_ok(v) and v[-1] in "과와님씨은는이가" and near_name_ok(v[:-1]) else v
+    return v[:-1] if len(v) >= 3 and not near_name_ok(v) and v[-1] in "과와님씨은는이가" and _josa_fits(v) and near_name_ok(v[:-1]) else v
 
 
 def _veil_name(v: str) -> str:
@@ -3149,13 +3284,26 @@ def _beside(gap: str) -> bool:
     return not d or not (d in _DEPT_NOT or d.endswith(_DEPT_NOT_TAIL))
 
 
+# 낱말 뒤에 붙는 말의 끝 글자 — 공개 글에서 '보통 낱말 + 한 글자'로 두 가지 넘게 나온 것 (전송용·서식지·하천수·민법중)
+_NOUN_TAIL = frozenset("은이인지도용대서명기한중보라성수임나원후안해소권석록자하만문량선병학설목무정화월초리법식심금비유담란채주장품물점실역")
+
+
+def _noun_head(v: str) -> bool:
+    """'보통 낱말 + 한 글자'로 읽히고 이름 두 글자는 이름 목록에 없는 세 글자인가 — '상담용'·'조선소'·'전문지' (D-252).
+    '이동은'(동은)처럼 이름 두 글자가 목록에 있거나 '이영갑'·'최종균'처럼 끝 글자가 낱말의 꼬리가 아닌 것은 아님"""
+    return (len(v) == 3 and v[2] in _NOUN_TAIL and v[1:] not in _COMMON_GIVEN and v[1:] not in _LESS_GIVEN
+            and (v[:2] in _NAME_HEADS or v[:2] in SENT_STOP or v[:2] in _NOT_NAME or v[:2] in _PLACE_HEADS))
+
+
 def _rank_name(v: str, title: bool, beside: bool) -> int:
     """표지 없는 이름 모양 낱말의 근거 세기. title: 앞뒤에 직위·역할·호칭이 붙음, beside: 번호 바로 옆"""
-    if common_name(v):
-        return NAME_SURE if title or beside else NAME_KNOWN
     if title:
-        return NAME_TITLE
-    return NAME_BESIDE if beside and len(v) >= 3 and v not in _ADJ_STOP and v not in _DONG_NAMES else NAME_SHAPE
+        return NAME_SURE if known_name(v) else NAME_TITLE
+    if common_name(v):
+        return NAME_SURE if beside else NAME_KNOWN
+    # 이름이기도 한 사전 낱말('채점자'·'지정석'), 동 이름, '상담용'·'조선소'·'강진서' 같은 것은 번호 바로 옆이어도 '의심'까지 (D-252)
+    word = v in _ADJ_STOP or v in _WORD_NAMES or _dong_name(v) or _noun_head(v) or _office_like(v)
+    return NAME_BESIDE if beside and len(v) >= 3 and not word else NAME_SHAPE
 
 
 def _word_rank(text: str, s: int, e: int, x: int, y: int) -> int:
@@ -3163,6 +3311,8 @@ def _word_rank(text: str, s: int, e: int, x: int, y: int) -> int:
     beside = _beside(text[y:s] if y <= s else text[e:x])
     if beside and common_name(v):                      # 흔한 이름이 번호 바로 옆 — 직위를 찾아볼 필요가 없음
         return NAME_SURE
+    if beside and y - x == 3 and _particle_form(v) and _after_word(text, x):      # '관련 이동은 044-…' — 어느 쪽인지 알 수 없음 (D-252)
+        beside = False
     return _rank_name(v, _title_beside(text, x, y) or (y - x > len(v) and text[y - 1] in "님씨"), beside)
 
 
@@ -3226,7 +3376,38 @@ _DONG_NAMES = frozenset((
     "천호동 천연동 하계동 하안동 한남동 황금동 고덕동 고척동 권선동 남현동 남산동 남천동 노량동 도곡동 도봉동 도마동 도화동 명륜동 명일동 명지동 "
     "반포동 반여동 반송동 백석동 백현동 봉천동 봉덕동 봉명동 서초동 서교동 서현동 석촌동 석관동 석남동 성수동 성산동 성내동 성북동 송파동 송정동 "
     "송도동 송현동 송천동 안암동 안국동 안양동 안락동 연남동 연희동 연산동 연수동 염창동 옥수동 용두동 용산동 용현동 용호동 유천동 은행동 이현동 "
-    "제기동 홍은동 홍제동 홍익동 임학동 주월동 지행동 차암동 현저동").split())
+    "제기동 홍은동 홍제동 홍익동 임학동 주월동 지행동 차암동 현저동 "
+    # 이름 목록의 이름과 겹쳐 '가능성 높음'으로 나오던 동 (D-252). '이호동'·'문수동'처럼 사람 이름으로 더 자연스러운 것은 넣지 않음
+    "강일동 황학동 남영동 구기동 신영동 현석동 용문동 도원동 신수동 우정동 문학동 금정동 문원동 노은동 이의동 봉선동 서석동 지원동 경원동 장현동 장기동 연지동 석수동 "
+    "강정동 노형동 서정동 신현동 장수동 신학동 송학동 선학동 주성동 신성동 남수동 여수동 지영동 안영동 하원동 도순동").split())
+
+
+# 두 글자 지명 — 시·도, 시, 군, 구, 권역 이름의 앞부분 (D-252). 동 이름은 넣지 않음 — '이현동'·'백현동' 때문에 '이현서'·'백현서'가 관서로 읽힘
+_PLACE_HEADS = frozenset(REGIONS) | frozenset(c[:2] for c in _CITY_NAMES if c[-1] == "시") | frozenset((
+    "기장 달성 군위 강화 옹진 울주 연천 가평 양평 홍천 횡성 영월 평창 정선 철원 화천 양구 인제 고성 양양 보은 옥천 영동 진천 괴산 음성 단양 증평 금산 부여 서천 "
+    "청양 홍성 예산 태안 완주 진안 무주 장수 임실 순창 고창 부안 담양 곡성 구례 고흥 보성 화순 장흥 강진 해남 영암 무안 함평 영광 장성 완도 진도 신안 의성 청송 "
+    "영양 영덕 청도 고령 성주 칠곡 예천 봉화 울진 울릉 의령 함안 창녕 남해 하동 산청 함양 거창 합천 종로 용산 성동 광진 중랑 성북 강북 도봉 노원 은평 마포 양천 "
+    "강서 구로 금천 동작 관악 서초 강남 송파 강동 영도 동래 사하 금정 연제 수영 사상 수성 달서 연수 남동 부평 계양 광산 유성 대덕 장안 권선 팔달 영통 수정 중원 "
+    "분당 만안 동안 원미 소사 오정 상록 단원 덕양 일산 처인 기흥 수지 상당 서원 흥덕 청원 완산 덕진 마산 진해 의창 성산 중부 동부 서부 남부 북부 서해 남해 동해 "
+    "호남 영남 충청 전라 경상 수도 경인 방배 수서").split())
+
+
+def _short_office(v: str) -> bool:
+    """지명 + 학교·관서를 줄인 한 글자인가 — '강남중'·'제주대'·'제주청'·'안양서' (D-252). 이름 두 글자가 이름 목록에 있으면
+    ('강진서') 사람 이름일 수도 있으므로, 부르는 쪽이 직위가 붙었는지 보고 가른다"""
+    return len(v) == 3 and v[2] in "초중대청서" and v[:2] in _PLACE_HEADS
+
+
+def _office_like(v: str) -> bool:
+    """학교·관서를 줄인 말일 수 있는가 — 지명이 아니어도 '…초·…중·…대·…청'이고 이름 두 글자가 이름 목록에 없음 ('목동중'·'명동초')"""
+    return _short_office(v) or len(v) == 3 and v[2] in "초중대청" and v[1:] not in _COMMON_GIVEN and v[1:] not in _LESS_GIVEN
+
+
+def _dong_name(v: str) -> bool:
+    """동 이름인가 — 목록에 있는 것과, 이름 목록에 없는 세 글자 '…동'('구로동'·'상도동'·'사무동'). '홍길동'·'김일동'은 아님 (D-252)"""
+    return v in _DONG_NAMES or len(v) == 3 and v[2] == "동" and not listed_name(v)
+
+
 _DONG_OFFICE = re.compile(r"\s*(?:주민센터|행정복지센터|동?사무소|구청|보건소)")
 
 
@@ -3235,7 +3416,7 @@ def _place_like(seg: str, a: int, b: int) -> bool:
     after = _PLACE_AFTER.match(seg, b) is not None
     if seg[b - 1] in "시군읍면":
         return before or after
-    if seg[a:b] in _DONG_NAMES and (before or after):       # 앞뒤에 아무 표지가 없으면 _tel_with_name 이 '의심'으로 (D-199)
+    if (before or after) and _dong_name(seg[a:b]):       # 앞뒤에 아무 표지가 없으면 _tel_with_name 이 '의심'으로 (D-199)
         return True
     # '홍길동'·'김용구' 처럼 이름 끝에도 흔한 글자 — '성남시 홍길동 031-…' 을 놓치지 않게 앞뒤가 모두 주소 모양이거나 주민센터가 붙을 때만
     return (before and after) or _DONG_OFFICE.match(seg, b) is not None
@@ -3247,8 +3428,9 @@ _IF_AFTER = re.compile(r"[ \t]+(?:경우(?!회)|때|뿐|것|텐데|가능성|확
 # (앞의 다섯 개는 공개 문서 1,393개에서 125번 모두 낱말). 뒤에 다른 말이 이어지면 낱말로 보고, 표지·직위·호칭·부서가 붙었거나
 # 번호가 바로 이어질 때만 이름 (D-246)
 _OFTEN_WORD = frozenset("이상일 이유나 유지나 정지나 정관철 이동건 이상건 조성건 최종건 조성일 최종인 이하나 이해나".split())
-_THEN_WORD = re.compile(r"[ \t]+(?!전화|연락처|직통|내선|휴대|핸드폰|이메일|전자우편|메일"
+_THEN_WORD = re.compile(r"[ \t]+(?!(?:전화|연락처|직통|내선|휴대|핸드폰|이메일|전자우편|메일)(?!로|으로|를|을)"
                         r"|[가-힣]{2,13}(?:과|팀|실|부|국|처|단|청|센터|공사|공단|학교|병원|위원회|사업소|사무소|보건소|연구소)(?![가-힣])"
+                        + "".join(f"(?<!{w})" for w in ("다음과", "이와") + _DEPT_NOT_TAIL) +              # '이동은 다음과 같다' (D-252)
                         # 직위 목록에 아직 없는 직위 (BACKLOG B-67). '담당'은 넣지 않음 — '인사 이동건 담당'은 '이동 건'의 담당
                         r"|(?:지점장|계장|교장|교감|교사|사장|이사|회장|감사|상무|전무|의원|조합장|학예사|사무장|관장|반장|지도사|수석|수사관|수의사|비서"
                         r"|경감|경위|경장|경사|경정)(?![가-힣]))[가-힣]")
@@ -3260,12 +3442,14 @@ _CONTACT_NEXT = re.compile(r"[ \t]*[(（\[/,·|:：]?[ \t]*(?:(?:\+82|0\d{1,2})[
 def _name_word_ok(seg: str, w) -> bool:
     """이름 모양 낱말인가 — 두 글자는 바로 앞뒤(4자)에 직위·역할·성명 표지가 붙을 때만 ('원주 033-…' 같은 지명 제외, D-182 M-03)"""
     v = w.group(0)
-    if v in _WORD_NAMES:                       # '노숙자 지원 044-…'는 낱말, '노숙자 044-…'·'노숙자 과장'은 이름 (D-246)
-        return _CONTACT_NEXT.match(seg, w.end()) is not None or _title_beside(seg, w.start(), w.end())
+    if v in _WORD_NAMES:                       # '노숙자 지원 044-…'는 낱말, '노숙자 044-…'·'노숙자 과장'은 이름 (D-246). '노선명 044-…'은 낱말 (D-252)
+        return v not in _ADJ_STOP and _CONTACT_NEXT.match(seg, w.end()) is not None or _title_beside(seg, w.start(), w.end())
+    if v[-1] in "은이" and _word_here(seg, w.start(), w.end()):   # '차량 이동은 버스로' (D-252)
+        return False
     if v[-1] == "일" and _IF_AFTER.match(seg, w.end()):          # '이상일 경우'·'전상일 때' — 이름이 아니라 '…이다'의 활용 (D-246)
         return False
     if not near_name_ok(v):
-        if len(v) >= 3 and v[-1] in "과와님씨은는이가" and near_name_ok(v[:-1]):     # '홍길동과 02-…' (D-182 H-02)
+        if len(v) >= 3 and v[-1] in "과와님씨은는이가" and _josa_fits(v) and near_name_ok(v[:-1]):     # '홍길동과 02-…' (D-182 H-02)
             v = v[:-1]
         else:
             return False
@@ -3273,6 +3457,8 @@ def _name_word_ok(seg: str, w) -> bool:
         return False
     if len(v) >= 3 and not (v[-1] in "시군구읍면동리로길" and _place_like(seg, w.start(), w.end())):
         return True
+    if v + "시" in _CITY_NAMES and not _title_beside(seg, w.start(), w.end()):       # '부천 담당 032-…'·'전주 문의' (D-252)
+        return False
     around = (seg[max(0, w.start() - 5): w.start()] + seg[w.end(): w.end() + 5]).replace(" ", "")
     return any(k in around for k in _NAME_MARK_NEAR)
 
@@ -3283,7 +3469,7 @@ _NAME_HDR = re.compile(r"성명|이름|성함|고객명|신청인|담당자명|�
 def _row_name_cell(text: str, cells) -> bool:
     """표 행에 '성명' 열이 있고 그 칸에 글자(띄어 쓴 한글·로마자 포함)가 있는가 (D-182 H-07)"""
     for c in cells or ():
-        h = c[-1]
+        h = _tight_hdr(c[-1]) if c[-1] else ""
         if h and _NAME_HDR.search(h) and not _place_name_hdr(h):
             v = text[c[0]:c[1]].strip()
             if v and re.search(r"[가-힣A-Za-z]", v) and v.replace(" ", "") not in NAME_STOP_ROLE \
@@ -3301,6 +3487,8 @@ _CELL_MAX = 30          # 표 칸이 한 줄씩 풀린 문서로 보는 줄 길�
 _ANY_PHONE_SHAPE = re.compile(r"(?<!\d)0\d{1,2}[-.)\s]\s?\d{3,4}[-.\s]\d{4}(?!\d)")   # D-182: 921줄 _TEL_SHAPE(계좌 판정용)와 이름을 나눔
 _LABELED_NAME = re.compile(r"(?:성명|이름|고객명|성함|신청인|예금주|수령인|담당자명|사용자명|(?<![A-Za-z])(?:full_?|user_?|customer_?)?name|applicant)"
                            r"[\"'\s]*[:：=>]", re.I)          # 영문 키(JSON)·XML 태그 '<고객명>' (D-182 H-07)
+# 이름을 찾는 표지 가운데 위에 없는 것 — 바로 앞 줄이거나 연락처 묶음(ⓕ)일 때만 아래 줄과 잇는다 (D-252)
+_LABELED_ROLE = re.compile(r"(?<![가-힣])(?:보호자|" + "|".join(NAME_ROLE_MARKERS) + r")[ \t]*[:：=]")
 _ORG_NAME_LABEL = re.compile(r"(?:기관|부서|단체|회사|업체|업소|시설|사업|과제|학교|병원|센터|상품|제품|파일|기업|매장|상호|식당|약국|도로|건물)\s*(?:이름|name)", re.I)
 _LABEL_VALUE = re.compile(r"[\"'\s]*([가-힣](?: ?[가-힣]){1,3}|[A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+){1,3})(?![가-힣A-Za-z])")
 # 영문 자료의 사람이 아닌 이름 칸 'org_name'·'store_name' (D-192). 모르는 앞말('xxx_name')은 값이 엄격한 이름 모양일 때만
@@ -3335,10 +3523,61 @@ def _line_label(x: str) -> tuple:
     return _veil_name(v.group(1)) if v else "", _PHONE_LIKE.search(x) is not None
 
 
-def _name_line_before(short: bool, lines: list) -> tuple:
-    """앞 줄에 있는 이름 → (근거 세기, 번호가 줄 앞머리에 있지 않을 때의 세기, 가린 이름), 없으면 (0, 0, ""). short: 지금 줄이 짧은 칸인가
+# ⓕ 이름 아래에 여러 줄로 적은 연락처 (D-252): '담당자: 박서연' / '소속: 총무과' / '전화: 044-…' / '이메일: …'
+_BLOCK_SELF = (r"(?:담당자?\s?)?(?:전화|전화번호|연락처|직통|직통번호|직통전화|내선|내선번호|유선|유선전화|유선번호|사무실|사무실\s?전화|일반전화|이메일|이메일\s?주소|전자우편"
+               r"|전자우편\s?주소|전자메일|메일|메일\s?주소|e-?mail|tel|phone|t|e|m)(?![가-힣A-Za-z])")
+_BLOCK_LEAD = re.compile(r"(?:[\s○●■□▪•ㆍ·※*☎☏✉/|,.:：=()\[\]<>-]|" + _BLOCK_SELF + r")*", re.I)            # 값 앞에 칸 이름만 있음
+_BLOCK_FAX = re.compile(r"팩스|전송|(?<![A-Za-z])f(?:ax)?(?![A-Za-z])", re.I)
+_BLOCK_FIELD = re.compile(r"[\s○●■□▪•ㆍ·※*-]*(?:" + _BLOCK_SELF + r"|(?:소속|소속기관|소속부서|부서|부서명|기관|기관명|회사|회사명|직위|직급|직책|직위\s?/\s?직급|담당업무|업무"
+                          r"|주소|근무지|우편번호|팩스|팩스번호|전송|fax|f|휴대전화|휴대폰|핸드폰|h\.?p|모바일|mobile|홈페이지|누리집|웹사이트|생년월일|성별|나이)(?![가-힣A-Za-z])).{0,60}", re.I)
+_BLOCK_ORG = re.compile(r"[가-힣A-Za-z0-9·()（）㈜&., ]{0,30}(?:과|팀|실|센터|청|부|국|처|단|본부|사업소|사무소|연구소|보건소|위원회|공단|공사|재단|협회|조합|은행|학교|대학|대학원|병원"
+                        r"|진흥원|연구원|평가원|관리원|정보원|교육원|개발원|주식회사|" + _T2 + r")|(?:\(주\)|㈜|주식회사)[가-힣A-Za-z0-9 ]{1,20}")
+# 이 사람의 연락처라고 하기 어려운 것 — 업체·기관의 대표자(사용자 결정 '안 A'), 강사·발표자, 전문직 사무소
+_BLOCK_NOT = re.compile(r"대표|이사장|원장|소장|단장|센터장|본부장|위원장|강사|발표자|참석자|변호사|노무사|세무사|회계사|법무사")
+_BLOCK_TALK = re.compile(r"(?:다|요|음|함|임|됨|까)[.!?]?$|[.!?]\s+\S|에게|께서|으로부터|하였|하고|하여|하며|합니다")            # 문장
+_ASK_WHO = re.compile(r"문의|연락|담당")
+_OFFICE_PHONE = re.compile(r"(?<!\d)0(?!1[016789])\d{1,2}[-.)\s]?\s?\d{3,4}[-.\s]?\d{4}(?!\d)")
+
+
+def _talks_about(t: str) -> bool:
+    """이름이 든 줄이 그 사람에 관한 이야기일 뿐인가 — '박서연 주무관에게 자료를 요청하였음'. '문의는 박서연 주무관에게'는 아님"""
+    return _BLOCK_TALK.search(t) is not None and _ASK_WHO.search(t) is None
+
+
+def _block_line(t: str) -> bool:
+    """이름과 연락처 사이에 올 수 있는 줄 — 소속·직위·주소·다른 연락처. '접수처: …'·'붙임 1' 같은 다른 말이 나오면 묶음이 끝난 것으로 본다"""
+    if _BLOCK_FIELD.fullmatch(t) or _BLOCK_LEAD.fullmatch(_CONTACT_VALUE.sub(" ", t)):
+        return True
+    if len(t) <= _CELL_MAX and _BLOCK_ORG.fullmatch(t):
+        w = t.split()[-1]
+        return w not in _DEPT_NOT and not w.endswith(_DEPT_NOT_TAIL)
+    return _REGION_ANY.search(t) is not None and _ADDR_CORE.search(t) is not None
+
+
+def _block_person(lines: list, kind: str) -> tuple:
+    """위로 여섯 줄 안의 '담당자: 박서연'·'팀장 박서연'·'박서연 드림' 줄 — 같은 종류의 연락처(앞 기록의 것)나 묶음에 올 수 없는 줄이 나오면 멈춤"""
+    none = 0, 0, ""
+    value = _EMAIL_LIKE if kind == "email" else _OFFICE_PHONE
+    for x in reversed(lines[-6:]):
+        t = x.strip()
+        if len(t) > 60 or t[:1] in ("{", "}", "[", "]", "<", '"', "'") or value.search(t) and not (kind == "tel" and _BLOCK_FAX.search(t)):
+            return none
+        if len(t) >= 3 and near_name_ok(t):              # 이름 한 줄은 ⓑ·ⓓ가 봄
+            return none
+        hit = _line_words(t) if len(t) <= 40 else none
+        if hit[0] >= NAME_TITLE:
+            return none if _BLOCK_NOT.search(t) or _talks_about(t) else hit
+        if not _block_line(t):
+            return none
+    return none
+
+
+def _name_line_before(short: bool, lines: list, kind: str = "") -> tuple:
+    """앞 줄에 있는 이름 → (근거 세기, 번호가 줄 앞머리에 있지 않을 때의 세기, 가린 이름), 없으면 (0, 0, ""). short: 지금 줄이 짧은 칸인가,
+    kind: 'tel'·'email' — 지금 줄의 값 앞에 '전화:' 같은 칸 이름만 있을 때 (ⓕ)
     ⓑ 바로 앞 줄이 이름 한 줄·'직위+이름' 줄(앞 줄이 '전화'·'연락처' 같은 짧은 칸 이름이면 그 앞 줄)
     ⓔ 앞 네 줄 안의 '성명: 홍길동' 같은 이름 칸(한 기록이 여러 줄인 JSON·양식 — 앞 기록의 전화가 나오면 멈춤)
+    ⓕ 앞 여섯 줄 안의 '담당자: 홍길동'·'홍길동 드림' — 사이에 소속·직위·주소·다른 연락처만 있을 때 (D-252)
     ⓓ 지금 줄과 앞 줄들이 모두 짧은 칸(표가 한 줄씩 풀림)이면 앞 여섯 줄 안의 이름 한 줄 (D-181)"""
     none = 0, 0, ""
     if not lines:
@@ -3350,7 +3589,8 @@ def _name_line_before(short: bool, lines: list) -> tuple:
     if len(prev) <= 12 and not re.search(r"\d", prev):
         if _TEL_OFFICE_IN.search(prev.lower()) and "문의처" not in prev:        # 바로 앞 칸 이름이 '대표전화'·'부서전화' — 공용번호 (D-192)
             return none
-        if len(lines) >= 2 and prev[:1] not in ("{", "}", "[", "]") and (len(prev) <= 6 or _TEL_CELL_LABEL.search(prev)):
+        if len(lines) >= 2 and prev[:1] not in ("{", "}", "[", "]") and (len(prev) <= 6 or _TEL_CELL_LABEL.search(prev)) \
+                and not (_BLOCK_ORG.fullmatch(prev) and _talks_about(lines[-2].strip())):       # 문장 / '총무과' / '전화: …' — 부서의 번호 (D-252)
             hit = _line_person(lines, len(lines) - 2)
             if hit[0]:
                 return hit
@@ -3367,6 +3607,10 @@ def _name_line_before(short: bool, lines: list) -> tuple:
         if t[:1] in ("{", "[") or t.startswith(("<record", "<row", "<item")):      # 기록이 시작되는 줄 — 이 줄의 이름까지만 봄 (D-192)
             break
         phone = phone or tel
+    if kind:
+        hit = _block_person(lines, kind)
+        if hit[0]:
+            return hit
     if not short:
         return none
     for i in range(len(lines) - 1, max(-1, len(lines) - 7), -1):
@@ -3401,17 +3645,26 @@ def _cell_person(lines: list, i: int) -> tuple:
 
 
 @functools.lru_cache(maxsize=4096)
-def _name_line_before_cached(short: bool, lines: tuple) -> tuple:
+def _name_line_before_cached(short: bool, lines: tuple, kind: str) -> tuple:
     """앞 줄 판단 — 같은 앞 줄들이면 다시 계산하지 않음 (D-182 L-01)"""
-    return _name_line_before(short, [x for x in lines if x is not None])
+    return _name_line_before(short, [x for x in lines if x is not None], kind)
 
 
-def _line_link(text: str, s: int, near) -> tuple:
+def _line_link(text: str, s: int, near, kind: str = "") -> tuple:
     """앞 줄의 이름과 이 번호 — (근거 세기, 가린 이름). 번호가 줄 앞머리(칸 이름만 앞에 있음)에 있어야 '바로 옆' (D-242)"""
-    rank, far, who = _name_line_before_cached(len(text.strip()) <= _CELL_MAX, tuple(near[-6:]))
-    if rank != far and not _beside(text[text.rfind("\n", 0, s) + 1: s]):
+    head = text[text.rfind("\n", 0, s) + 1: s]
+    if kind and (len(head) > 60 or not _BLOCK_LEAD.fullmatch(_CONTACT_VALUE.sub(" ", head))):
+        kind = ""
+    rank, far, who = _name_line_before_cached(len(text.strip()) <= _CELL_MAX, tuple(near[-6:]), kind)
+    if rank != far and not _beside(head):
         rank = far
     return rank, who
+
+
+@functools.lru_cache(maxsize=256)
+def _near_line(x: str) -> str:
+    """앞 줄 다듬기 — 한 줄이 뒤의 여섯 줄에서 다시 쓰이므로 한 번만 계산한다 (D-252)"""
+    return join_labels(normalize(x))
 
 
 def _line_person(lines: list, i: int) -> tuple:
@@ -3424,19 +3677,19 @@ def _line_person(lines: list, i: int) -> tuple:
 
 @functools.lru_cache(maxsize=8192)
 def _line_words(t: str) -> tuple:
-    lm = _LABELED_NAME.search(t)
+    lm = _LABELED_NAME.search(t) or _LABELED_ROLE.search(t)
     v = lm and _labeled_value(t, lm)
     if v and near_name_ok(v.group(1).replace(" ", "")):
         return NAME_SURE, NAME_SURE, _veil_name(v.group(1))
     best = 0, 0, ""
     for x, y, grade, _, who in sentence_names(t):
-        r = NAME_SURE if grade != "suspect" or common_name(t[x:y]) else NAME_TITLE
+        r = NAME_SURE if grade != "suspect" or known_name(t[x:y]) else NAME_TITLE
         if r > best[0]:
             best = r, r, who
     if best[0]:
         return best
     for w in _HANGUL_WORD.finditer(t):
-        if near_name_ok(w.group(0)):
+        if near_name_ok(w.group(0)) and not _word_here(t, *w.span()):
             around = (t[max(0, w.start() - 6): w.start()] + t[w.end(): w.end() + 6]).replace(" ", "")
             if any(k in around for k in PERSON_TITLES + ROLE_BEFORE + ("담당자", "성명", "이름")):
                 r = _rank_name(w.group(0), _title_beside(t, w.start(), w.end()), False)
@@ -3574,11 +3827,11 @@ class Detector:
               hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         if not text or not text.strip():
             return []
-        text = normalize(text)
+        text = join_labels(normalize(text))
         header_at = header_at or (lambda pos: "")
         has_digit = _DIGIT.search(text) is not None
         has_star = "*" in text
-        near = [normalize(x) for x in (near or []) if x] if not cells else []
+        near = [_near_line(x) for x in (near or []) if x] if not cells else []
         broken = None                                # 두 줄로 끊긴 주민번호 (뒷자리 시작, 전체 값) — 값 지문은 전체 값으로 (D-199)
         ctx = Ctx(text, header_at, self.custom, " ".join(near[-2:]), self._kw_pairs)
         ctx.near_lines = near[-2:]
@@ -3715,8 +3968,10 @@ class Detector:
             cands = [(GRADE_ORDER["likely"], c[1], c[2], c[3], c[4], c[5], "likely", c[7][:-1] + ["같은 줄에 연락처"], c[8])
                      if id(c) in ids else c for c in cands]
         if "name" in self.enabled and has_hangul:                # 연결 판단이 모두 끝난 뒤 — 다른 항목의 등급을 바꾸지 않게 (D-214)
+            ids = [(c[4], c[5], TYPE_MAP[c[3]].name, (c[4], c[5]) in ctx.loose) for c in cands if c[3] in ("rrn", "frn") and c[6] != "suspect"]
+            ids = [x for x in ids if not (x[3] and " " in text[x[0]: x[1]])]        # '250315 3012341' — 날짜와 금액일 수 있음 (D-241)
             for s, e, why in adjacent_names(text, [(c[4], c[5]) for c in cands if c[3] == "mobile"], header_at,
-                                             [(c[4], c[5]) for c in cands if c[3] == "name"]):
+                                             [(c[4], c[5]) for c in cands if c[3] == "name"], ids):
                 if self._ctx_why(text, s, e, "name", header_at, ex_spans, ex_maybe, None) is None:
                     cands.append((GRADE_ORDER["suspect"], -TYPE_MAP["name"].rank, -(e - s), "name", s, e, "suspect",
                                   [why, "성씨·이름 글자 일치", SHAPE_ONLY], mask_name(text[s:e])))
@@ -3806,7 +4061,7 @@ class Detector:
     @staticmethod
     def _named(cands, text: str, skip=()) -> list:
         """이름 검출 [(시작, 끝, 근거 세기)] — '의심'은 직위·역할어·호칭만 보고 찾은 문장 속 이름"""
-        return [(c[4], c[5], NAME_SURE if c[6] != "suspect" or common_name(text[c[4]: c[5]]) else NAME_TITLE)
+        return [(c[4], c[5], NAME_SURE if c[6] != "suspect" or known_name(text[c[4]: c[5]]) else NAME_TITLE)
                 for i, c in enumerate(cands) if c[3] == "name" and i not in skip]
 
     @staticmethod
@@ -3849,21 +4104,21 @@ class Detector:
             s0, e0 = c[4], c[5]
             pid, strong = self._id_near(cands, s0, loose)
             if not row_rank and word_spans is None:     # 표 행에 이미 이름이 있으면 이름 모양 낱말을 찾지 않음 (D-187, GPT 검토 성능 제안)
-                word_spans, labeled = _name_words(text)
+                word_spans, labeled = _row_words(text, cells)
                 if other:                               # 강사 이름은 낱말로도 이어 보지 않음
                     word_spans = [w for w in word_spans if not any(cands[i][4] <= w[0] and w[1] <= cands[i][5] for i in other)]
                 adr = [(n[4], n[5]) for n in cands if n[3] == "address"]      # 주소로 잡힌 구간 안의 '성남시'·'정자동' 은 이름이 아님 (D-192)
                 if adr:
                     word_spans = [w for w in word_spans if not any(a <= w[0] and w[1] <= b for a, b in adr)]
             tel_hdr = next((x[-1] for x in cells if x[0] <= s0 < x[1]), "") or "" if other else ""
-            sure_words = [w for w in word_spans or () if text[w[0]: w[1]] not in _DONG_NAMES]
+            sure_words = [w for w in word_spans or () if not _dong_name(text[w[0]: w[1]])]
             rank, who = (row_rank, "") if row_rank else _name_link(text, s0, e0, named, sure_words, labeled)
             if rank < NAME_SURE and other and _ROLE_TEL_HDR.search(tel_hdr):
                 rank, who = NAME_SURE, ""
             lrank, lwho = 0, ""
             if rank < NAME_KNOWN and not (pid and strong) and near and not cells:
                 if line is None:
-                    line = _line_link(text, s0, near)
+                    line = _line_link(text, s0, near, "tel")
                 lrank, lwho = line
             g = "likely"
             if rank >= NAME_KNOWN:
@@ -3918,7 +4173,7 @@ class Detector:
             ev = [x for x in c[7] if x != EMAIL_NEED_LINK]
             s0, e0 = c[4], c[5]
             if not row_rank and word_spans is None:
-                word_spans, labeled = _name_words(text)
+                word_spans, labeled = _row_words(text, cells)
             pid, strong = self._id_near(cands, s0, loose)
             rank, who = (row_rank, "") if row_rank else _name_link(text, s0, e0, named, word_spans, labeled, between=_EMAIL_LIKE)
             sure = rank == NAME_SURE or (rank == NAME_KNOWN and pid and strong)      # 흔한 이름 + 휴대전화 같은 개인 번호 — 한 사람의 행
@@ -3928,7 +4183,7 @@ class Detector:
             lrank, lwho = 0, ""
             if rank < NAME_KNOWN and not (pid and strong) and near and not cells:
                 if line is None:
-                    line = _line_link(text, s0, near)
+                    line = _line_link(text, s0, near, "email")
                 lrank, lwho = line
             grade = "suspect"
             if rank >= NAME_KNOWN:
@@ -3966,7 +4221,7 @@ class Detector:
                 continue
             s0, e0 = c[4], c[5]
             if not row_rank and word_spans is None:
-                word_spans, labeled = _name_words(text)
+                word_spans, labeled = _row_words(text, cells)
             pid, strong = self._id_near(cands, s0, loose)
             partner = (pid and strong) or any(
                 n is not c and abs(n[4] - s0) <= 150 and (n[3] in ("tel", "email") and n[6] != "suspect" or n[3] in QUASI_TYPES and n[3] != c[3])

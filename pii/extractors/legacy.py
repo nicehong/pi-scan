@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import struct
 
-from .base import CannotScan, Segment, build_row, source
+from .base import CannotScan, Segment, build_row, norm_header, source
 
 # ------------------------------------------------------------------ 공통
 def _open_ole(path: str, kind: str):
@@ -132,7 +132,7 @@ def doc_segments(parts):
                     rno += 1
                     vals = [_clean(v) for v in piece.split("\x07")]
                     if rno == 1:
-                        headers = vals
+                        headers = [norm_header(v) for v in vals]
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
                     sufs = [f"의 {rno}행 {i + 1}열" for i in range(len(vals))]
                     row, cells = build_row(vals, sufs, hdrs)

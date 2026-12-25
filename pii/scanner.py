@@ -21,6 +21,7 @@ from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NA
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
+from .labels import join_labels
 from .legal_basis import CATEGORIES, RISK_ORDER
 from .loose13 import BARE13, BARE_DROP, Loose13
 from . import links, session_store, tempfiles
@@ -165,7 +166,7 @@ def _example_step(ex: list, seg) -> bool:
             if row:
                 ex[7], ex[8], ex[9] = 1, 0, (_row_shape(text),)
                 return True
-            n = len(_HDR_WORD.findall(text))
+            n = len(_HDR_WORD.findall(join_labels(text)))
             if n >= 2 and not text.rstrip().endswith(("다.", "오.", "요.")) or (len(text.strip()) <= 12 and (n or ex[3] and _HANGUL_RUN.fullmatch(text.strip()))):
                 ex[3] += 1                                 # 열 제목 줄(칸마다 한 줄이어도) — 줄 수를 세지 않음
                 if ex[3] < EXAMPLE_CELLS:
