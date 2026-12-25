@@ -1614,7 +1614,8 @@ function openAct(title, bodyHtml, needReason, okLabel, danger, run) {
   $("actReasonLbl").hidden = $("actReason").hidden = !needReason; $("actReason").value = "";
   $("actOk").disabled = false;
   $("actOk").textContent = okLabel; $("actOk").className = "btn " + (danger ? "dangerfill" : "primary");
-  actPending = run; openScrim("actScrim", needReason ? "actReason" : "actCancel");
+  $("actCancel").hidden = !run;                           // 알리기만 하는 창(run 없음)에는 [취소]를 두지 않음
+  actPending = run; openScrim("actScrim", needReason ? "actReason" : run ? "actCancel" : "actOk");
 }
 $("actCancel").onclick = () => { actPending = null; closeScrim("actScrim"); };
 $("actScrim").onclick = (e) => { if (e.target === $("actScrim")) { actPending = null; closeScrim("actScrim"); } };
@@ -1676,21 +1677,29 @@ function wipeNote(list, kinds) {
   const nNet = list.filter((f) => kinds.get(f.index) === "network").length, hasSsd = list.some((f) => kinds.get(f.index) === "ssd");
   return `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
     + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
+    + (sharedNote(list, kinds) && `<br>${sharedNote(list, kinds)}`)
     + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
 }
 async function pathKinds(files) {
-  let kinds = [];
-  try { kinds = (await call("path_kinds", files.map((f) => f.path))).kinds || []; } catch (_) { /* 모름 */ }
-  return new Map(files.map((f, i) => [f.index, kinds[i] || ""]));
+  let r = {};
+  try { r = await call("path_kinds", files.map((f) => f.path)); } catch (_) { /* 모름 */ }
+  const kinds = new Map(files.map((f, i) => [f.index, (r.kinds || [])[i] || ""]));
+  kinds.shared = new Set((r.shared || []).map((i) => files[i].index));
+  return kinds;
+}
+// 고른 이름만 없어지고 내용은 다른 파일에 남는 것을 누르기 전에 알린다 (D-239)
+function sharedNote(list, kinds) {
+  const n = kinds.shared ? list.filter((f) => kinds.shared.has(f.index)).length : 0;
+  return n ? `<b>파일 ${fmt(n)}개는 내용을 고르지 않은 다른 파일과 함께 씁니다.</b> 이 파일은 고른 이름만 없애고 내용은 덮어쓰지 않습니다. 어느 파일에 남았는지는 끝난 뒤에 알려 드립니다.` : "";
 }
 // 검사한 뒤 바뀐 파일은 프로그램이 조치하지 않고 남겨 둔다 (D-228). 무엇이 남았는지 보여 주고 바로 다시 검사할 수 있게 한다
 const LEFT = { wipe: "지우지 않고", recycle: "휴지통으로 보내지 않고", keep: "예외로 표시하지 않고", false_positive: "예외로 표시하지 않고", review: "맞음·오탐을 적지 않고" };
-function askRescan(list, what, { lead = "", tail = "" } = {}) {
+function askRescan(list, what, { lead = "", tail = "", after = "" } = {}) {
   const n = list.length;
   const names = list.slice(0, 50).map((x) => { const f = fileOf(x.index) || {}; return `<div class="tg still" title="${esc(f.path || x.name)}"><span class="tgname">${esc(x.name)}</span><span class="tgpath">${esc((f.path || "").slice(0, -x.name.length))}</span></div>`; }).join("");
   openAct(`검사한 뒤에 바뀐 파일 ${fmt(n)}개`, `<p>${lead}아래 ${fmt(n)}개는 검사한 뒤에 바뀌어(크기나 고친 시각이 다름) <b>${LEFT[what]} 그대로 두었습니다.</b> 지금 내용에 어떤 개인정보가 있는지는 아직 검사하지 않았습니다.</p>
     <div class="tgbox"><div class="tglist">${names}${n > 50 ? `<div class="tg still muted">그 밖에 ${fmt(n - 50)}개</div>` : ""}</div></div>
-    <p>${tail}다시 검사해 결과를 확인한 뒤 어떻게 할지 정하세요.</p>`, false, `다시 검사 (${fmt(n)}개)`, false, async () => {
+    <p>${tail}다시 검사해 결과를 확인한 뒤 어떻게 할지 정하세요.</p>${after}`, false, `다시 검사 (${fmt(n)}개)`, false, async () => {
     toast("다시 검사하는 중…", 600000);
     const files = list.map((x) => fileOf(x.index)).filter(Boolean);
     const r = await call("act_files", files.map((f) => f.index), "rescan", "", files.map((f) => f.path));
@@ -1699,6 +1708,19 @@ function askRescan(list, what, { lead = "", tail = "" } = {}) {
     toast(`파일 ${fmt(n)}개를 다시 검사했습니다. 결과를 확인하세요`, 6000);
   });
 }
+// 내용을 다른 파일과 함께 쓰는 이름(링크)은 고른 이름만 처리한다 (D-239). 내용이 어디에 남아 있는지 보여 준다
+const KEPT = { wipe: "고른 이름만 지우고 내용은 덮어쓰지 않았습니다", recycle: "고른 이름만 휴지통으로 보냈습니다", encrypt: "암호 압축 파일을 만든 뒤 고른 이름만 지웠습니다" };
+function sharedHtml(list, what) {
+  const n = list.length;
+  const rows = list.slice(0, 50).map((x) => {
+    const s = x.shared, where = s.names.length ? s.names.join(", ") : `같은 내용의 파일 ${fmt(s.n)}개 (위치는 알 수 없음)`;
+    return `<div class="tg still kept"><span class="tgname">${esc(x.name)}</span><span class="tgpath">${s.kind === "sym" ? "원본: " : s.names.length ? "같은 내용의 파일: " : ""}${esc(where)}</span></div>`;
+  }).join("");
+  return `<p><b>${fmt(n)}개</b>는 내용을 다른 파일과 함께 쓰고 있어 <b>${KEPT[what]}.</b>${what === "recycle" ? "" : " 덮어쓰면 고르지 않은 파일의 내용도 없어지기 때문입니다."}</p>
+    <div class="tgbox"><div class="tglist">${rows}${n > 50 ? `<div class="tg still muted">그 밖에 ${fmt(n - 50)}개</div>` : ""}</div></div>
+    <p>오른쪽에 적힌 파일에는 <b>내용이 그대로 있습니다.</b> 거기 있는 개인정보도 정리하려면 그 파일이 있는 폴더를 검사하세요.</p>`;
+}
+const tellShared = (list, what) => openAct("내용이 다른 파일에 남아 있습니다", sharedHtml(list, what), false, "확인", false, null);
 async function confirmAction(action, indices) {
   const files = indices.map((i) => fileOf(i)).filter(Boolean);
   if (!files.length) return;
@@ -1710,8 +1732,9 @@ async function confirmAction(action, indices) {
     files.forEach((f) => { if (kinds.get(f.index) === "network") netIdx.add(f.index); });
     if (action === "wipe") {
       warn = (list) => wipeNote(list, kinds);
-    } else if (netIdx.size) {
-      warn = () => `<div class="warnbox"><b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.</div>`;
+    } else {
+      const net = netIdx.size ? `<b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.` : "";
+      warn = (list) => { const t = [net, sharedNote(list, kinds)].filter(Boolean).join("<br>"); return t && `<div class="warnbox">${t}</div>`; };
     }
   }
   if (scanNo !== S.scanNo) return toast("그사이 새 검사를 시작해 조치를 멈췄습니다. 파일을 다시 골라 주세요", 5000);
@@ -1727,13 +1750,14 @@ async function confirmAction(action, indices) {
       if (!targets.length) return toast("고른 파일이 없습니다", 4000);
       const r = await call("act_files", targets.map((f) => f.index), action, reason, targets.map((f) => f.path));
       if (r.error) return toast(r.error, 5000);
-      const ok = r.results.filter((x) => x.ok).length, moved = r.results.filter((x) => x.changed), bad = r.results.filter((x) => !x.ok && !x.changed);
+      const ok = r.results.filter((x) => x.ok).length, moved = r.results.filter((x) => x.changed), bad = r.results.filter((x) => !x.ok && !x.changed), kept = r.results.filter((x) => x.shared);
       // 휴지통에서 건너뛴 네트워크 위치 파일은 선택을 남겨 두어 바로 [완전 삭제]·[암호화 보관]을 고를 수 있게 한다
       const skipped = action === "recycle" ? files.filter((f) => netIdx.has(f.index)) : [];
       S.summary = r.summary; S.picked = new Set(skipped.concat(moved).map((f) => f.index));
       await refreshFiles(true); renderSummaryBar();
       const skipMsg = skipped.length ? ` · 네트워크 위치 ${fmt(skipped.length)}개는 휴지통이 없어 건너뜀(선택 유지 — 완전 삭제나 암호화 보관을 고르세요)` : "";
-      if (moved.length) askRescan(moved, action, { lead: ok ? `고른 파일 가운데 ${fmt(ok)}개는 ${{ wipe: "완전 삭제했습니다", recycle: "휴지통으로 보냈습니다" }[action] || "예외로 표시했습니다"}. ` : "" });
+      if (moved.length) askRescan(moved, action, { lead: ok ? `고른 파일 가운데 ${fmt(ok)}개는 ${{ wipe: "완전 삭제했습니다", recycle: "휴지통으로 보냈습니다" }[action] || "예외로 표시했습니다"}. ` : "", after: kept.length ? sharedHtml(kept, action) : "" });
+      else if (kept.length) tellShared(kept, action);
       if (moved.length && !bad.length && !skipMsg) return;
       toast((bad.length ? `${t[0]}: ${fmt(ok)}개 완료, ${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}` : `${t[0]}: ${fmt(ok)}개 완료${action === "rescan" || action === "keep" || action === "false_positive" || action === "unexcept" ? " (다시 검사함)" : ""}`) + skipMsg, skipped.length ? 9000 : 6000);
     });
@@ -1754,7 +1778,7 @@ function confirmEncrypt(files) {
   const note = () => {
     const w = $("encWipe"), c = pick.chosen(), nNet = c.filter((f) => kinds.get(f.index) === "network").length; if (!w) return;
     w.innerHTML = `${c.some((f) => kinds.get(f.index) === "ssd") ? "<b>SSD에 있는 파일이 있습니다.</b> 원본을 덮어써 지워도 SSD에는" : "원본을 덮어써 지워도 SSD에 있던 파일이면"} 이전 내용이 남을 수 있습니다. 장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
-      + (nNet ? ` <b>네트워크 위치의 원본 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전에 내용이 남아 있을 수 있습니다.` : "");
+      + (nNet ? ` <b>네트워크 위치의 원본 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전에 내용이 남아 있을 수 있습니다.` : "") + " " + sharedNote(c, kinds);
   };
   const pick = targetPicker(files, { onlyPii: true, onChange: (c) => {
     $("actTitle").textContent = `암호화 보관 — ${fmt(c.length)}개 파일`; note();
@@ -1793,6 +1817,8 @@ function confirmEncrypt(files) {
     if (cancelled.length) parts.push(`${fmt(cancelled.length)}개 취소(원본 그대로)`);
     if (bad.length) parts.push(`${fmt(bad.length)}개 실패 — ${bad[0].name}: ${bad[0].error}`);
     toast(`암호화 보관: ${parts.join(", ")}`, 8000);
+    const kept = r.results.filter((x) => x.shared);
+    if (kept.length) tellShared(kept, "encrypt");
   });
   // 확인 단계에서 규칙 미리 알려 주기 (값은 보내지 않고 길이·종류만 화면에서 판단)
   const msg = () => {

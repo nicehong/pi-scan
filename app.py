@@ -752,14 +752,13 @@ class Api:
         if fresh:
             self._review_apply(list(fresh))                  # (D-201)
         results, rescan = [], []
-        for i, path in items:
+        gone = {"wipe": "완전 삭제함 ({t})", "recycle": "휴지통으로 보냄 ({t}) — 휴지통을 비워야 파기됩니다"}.get(action, "")
+        for i, path in A.links_first(items, key=lambda x: x[1]) if gone else items:
+            done = {}
             try:
-                if action == "wipe":
-                    A.wipe_file(path, seen=seen[i])
-                    self._mark_removed(i, path, f"완전 삭제함 ({time.strftime('%H:%M')})")
-                elif action == "recycle":
-                    A.recycle_file(path, seen=seen[i])
-                    self._mark_removed(i, path, f"휴지통으로 보냄 ({time.strftime('%H:%M')}) — 휴지통을 비워야 파기됩니다")
+                if gone:
+                    done = (A.wipe_file if action == "wipe" else A.recycle_file)(path, seen=seen[i])
+                    self._mark_removed(i, path, gone.format(t=time.strftime("%H:%M")))
                 elif action in ("keep", "false_positive"):
                     A.mark_file(path, action, reason, seen=seen[i])
                     rescan.append(i)
@@ -770,7 +769,7 @@ class Api:
                     A.log_action("rescan", path, "완료")
                     if path not in fresh:                    # 검토 반영으로 방금 다시 검사한 파일은 두 번 하지 않음
                         rescan.append(i)
-                results.append({"index": i, "ok": True})
+                results.append({**done, "index": i, "ok": True, **({"name": os.path.basename(path), "path": path} if done.get("shared") else {})})
             except A.ScannedChanged as e:                    # 검사한 뒤 바뀐 파일은 그대로 두고 화면이 다시 검사할지 묻는다 (D-228)
                 A.log_action(action, path, "보류", str(e))
                 results.append({"index": i, "ok": False, "changed": True, "error": str(e), "name": os.path.basename(path)})
@@ -781,10 +780,19 @@ class Api:
                 A.log_action(action, path, "실패", type(e).__name__)
                 results.append({"index": i, "ok": False, "error": f"처리하지 못했습니다 ({e.strerror or e})",
                                 "name": os.path.basename(path)})
+        for r in A.settle_shared(results, moved=action == "recycle"):
+            if r.get("shared"):
+                self._mark_shared(r["index"], r["path"], r["shared"], {"wipe": "지움", "recycle": "휴지통으로 보냄"}[action])
         if rescan:
             self._scanner.rescan(rescan)
         self._persist()
         return {"ok": True, "results": results, "summary": self._scanner.summary()}
+
+    def _mark_shared(self, i, path, shared, did):
+        """고른 이름만 처리하고 내용은 다른 파일에 남은 것 (D-239) — '완전 삭제함'이라고 적지 않는다."""
+        what = f"링크만 {did} ({time.strftime('%H:%M')}) — 원본은 그대로 있습니다" if shared["kind"] == "sym" else \
+            f"이 이름만 {did} ({time.strftime('%H:%M')}) — 같은 내용을 쓰는 다른 파일 {shared['n']}개는 그대로 있습니다"
+        self._mark_removed(i, path, what)
 
     def _enc_running(self):
         return bool(self._enc and self._enc.get("running"))
@@ -809,9 +817,10 @@ class Api:
         out = []
         for i, r in zip(idx, res):
             if r["ok"]:
-                self._mark_removed(i, r["path"], f"암호화 보관함 → {os.path.basename(r['zip'])}")
-            out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""),
-                        "cancelled": bool(r.get("cancelled")), "name": os.path.basename(r["path"])})
+                self._mark_removed(i, r["path"], f"암호화 보관함 → {os.path.basename(r['zip'])}"
+                                   + (" (원본 내용은 다른 파일에 그대로 있습니다)" if r.get("shared") else ""))
+            out.append({"index": i, "ok": r["ok"], "error": r.get("error", ""), "zip": r.get("zip", ""), "path": r["path"],
+                        "cancelled": bool(r.get("cancelled")), "name": os.path.basename(r["path"]), "shared": r.get("shared")})
         self._persist()
         return {"ok": True, "results": out, "summary": self._scanner.summary()}
 
@@ -1063,18 +1072,22 @@ class Api:
 
     def path_kinds(self, paths):
         """고른 파일들의 위치 종류: 'network' / 'ssd' / 'hdd' / '' — 휴지통·완전 삭제·암호화 보관 확인 창 안내용 (D-56).
-        같은 폴더는 한 번만 판별하고, Windows 에서는 드라이브마다 한 번만 물어본다(D-228)."""
+        같은 폴더는 한 번만 판별하고, Windows 에서는 드라이브마다 한 번만 물어본다(D-228).
+        shared: 내용을 고르지 않은 파일과 함께 쓰는 파일의 번호 (D-239). 네트워크 위치는 하나씩 물어보면 오래 걸려 빼고, 끝난 뒤에 알린다."""
         from pii import actions as A
         cache, out = {}, []
-        for p in (paths or [])[:5000]:
-            if not self._known(p):
+        known = {f["path"] for f in self._scanner.files}
+        paths = (paths or [])[:5000]
+        for p in paths:
+            if p not in known:
                 out.append("")
                 continue
             d = os.path.dirname(p)
             if d not in cache:
                 cache[d] = A.disk_kind(p)
             out.append(cache[d])
-        return {"kinds": out}
+        near = [i for i, p in enumerate(paths) if p in known and out[i] != "network"]
+        return {"kinds": out, "shared": [i for i, m in zip(near, A.shared_before([paths[i] for i in near])) if m]}
 
     def _known(self, path):
         return any(f["path"] == path for f in self._scanner.files)

@@ -18,7 +18,7 @@ import shutil
 import threading
 import time
 
-from .extractors.base import long_path
+from .extractors.base import from_extended, long_path
 from .settings import data_dir
 
 _lock = threading.Lock()
@@ -580,8 +580,94 @@ def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
             sync()
 
 
+# ------------------------------------------------------------------ 내용을 다른 이름과 함께 쓰는 파일 (D-239)
+def shared_with(path: str, st=None) -> dict | None:
+    """이 파일의 내용을 고르지 않은 다른 파일도 쓰는지. 그렇다면 덮어쓰지 않는다 — 그 파일까지 비게 된다.
+    {"kind": "sym", "n": 1, "names": [원본]} 다른 곳의 원본을 가리키는 링크 /
+    {"kind": "hard", "n": 다른 이름 수, "names": [알아낸 다른 이름]} 한 내용에 이름이 여럿(하드 링크) / None 이 이름만의 내용.
+    st: 이미 연 손잡이의 os.fstat 값(없으면 경로로 확인)."""
+    lp = long_path(path)
+    if os.path.islink(lp):
+        return {"kind": "sym", "n": 1, "names": [from_extended(os.path.realpath(lp))]}
+    n = (st or os.stat(lp)).st_nlink - 1
+    return {"kind": "hard", "n": n, "names": _hard_link_names(path)} if n > 0 else None
+
+
+def _hard_link_names(path: str) -> list:
+    """같은 내용을 쓰는 다른 이름의 전체 경로. Windows 에서만 알 수 있고(네트워크 위치는 안 됨) 모르면 빈 목록."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.FindFirstFileNameW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(w.DWORD), w.LPWSTR]
+        k.FindFirstFileNameW.restype = w.HANDLE
+        k.FindNextFileNameW.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD), w.LPWSTR]
+        k.FindNextFileNameW.restype = w.BOOL
+        k.FindClose.argtypes = [w.HANDLE]
+        me = os.path.abspath(from_extended(path))
+        drive, size = os.path.splitdrive(me)[0], 32768
+        buf, n, out = ctypes.create_unicode_buffer(size), w.DWORD(size), []
+        h = k.FindFirstFileNameW(long_path(path), 0, ctypes.byref(n), buf)
+        if h is None or h == w.HANDLE(-1).value:
+            return []
+        try:
+            while True:
+                name = drive + buf.value                         # 드라이브 글자 없이 '\\폴더\\파일' 로 알려 줌
+                if os.path.normcase(name) != os.path.normcase(me):
+                    out.append(name)
+                n = w.DWORD(size)
+                if not k.FindNextFileNameW(h, ctypes.byref(n), buf):
+                    return out
+        finally:
+            k.FindClose(h)
+    except Exception:
+        return []
+
+
+def shared_text(m: dict, did: str = "지움") -> str:
+    """조치 이력에 적는 말: 무엇을 하지 않았고 내용이 어디에 남았는지."""
+    where = ", ".join(m["names"][:3]) + (" 등" if len(m["names"]) > 3 else "")
+    if m["kind"] == "sym":
+        return f"다른 곳의 원본을 가리키는 링크라 링크만 {did}. 원본은 그대로 있음: {where}"
+    return f"같은 내용을 함께 쓰는 파일이 {m['n']}개 더 있어(하드 링크) 덮어쓰지 않고 이 이름만 {did}. 그 파일은 그대로 있음" + (f": {where}" if where else "")
+
+
+def links_first(paths, key=lambda p: p) -> list:
+    """링크와 그 원본을 함께 골랐을 때 링크부터 — 원본을 먼저 지우면 링크가 가리키는 내용을 확인할 수 없다."""
+    return sorted(paths, key=lambda x: not os.path.islink(long_path(key(x))))
+
+
+def settle_shared(results: list, moved: bool = False) -> list:
+    """함께 고른 파일까지 처리해 내용이 남은 곳이 없어졌으면 'shared' 표시를 뺀다. moved: 휴지통으로 옮긴 것(이름 수가 그대로)."""
+    ids = [r["id"] for r in results if r.get("id")]
+    whole = {r["id"] for r in results if r.get("id") and not r.get("shared")}         # 이 이름만의 내용을 통째로 처리한 것
+    for r in results:
+        m = r.get("shared")
+        if m and (r["id"] in whole or (moved and m["kind"] == "hard" and ids.count(r["id"]) > m["n"])):
+            del r["shared"]
+    for r in results:
+        r.pop("id", None)
+    return results
+
+
+def shared_before(paths) -> list:
+    """누르기 전 안내용: 고른 파일마다 shared_with. 함께 쓰는 이름을 모두 골랐으면 내용까지 지워지므로 None."""
+    out = []
+    for p in paths:
+        try:
+            st = os.stat(long_path(p))
+            m = shared_with(p, st)
+            out.append({"id": (st.st_dev, st.st_ino), **({"shared": m} if m else {})})
+        except OSError:
+            out.append({})
+    return [r.get("shared") for r in settle_shared(out, moved=True)]
+
+
 def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None) -> dict:
     """완전 삭제: 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제 (D-175).
+    내용을 다른 파일과 함께 쓰는 이름(심볼릭 링크·하드 링크)은 덮어쓰지 않고 이 이름만 지운다 — 돌려주는 'shared' 가 남은 곳 (D-239).
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
     expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
     내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123).
@@ -591,8 +677,8 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
     size = os.path.getsize(lp)
     try:
         with open(lp, "r+b", buffering=0) as fh:
+            st = os.fstat(fh.fileno())                      # 확인한 그 손잡이로 덮어씀 — 확인과 삭제 사이에 바꿔치기할 수 없게
             if seen is not None:
-                st = os.fstat(fh.fileno())                  # 확인한 그 손잡이로 덮어씀 — 확인과 삭제 사이에 바꿔치기할 수 없게
                 check_seen(path, seen, st)
                 size = st.st_size
             if expect is not None:
@@ -611,10 +697,14 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
                     raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
                 size = now["size"]
                 fh.seek(0)
-            overwrite_passes(fh, size, on_bytes, lambda: os.fsync(fh.fileno()))
-            fh.seek(0)
-            fh.truncate(0)
-            os.fsync(fh.fileno())
+            shared = shared_with(path, os.fstat(fh.fileno()))      # 연 뒤에 봄 — 여는 사이 링크로 바뀌어도 원본을 덮어쓰지 않게
+            if not shared:
+                overwrite_passes(fh, size, on_bytes, lambda: os.fsync(fh.fileno()))
+                fh.seek(0)
+                fh.truncate(0)
+                os.fsync(fh.fileno())
+            elif on_bytes:
+                on_bytes(size)                              # 덮어쓰지 않아도 진행 막대의 몫은 채움
             opened = file_mark(os.fstat(fh.fileno()))
         if expect is not None:
             try:
@@ -633,9 +723,9 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
     if os.path.exists(lp):
         raise ActionError("삭제 후에도 파일이 남아 있습니다")
-    log_action("wipe", path, "완료", f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제"
+    log_action("wipe", path, "완료", shared_text(shared) if shared else f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제"
                + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(os.path.dirname(path) or path) else ""))
-    return {"ok": True}
+    return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
 
 
 # ------------------------------------------------------------------ 네트워크 위치 판별 (D-56)
@@ -689,12 +779,14 @@ def is_network_path(path: str) -> bool:
 
 def recycle_file(path: str, seen: dict = None) -> dict:
     """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
-    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen: wipe_file 과 같음 (D-228)."""
+    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen·돌려주는 값: wipe_file 과 같음."""
     _check_target(path)
     if is_network_path(path):
         raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows는 네트워크 파일을 바로 영구 삭제함). "
                           "완전 삭제나 암호화 보관을 쓰세요")
-    check_seen(path, seen)
+    st = os.stat(long_path(path))
+    check_seen(path, seen, st)
+    shared = shared_with(path, st)
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -711,8 +803,8 @@ def recycle_file(path: str, seen: dict = None) -> dict:
             raise ActionError(f"휴지통으로 보내지 못했습니다 (오류 코드 {rc})")
     else:
         _freedesktop_trash(path)
-    log_action("recycle", path, "완료")
-    return {"ok": True}
+    log_action("recycle", path, "완료", shared_text(shared, "옮김") if shared else "")
+    return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
 
 
 def _freedesktop_trash(path: str):
@@ -837,7 +929,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
       done/total은 바이트 기준 작업량(압축 + 검증 + 원본 다시 확인 + 원본 삭제 = 파일 크기의 4배, steps=4)이다 (BACKLOG B-02, D-123).
     cancel(): True를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
-    반환: [{"path", "ok", "zip"|"error", "cancelled"?}]"""
+    반환(paths 와 같은 차례): [{"path", "ok", "zip"|"error", "cancelled"?, "shared"?}] — shared: 원본 내용이 남은 다른 파일 (D-239)"""
     if not encrypt_enabled():
         raise ActionError(ENCRYPT_OFF_MSG)
     import pyzipper
@@ -847,6 +939,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     pw = password.encode("utf-8")
     for p in paths:
         _check_target(p)
+    asked, paths = {p: k for k, p in enumerate(paths)}, links_first(paths)
     real = {p: os.path.getsize(long_path(p)) for p in paths}
     sizes = {p: max(1, n) for p, n in real.items()}     # 빈 파일도 진행률에 한 칸씩 잡는다
     # 압축·검증·원본 다시 확인·덮어쓰기 = 원본 크기의 4배 (D-123에서 '다시 확인' 추가)
@@ -980,7 +1073,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 leave_wipe()
     st["done"] = st["total"]
     report("done", "", force=True)
-    return results
+    return settle_shared(sorted(results, key=lambda r: asked[r["path"]]))
 
 
 def wipe_group(group, out, digests, marks, report, real, results, reason):
@@ -988,13 +1081,13 @@ def wipe_group(group, out, digests, marks, report, real, results, reason):
     for p in group:
         report("wipe", os.path.basename(p), force=True)
         try:
-            wipe_file(p, on_bytes=lambda n: report(add=n), expect=dict(marks[p], sha256=digests[p]),
-                      on_check=lambda n: report(add=n))
+            w = wipe_file(p, on_bytes=lambda n: report(add=n), expect=dict(marks[p], sha256=digests[p]),
+                          on_check=lambda n: report(add=n))
             if real[p] == 0:
                 report(add=1)
             log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
                        + (" (네트워크 위치)" if is_network_path(os.path.dirname(out)) else ""))
-            results.append({"path": p, "ok": True, "zip": out})
+            results.append(dict(w, path=p, zip=out))
         except OriginalChanged as e:
             log_action("encrypt", p, "보류", f"{e} — 암호 압축 파일 {os.path.basename(out)} 에는 바뀌기 전 내용이 있음")
             results.append({"path": p, "ok": False, "zip": out, "changed": True,

@@ -400,10 +400,11 @@ def many_files(page, app):
         before = page.evaluate("document.querySelectorAll('#rows [data-row]').length")
         check("다른 파일로 바로 옮겨도 앞 파일의 목록이 덮지 않음", before == 2, f"{before}줄")
         page.click('#pane [data-sens="범죄경력"]')
-        wait_js(page, f"document.querySelector('#fText').value.includes('범죄경력') && document.querySelectorAll('#rows [data-row]').length < {before}", 30)
+        wait_js(page, f"document.querySelector('#fText').value.includes('범죄경력') && [0, {before}].indexOf(document.querySelectorAll('#rows [data-row]').length) < 0", 30)      # 0줄은 아직 채워지기 전
         after = page.evaluate("[...document.querySelectorAll('#rows [data-row]')].map(r => r.textContent)")
         check("민감정보 표시를 누르면 그 검출만 보임", 0 < len(after) < before and all("범죄경력" in x for x in after), f"{before}줄 → {len(after)}줄")
         changed_files(page, app, d)
+        linked_file(page, app, d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -456,6 +457,34 @@ def changed_files(page, app, d):
     check("다시 검사한 뒤에는 오탐을 적을 수 있음", page.evaluate(rules) == r0 + 1)
     page.evaluate("undoReview()")
     wait_js(page, f"!(fileOf({ids[0]}).fp_count)", 60)
+
+
+def linked_file(page, app, d):
+    """내용을 고르지 않은 다른 파일과 함께 쓰는 파일 (D-239): 고른 이름만 지우고, 내용이 어디에 남았는지 알려 준다."""
+    name, out = "메모_003.txt", tempfile.mkdtemp(prefix="pi_ui_out_")
+    p, other = os.path.join(d, name), os.path.join(out, "다른_폴더의_파일.txt")
+    try:
+        os.link(p, other)                                # 검사한 뒤에 만들어도 크기·고친 시각은 그대로라 '바뀐 파일'이 아님
+        with open(other, encoding="utf-8") as fh:
+            text = fh.read()
+        fi = page.evaluate("(n) => S.files.find(f => f.name === n).index", name)
+        page.evaluate(f"confirmAction('wipe', [{fi}])")
+        wait_js(page, "!document.querySelector('#actScrim').hidden && document.querySelector('#actOk').textContent.includes('완전 삭제')", 60)
+        check("누르기 전에도 고른 이름만 없앤다고 알림", "고른 이름만 없애고" in (page.text_content("#actWarn") or "") and page.is_visible("#actCancel"))
+        app.shot("8a_shared_before")
+        page.click("#actOk")
+        wait_js(page, "!document.querySelector('#actScrim').hidden && document.querySelector('#actTitle').textContent.includes('다른 파일에 남아')", 60)
+        with open(other, encoding="utf-8") as fh:
+            same = fh.read() == text
+        body = page.text_content("#actBody") or ""
+        check("다른 파일과 내용을 함께 쓰면 고른 이름만 지우고 알림", same and not os.path.exists(p) and name in body
+              and "덮어쓰지 않았습니다" in body and not page.is_visible("#actCancel"), page.text_content("#actTitle"))
+        app.shot("8_shared")
+        page.click("#actOk")
+        wait_js(page, "document.querySelector('#actScrim').hidden", 10)
+        check("파일 목록에도 이 이름만 지웠다고 적음", "이 이름만 지움" in page.evaluate(f"fileOf({fi}).message"), page.evaluate(f"fileOf({fi}).message"))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
 
 
 def run(out, exe):
