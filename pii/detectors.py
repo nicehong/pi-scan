@@ -107,6 +107,7 @@ class Finding:
     vh: str = ""                   # 값 지문(HMAC) — 원문 대신 오탐 허용 목록 대조에 쓴다 (D-31)
     fp: str = ""                   # 오탐 처리 사유 (있으면 검출 건수에서 뺀다)
     ok: str = ""                   # 사람 검토 '개인정보 맞음' (D-84) — 등급은 그대로 두고 따로 적는다
+    group: str = ""                # 표지·붙임표 없는 13자리의 묶음 (loose13, D-241) — 검사하는 동안만 씀
 
     def to_dict(self) -> dict:
         return {
@@ -130,6 +131,7 @@ class Ctx:
         self.custom = custom or {}
         self._kw_pairs = kw_pairs if kw_pairs is not None else {}
         self.dropped = None                    # 문맥으로 뺀 후보의 사유 Counter (D-142, Detector 가 넣어 줌)
+        self.loose = {}                        # 표지·붙임표 없는 13자리: (시작, 끝) → (항목, 떨어져 있음, 검증번호가 있어야 함, 맞음, 약한 표지) (D-241)
         self.lot_hdr = ""                      # 위쪽 표 머리 줄(로트·제조번호 낱말) — 열 제목이 값과 이어지지 않는 형식용 (D-159)
 
     def keyword(self, type_id: str, keywords, m_start: int, m_end: int,
@@ -798,6 +800,7 @@ def _id13(foreign: bool):
         # 하이픈 없음 + 주민·외국인 표지 없음 + 검증번호 틀림 + 880 EAN-13 검증식 맞음이면 뺀다.
         # 1988년생의 진짜 옛 체계 번호는 검증번호가 맞아 영향 없고, 1988년은 2020.10 이후 새 체계와도 겹치지 않는다.
         if not ok and "-" not in raw and not kw and _ean13_kr(d):
+            _note13(ctx, m, tid, person)
             return _drop(ctx, "한국 상품 바코드(EAN-13) 모양 + 검증번호 불일치")
         rrn_ctx = bool(kw and "주민" in kw)        # '주민등록번호' 열·표지어처럼 주민번호라고 적혀 있음
         # 법인등록번호 모양 (D-190, 사용자 결정 2026-12-21 안 A): 앞 4자리가 등기관서별 분류번호(별표 2), 5~6자리가 법인종류별
@@ -806,6 +809,7 @@ def _id13(foreign: bool):
         corp_shape = not foreign and d[:4] in CORP_OFFICE_CODES and d[4:6] in CORP_TYPE_CODES
         if corp_shape and not rrn_ctx and birth < RRN_NEW_SCHEME:
             if not ok:
+                _note13(ctx, m, tid, person)
                 return _drop(ctx, "법인등록번호 모양(등기관서·법인 종류 번호) + 주민 검증번호 불일치")
             if birth.year < 1920:
                 return _drop(ctx, "법인등록번호 모양(등기관서·법인 종류 번호) + 1920년 이전 출생 모양")
@@ -829,7 +833,14 @@ def _id13(foreign: bool):
         if corp_shape and ok:
             ev.append("법인등록번호 모양(등기관서·법인 종류 번호)과도 맞음 — 법인 번호면 '이 값은 항상 제외'로 정리")   # D-190
         hyphen = "-" in raw
-        if ok:
+        hdr = ctx.header(m.start())
+        # 주민·외국인이라는 표지도, 붙임표·점도 없이 적힌 13자리 — 날짜와 금액, 일련번호도 같은 꼴이다 (D-241)
+        loose = (not hyphen and "." not in raw and not person and not _PERSON_NO.search(kw or "")
+                 and not _PERSON_NO.search(_scope_before(ctx, m)) and not (hdr and _type_label(tid, hdr)))
+        if ok and loose and not kw and birth >= RRN_NEW_SCHEME:
+            grade = "suspect"
+            ev.append("검증번호 일치 — 2020.10 이후 출생 번호에는 검증번호가 없어 우연히 맞은 것일 수 있음")
+        elif ok:
             grade = "sure"
             ev.append("검증번호 일치")
         elif foreign:
@@ -875,10 +886,20 @@ def _id13(foreign: bool):
         # 표지도 열 제목도 붙임표도 없고 검증번호까지 틀림 — 같은 쪽 앞쪽에도 신분 번호 낱말이 없으면 scanner 가 뺀다 (D-210)
         if not ok and raw.isdigit() and not kw and not person and birth < RRN_NEW_SCHEME and not ctx.header(m.start()).strip():
             ev.append(BARE13)
+        if loose:
+            ctx.loose[m.span()] = (tid, not raw.isdigit(), birth < RRN_NEW_SCHEME, ok, bool(kw))
         if kw:
             ev.append(kw)
         return grade, ev, mask_rrn(raw)
     return check
+
+
+def _note13(ctx, m, tid: str, person) -> None:
+    """바코드·법인번호 모양이고 검증번호가 틀려서 빼는 13자리 — 결과에는 안 나와도 같은 꼴 번호의 수에는 넣는다 (D-241).
+    검증번호가 우연히 맞은 나머지(열에 하나쯤)가 '확실'로 남지 않게."""
+    raw = m.group(0)
+    if "-" not in raw and "." not in raw and not person:
+        ctx.loose[m.span()] = (tid, not raw.isdigit(), True, False, False)
 
 
 BARE13 = "붙임표·표지 없이 붙여 쓴 13자리"
@@ -3121,6 +3142,14 @@ class Detector:
         self.neg_re = re.compile("|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))) if words else None
         self.value_key = value_key
         self.dropped = collections.Counter()   # 문맥으로 뺀 후보 사유별 개수 (D-142 — 값은 남기지 않음)
+        self.loose: dict = {}                  # 방금 검사한 글의 표지·붙임표 없는 13자리 (위치 → 판단 재료, loose13 이 셈, D-241)
+
+    def fingerprint(self, tid: str, value: str) -> str:
+        """값 지문(HMAC). 비밀키가 없으면 빈 글자."""
+        if not self.value_key:
+            return ""
+        from .actions import value_hash
+        return value_hash(self.value_key, tid, value)
 
     def _user_neg(self, text: str, s: int, header_at) -> bool:
         if self.neg_re is None:
@@ -3179,6 +3208,7 @@ class Detector:
     def scan(self, text: str, header_at: Optional[Callable[[int], str]] = None, cells=None, near=None,
              hdr_low: Optional[str] = None, lot_hdr: str = "") -> list[Finding]:
         """레코드 하나를 검사한다. header_at(pos) → 그 위치의 열 제목, cells → [(start, end, ..., header)]"""
+        self.loose = {}
         out = self._scan(text, header_at, cells, near, hdr_low, lot_hdr)
         if cells or not text:
             return out
@@ -3186,10 +3216,11 @@ class Detector:
         if " " not in nt or _SPACED_DIGITS.search(nt) is None:
             return out
         kept, self.dropped = self.dropped, None    # 두 번째 검사의 뺀 사유는 다시 세지 않음 (D-167)
+        loose = self.loose
         try:
             return out + self._scan_spaced(nt, header_at, near, lot_hdr, out)
         finally:
-            self.dropped = kept
+            self.dropped, self.loose = kept, loose
 
     def _scan_spaced(self, t: str, header_at, near, lot_hdr, found) -> list[Finding]:
         """'0 1 0 2 3 4 5 …'처럼 숫자를 한 글자씩 띄운 구간(PDF 글자 간격·받아쓰기)은 빈칸을 지운 사본을 한 번 더 검사해
@@ -3285,6 +3316,8 @@ class Detector:
                         if why:
                             rej[0] = True
                             _drop(ctx, why)
+                            if ctx.loose and ("\t" not in m.group(0) or ctx.header(m.start())):
+                                ctx.loose.pop(m.span(), None)      # 열 제목·소수점으로 가려낸 것은 묶음 판단(D-241)에 셀 필요가 없음
                             continue
                         if low_why:
                             grade, ev = "suspect", list(ev) + [low_why]
@@ -3343,6 +3376,7 @@ class Detector:
                 why = None if c[3] == "masked" else self._ctx_why(text, c[4], c[5], c[3], header_at, ex_spans, ex_maybe, url_tail)
                 if why:
                     blocked.append((c[4], c[5], c[0], c[1]))
+                    ctx.loose.pop((c[4], c[5]), None)
                     if self.dropped is not None:
                         self.dropped[why] += 1
                     continue
@@ -3395,6 +3429,7 @@ class Detector:
             out.sort(key=lambda f: f.start)
         if mrrn:
             out = self._masked_rrn_with_partner(out, mrrn, text)
+        self.loose = ctx.loose
         return out
 
     def _rrn_broken(self, text: str, near: list):

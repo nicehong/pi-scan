@@ -22,6 +22,7 @@ from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .legal_basis import CATEGORIES, RISK_ORDER
+from .loose13 import Loose13
 from . import session_store, tempfiles
 from .session_store import exc_sig, fingerprint
 from .compact import CFinding, compact_file, gkey, is_fp
@@ -271,6 +272,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     sha = _Sha(long_path(path))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
     spoof_dir = None
+    settle = None                                        # 표지·붙임표 없는 13자리의 등급 정하기 (D-241)
     drop0 = None
     has_inner = False                                    # 압축·메일: 상세 상한과 사건번호 정리를 안의 파일마다 (D-215)
     try:
@@ -399,7 +401,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
-        box = _InnerRows(res, cap, max(cap, ARCHIVE_ROWS)) if has_inner else None
+        loose = Loose13(GRADE_ORDER["suspect"] >= min_order)       # 표지·붙임표 없는 13자리를 같은 꼴끼리 셈 (D-241)
+        box = _InnerRows(res, cap, max(cap, ARCHIVE_ROWS), loose) if has_inner else None
         zip_stats: dict = {}
         src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
         vstats: dict = {}
@@ -408,6 +411,9 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         # 큰 파일의 한 부분만 검사 (D-77·D-78, pii/partscan.py)
         is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks", "_video_part"))
         vpart = settings.get("_video_part") is not None
+        if box is None and not is_part:                            # 나눠 검사한 부분은 합칠 때, 압축·메일은 안의 파일마다 정함
+            def settle():
+                settle_loose(res, loose, rows_by_type)
         if settings.get("_pdf_pages") is not None:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
@@ -440,6 +446,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             video_report.extend(resume.get("video_report") or [])
             zip_stats.update(resume.get("zip_stats") or {})
             ocr_stats.update(resume.get("ocr_fail") or {})
+            loose.merge(resume.get("loose"))
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
         # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
@@ -461,7 +468,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                            "zip_report": [list(x) for x in zip_report], "video_report": list(video_report),
                            "zip_stats": {k: v for k, v in zip_stats.items() if k in ("marks", "scanned", "ocr_failed")},
                            "ocr_fail": {k: (list(v) if isinstance(v, list) else v) for k, v in ocr_stats.items() if k in ("fails", "where", "code")},
-                           "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]}}
+                           "vfr": {"z": vfr["z"], "n": vfr["n"], "seen": dict(vfr["seen"]), "dup": vfr["dup"]},
+                           "loose": loose.dump()}
                 if drop0 is not None:                   # 뺀 후보 사유별 개수도 여기까지의 몫으로 (D-157)
                     dd = dict(res.get("dropped") or {})
                     for k2, v2 in _cache["det"].dropped.items():
@@ -528,6 +536,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                              lot_hdr=lot_hdr[0] if not seg.cells else "")
             in_example = _example_step(ex_left, seg)
             _track_id(id_page, seg)
+            if det.loose and not in_example:
+                loose.see(det, seg, id_page[1], segs, found)
             if found and not id_page[1]:
                 n_all = len(found)
                 found = [f for f in found if BARE13 not in f.evidence]
@@ -624,6 +634,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                     continue                             # 사건번호일 수 있음 — 안의 파일이 끝나면 셈 (D-215)
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
+                if f.group:
+                    loose.count(f)
                 if f.category == "A":
                     res["a_count"] += 1
                 if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
@@ -633,8 +645,12 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if table:
                 for t in seen_types:
                     rows_by_type[t] = rows_by_type.get(t, 0) + 1
+                if loose.groups:
+                    loose.count_row(found, seen_types)
         if box is not None:
             box.finish()
+        elif not is_part:
+            settle()
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
@@ -660,6 +676,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if is_part:                                        # 큰 파일의 한 부분 — 합칠 때 쓸 값
             marks = zip_stats.get("marks", []) + [(None, len(zip_report))]
             res["_part"] = {"segs": segs, "scanned": zip_stats.get("scanned", 0), "rows": rows_by_type, "msg": res["message"],
+                            "loose": loose.dump(),
                             "ocr_failed": zip_stats.get("ocr_failed"), "ocr_timeouts": ocr_stats.get("timeouts", 0),
                             "ocr_off": ocr_stats.get("off", 0), "ocr_old": ocr_stats.get("old", ""),
                             "ocr_fails": ocr_stats.get("fails", 0), "ocr_code": ocr_stats.get("code", ""), "ocr_where": list(ocr_stats.get("where") or []),
@@ -696,6 +713,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["status"], res["message"] = "cannot", f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
         res["error_type"] = type(e).__name__
     finally:
+        if settle is not None:
+            settle()                                      # 읽다가 멈춘 파일도 — 이미 정했으면 할 일이 없음 (D-241)
         drop_copy(spoof_dir)                              # 확장자 변조 파일의 임시 복사본 (D-149)
         if drop0 is not None:
             # 검출하지 않고 뺀 후보 — 사유별 개수만 (값·위치는 남기지 않음, 설명 가능성 D-157)
@@ -874,8 +893,8 @@ class _InnerRows:
     """압축·메일: 안의 파일 하나의 검출을 모았다가 그 파일이 끝나면 확정한다 (D-215).
     상세 상한과 사건번호 목록 정리를 안의 파일마다 하고, 건수는 상한과 관계없이 끝까지 센다."""
 
-    def __init__(self, res: dict, cap: int, cap_all: int):
-        self.res, self.cap, self.cap_all = res, cap, cap_all
+    def __init__(self, res: dict, cap: int, cap_all: int, loose: "Loose13"):
+        self.res, self.cap, self.cap_all, self.loose = res, cap, cap_all, loose
         self.year = time.localtime().tm_year % 100
         self._new()
 
@@ -908,6 +927,13 @@ class _InnerRows:
     def close(self):
         """안의 파일 하나가 끝남."""
         res, n = self.res, sum(self.held_grades.values())
+        fix = self.loose.close(res)
+        if fix is not None:                                # 표지·붙임표 없는 13자리의 등급 (D-241)
+            was = len(self.live)
+            self.live, self.fps = ([(q, y) for q, x in rows if (y := fix(x)) is not None] for rows in (self.live, self.fps))
+            if len(self.live) < was:                       # 최소 등급이 '가능성 높음' 이상 — 낮춘 것은 결과에서 빠짐
+                self.live_n -= was - len(self.live)
+                res["max_risk"] = _max_risk(res["findings"] + [x for _, x in self.live])
         if n and n >= CASE_MIN and n >= CASE_SHARE * self.plates:
             dd = res.setdefault("dropped", {})
             dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + n
@@ -942,6 +968,21 @@ def _first(x):
     return x[0]
 
 
+def settle_loose(res: dict, loose: "Loose13", rows_by_type: dict) -> None:
+    """파일 하나를 다 읽음: 표지·붙임표 없이 적힌 13자리의 등급을 같은 꼴끼리 모아 보고 정한다 (D-241)."""
+    fix = loose.close(res, rows_by_type)
+    if fix is None:
+        return
+    n = len(res["findings"])
+    res["findings"] = [y for x in res["findings"] if (y := fix(x)) is not None]
+    if len(res["findings"]) < n:                           # 최소 등급이 '가능성 높음' 이상 — 낮춘 것은 결과에서 빠짐
+        res["max_risk"] = _max_risk(res["findings"])
+
+
+def _max_risk(rows: list) -> str:
+    return max((x["risk"] for x in rows if not x.get("fp")), key=RISK_ORDER.get, default="")
+
+
 def cut_message(res: dict, cap: int) -> None:
     """상세 상한에 걸렸다는 안내. 압축·메일은 안의 파일 기준으로 쓰고, '검사하지 못한 파일' 안내를 지우지 않는다 (D-215)."""
     inner = res.get("cut_files", 0)
@@ -957,6 +998,8 @@ def cut_message(res: dict, cap: int) -> None:
 
 def _fdict(f, seg, order: int = 0) -> dict:
     d = f.to_dict()
+    if f.group:
+        d["_l"] = f.group             # 표지·붙임표 없는 13자리의 묶음 — 파일이 끝나면 등급을 정하고 지움 (D-241)
     if getattr(seg, "zidx", -1) >= 0:
         d["zi"] = seg.zidx            # zip 안의 몇 번째 파일·PDF 몇 번째 쪽·동영상 화면 시각·메일 첨부 번호 (D-77·D-78·D-93·D-95)
     if getattr(seg, "zj", -1) >= 0:
