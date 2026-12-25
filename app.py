@@ -184,6 +184,7 @@ class Api:
             "last_result": self.last_result_info(),
             "data_locked": winlock.available(),             # 지난 결과와 비밀키를 Windows 계정으로 잠그는가 (D-240)
             "encrypt": _actions.encrypt_enabled(),          # 암호화 보관 메뉴 (D-177, 기본 켜짐 — 기관이 끌 수 있음)
+            "pw_rule": _actions.PW_RULE,
         }
 
     def ping(self):

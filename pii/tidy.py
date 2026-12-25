@@ -225,7 +225,7 @@ class Tidy:
 
     def file(self, i: int, q: dict = None) -> dict:
         """파일 하나의 화면. q: opened 펼친 묶음 · show {묶음: 보여 줄 수} · sel 고른 값 · ask 묻는 묶음 · next {key, after} 다음 물음을 찾아 줌 ·
-        enter 처음 열 때(의심만 있으면 물음부터) · skip 넘어간 값 · offset 묶음의 쪽."""
+        enter 처음 열 때(의심만 있으면 물음부터) · to 표에서 고른 검출(그 묶음을 펼쳐 보여 줌) · skip 넘어간 값 · offset 묶음의 쪽."""
         q = q or {}
         f = self.sc.files[int(i)]
         rows, v, at = f["findings"], self.view(f), R.place(f)
@@ -233,6 +233,11 @@ class Tidy:
         sel, key = [s for s in q.get("sel") or () if 0 <= s < len(rows)], str(q.get("ask") or "")
         opened = {str(k) for k in q.get("opened") or ()}
         only = bool(rows) and all(x["grade"] == "suspect" for x in rows)
+        if q.get("to") is not None and 0 <= int(q["to"]) < len(rows):
+            g, k = v.place(int(q["to"]))
+            sel = [g.items[k][1][0]]
+            opened |= {g.key} if len(g.items) > 1 else set()
+            key = g.key if g.doubt and open_ and not v.answer_of(rows, g.items[k]) else ""
         nxt = q.get("next") or ({} if q.get("enter") and only and open_ and not f.get("plan") else None)
         if nxt is not None and open_:
             key, one = v.ask(rows, str(nxt.get("key") or ""), nxt.get("after"), q.get("skip") or ())
@@ -345,7 +350,20 @@ class Tidy:
         if scope == "every" and not verdict:                    # 답을 지우는 것은 파일마다
             k = gkey(f["findings"][int(s)])
             parts += [(j, [n for n, y in enumerate(self.sc.files[j]["findings"]) if gkey(y) == k]) for j, _ in self._same(f, f["findings"][int(s)])[1]]
-        return self._answer(parts, verdict, scope)
+        refs = self._cells[1]["refs"] if len(self._cells) > 1 else []          # 답하기 전에 보고 있던 표의 차례
+        out = self._answer(parts, verdict, scope)
+        if out.get("ok") and verdict:
+            out["next"] = self._next_yet(refs, f["index"] << 32 | int(s), grouped)
+        return out
+
+    def _next_yet(self, refs, r: int, grouped: bool):
+        """표에서 답한 줄 다음의 아직 답하지 않은 줄 [파일 번호, 검출 번호]. 끝까지 없으면 처음부터 찾는다."""
+        k = refs.index(r) if r in refs else -1
+        for q in (*refs[k + 1:], *refs[:max(k, 0)]):
+            f = self.sc.files[q >> 32]
+            if (q & 0xFFFFFFFF) < len(f["findings"]) and not R.said(f["findings"][q & 0xFFFFFFFF]) and R.place(f) in ("todo", "unread"):
+                return [q >> 32, q & 0xFFFFFFFF]
+        return None
 
     def _reach(self, f, s: int, scope: str) -> list:
         rows = f["findings"]

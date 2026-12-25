@@ -1251,8 +1251,11 @@ def _win_disk_kind(drive: str) -> str:
 
 
 # ------------------------------------------------------------------ 암호화 보관 (PLAN 2-B)
+PW_RULE = "8자 이상, 영문·숫자·특수문자 중 2종류 이상"          # 화면에 적는 말 — check_password 를 고치면 함께 고친다
+
+
 def check_password(pw: str) -> str:
-    """비밀번호 규칙: 8자 이상, 영문·숫자·특수문자 중 2종류 이상. 문제가 있으면 안내 문구, 없으면 ''"""
+    """비밀번호 규칙(PW_RULE). 문제가 있으면 안내 문구, 없으면 ''"""
     if not pw or len(pw) < 8:
         return "비밀번호는 8자 이상이어야 합니다"
     kinds = sum(bool(re.search(p, pw)) for p in (r"[A-Za-z]", r"\d", r"[^A-Za-z0-9]"))

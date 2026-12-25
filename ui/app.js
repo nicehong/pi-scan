@@ -111,7 +111,7 @@ class Main extends View {
     this.moving = false;
     if (!d) return false;
     this.hide();
-    this.setState({ scr, box: "", ...(this.state.again ? { msg: "", again: false } : {}), ...x, ...d });
+    this.setState({ scr, box: "", ...(this.state.again ? { msg: "", again: false } : {}), ...(this.state.scr === "run" && scr !== "run" ? { pw: "", pw2: "", rule: null, show: false } : {}), ...x, ...d });
     return true;
   }
   // 지금 화면의 자료를 새로 받는다
@@ -125,8 +125,8 @@ class Main extends View {
   tell(msg) { this.setState({ msg, again: true }); }
   // 답하거나 정한 뒤: 아래 막대에 알리고 화면을 새로 받는다. toggle 이면 같은 단추로 취소할 수 있으므로 [되돌리기]를 보이지 않는다
   async after(r, msg, toggle, x) {
-    this.setState({ msg, again: !!toggle, undo: r.undo || null, ...x });
-    await this.load();
+    const scr = this.state.scr, d = await this.data(scr, x || {});
+    this.setState({ msg, again: !!toggle, undo: r.undo || null, ...x, ...(this.state.scr === scr ? d : {}) });
   }
   async undo() {
     if (this.state.on && !this.state.undo) return;

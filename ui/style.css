@@ -135,18 +135,23 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .d th:first-child, .d td:first-child { padding-left: 16px!important }
 .d thead th { position: sticky; top: 0; z-index: 1 }
 .d tr { cursor: pointer }
+.d em { font-size: 12px; font-style: normal; color: var(--in2) }
+/* 칸 너비 손잡이: 칸 제목의 오른쪽 끝 */
+.cg { position: absolute; top: 0; bottom: 0; right: -6px; z-index: 2; width: 12px; padding: 0; border: 0; background: none; cursor: col-resize; touch-action: none }
+.cg::after { content: ""; position: absolute; top: 10px; bottom: 10px; left: 5px; width: 1px; background: var(--bd) }
+.cg:hover::after, .cg:focus-visible::after, .cg:active::after { top: 4px; bottom: 4px; left: 5px; width: 2px; background: var(--ac) }
 .d tbody tr:hover td, .d tbody tr:hover th { background: var(--hd) }
 .d { --e: calc((100vw - 1360px)/7) }
 .d[data-one="true"] { --e: calc((100vw - 1360px)/6) }
 .d [data-c="f"] { width: max(144px,calc(144px + var(--e))) }
 .d [data-c="at"] { width: calc(252px + var(--e)) }
 .d [data-c="ty"] { width: calc(130px + var(--e)) }
-.d [data-c="v"] { width: max(148px,calc(152px + var(--e))) }
+.d [data-c="v"] { width: max(148px,calc(184px + var(--e))) }
 .d [data-c="g"] { width: calc(104px + var(--e)) }
 .d [data-c="w"] { width: calc(130px + var(--e)) }
 .d[data-one="true"] [data-c="at"] { width: calc(278px + var(--e)) }
 .d[data-one="true"] [data-c="ty"] { width: calc(140px + var(--e)) }
-.d[data-one="true"] [data-c="v"] { width: calc(168px + var(--e)) }
+.d[data-one="true"] [data-c="v"] { width: calc(192px + var(--e)) }
 .d[data-one="true"] [data-c="g"] { width: calc(120px + var(--e)) }
 .d[data-one="true"] [data-c="w"] { width: calc(148px + var(--e)) }
 .d [data-c="an"] { width: 128px }
@@ -260,6 +265,7 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .v dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 14px; margin-top: 14px; font-size: 14px; line-height: 21px }
 .v dt { color: var(--in3); white-space: nowrap }
 .hl { padding: 1px 5px; border-radius: 4px; background: var(--ac); color: var(--on); white-space: nowrap }
+.s2 .cl { -webkit-line-clamp: 2 }
 .cl { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden }
 .v .hr { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ln) }
 .v .o2>.b { padding: 0 8px }

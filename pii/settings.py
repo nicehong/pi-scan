@@ -174,7 +174,7 @@ def defaults() -> dict:
     return d
 
 
-COL_KEYS = ("grade", "type", "loc", "val")       # 너비를 바꿀 수 있는 결과 표의 칸 (마지막 '근거'는 남는 너비를 씀)
+COL_KEYS = ("file", "loc", "type", "val", "grade", "why")       # 너비를 바꿀 수 있는 표의 칸 ('함께 있는 것'은 남는 너비를 씀)
 
 
 def normalize(s: dict | None) -> dict:

@@ -7,12 +7,12 @@ const wide = (t, ko, en, dash) => [...String(t)].reduce((a, c) => a + (c > "~" ?
 
 Object.assign(Main.prototype, {
   blankFile() { return { f: -1, F: null, up: "list", back: null, ...this.fresh() }; },
-  fresh() { return { opened: [], shows: {}, sel: [], last: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false }; },
+  fresh() { return { opened: [], shows: {}, sel: [], last: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false, to: null }; },
   async getFile(s) {
-    const r = await this.late("F", "tidy", "file", s.f, { opened: s.opened, show: s.shows, sel: s.sel, ask: s.ask, skip: Object.entries(s.skip).map(([k, g]) => (g === true ? k : Number(k))), offset: s.at, enter: s.first, ...(s.next ? { next: s.next } : {}) });
+    const r = await this.late("F", "tidy", "file", s.f, { opened: s.opened, show: s.shows, sel: s.sel, ask: s.ask, skip: Object.entries(s.skip).map(([k, g]) => (g === true ? k : Number(k))), offset: s.at, enter: s.first, ...(s.to !== null && s.to !== undefined ? { to: s.to } : {}), ...(s.next ? { next: s.next } : {}) });
     if (!r) return null;
     if (r.error) { toast(r.error); if (r.gone) this.go("list", { tab: "todo" }); return null; }
-    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false };
+    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false, to: null, ...(s.to !== null && s.to !== undefined && r.sel.length ? { last: r.sel[0] } : {}) };
   },
   // 파일을 연다. 찾은 것이 모두 '의심'이면 맞는지부터 묻는다
   enter(f, x) { return this.go("file", { ...this.fresh(), f, first: true, up: this.state.scr === "table" ? "table" : this.state.scr === "file" ? this.state.up : "list", ...x }); },
@@ -20,7 +20,7 @@ Object.assign(Main.prototype, {
   async peek(x) { const f = this.state.f, d = await this.getFile({ ...this.state, ...x }); if (d && this.state.scr === "file" && this.state.f === f) this.setState({ ...x, ...d }); return d; },
   leave() {
     const s = this.state;
-    if (s.scr === "table" && s.back) return this.go("file", { ...this.fresh(), ...s.back, back: null });
+    if (s.scr === "table" && s.back) { const { old, ...b } = s.back; return this.go("file", { ...this.fresh(), ...b, ...old, back: null }); }        // 표를 열기 전에 보던 표의 거르기도 되돌려 놓는다
     if (s.scr === "file" && s.up === "table") return this.go("table");
     return this.go("list", { tab: "todo" });
   },
@@ -109,7 +109,7 @@ Object.assign(Main.prototype, {
     const x = { sel: [], ask: "", opened: [], shows: {}, at: 0, fix: r.place === "todo" && !r.clean };
     return this.after(r, r.gone ? "그 자리에 파일이 없어 끝낸 파일로 옮겼습니다." : r.clean ? "다시 검사했습니다. 개인정보가 나오지 않아 끝낸 파일로 옮겼습니다." : r.place === "unread" ? `다시 검사했지만 파일을 읽지 못했습니다. (${r.message})` : `다시 검사했습니다. 아직 ${josa(r.now, "이/가")} 남아 있습니다.`, true, x);
   },
-  toTable() { const s = this.state, r = s.F; return this.go("table", { ...this.freshTable(s), t: { ...NOF, file: r.i }, cur: r.listed ? [r.i, s.sel.length ? s.sel[0] : -1] : null, back: { f: r.i, opened: s.opened, shows: s.shows, at: s.at, up: s.up } }); },
+  toTable() { const s = this.state, r = s.F; return this.go("table", { ...this.freshTable(s), t: { ...NOF, file: r.i }, cur: r.listed ? [r.i, s.sel.length ? s.sel[0] : -1] : null, back: { f: r.i, opened: s.opened, shows: s.shows, at: s.at, up: s.up, old: { t: s.t, page: s.page, cur: s.cur } } }); },
 
   key_file(k) {
     const s = this.state, r = s.F; if (!r) return undefined;
@@ -166,7 +166,7 @@ Object.assign(Main.prototype, {
   // 오른쪽 위 칸: 고른 값(하나·여럿)이나 묶음을 보여 주고 맞는지 묻는다
   vLook(c, s, r, eye) {
     const end = r.end, one = c.one, grp = !s.sel.length, see = one && eye === s.sel[0], gone = !!(end && end.gone), asked = !!s.ask && (grp || (c.doubt && !c.a)), many = c.values > 6 ? 5 : 6, vals = one ? [] : c.vals.slice(0, many), rest = c.n - vals.reduce((a, x) => a + x.n, 0);
-    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo"]] : []), ["관련 법", c.law, "lo"]] : [])];
+    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo"]] : []), ...(asked ? [] : [["관련 법", c.law, "lo"]])] : [])];
     return {
       g: one ? GR[c.g] : grp ? "q" : "", cap: one ? (c.doubt ? `의심 ${c.of > 1 ? `${N(c.of)}개 가운데 ${N(c.nth)}번째` : "1건"}` : SURE[c.g]) : grp ? `의심 ${N(c.n)}건` : `${N(c.n)}건을 골랐습니다`, shutName: asked ? "모르겠어요, 넘어가기" : one ? "닫기" : "고른 것 풀기", shut: () => (asked ? this.pass() : this.shutLook()),
       one, calm: !c.doubt, eye: see, gone, val: see ? s.shown.value : one ? c.t : "", seeName: gone ? "볼 수 없음" : see ? "지금 가리기" : "원래 값 보기", see: () => this.toggleEye(s.sel[0]),
@@ -174,7 +174,7 @@ Object.assign(Main.prototype, {
       vals: one ? null : vals.map((x) => ({ key: x.i, t: x.t, tip: grp ? "이 값만 보기" : "고른 것에서 빼기", go: () => { if (!grp) return this.peek({ sel: s.sel.filter((i) => i !== x.i) }); this.reveal(r.i, x.i); return this.peek({ sel: [x.i], last: x.i }); } })), cols: `grid-template-columns: repeat(${vals.every((x) => wide(x.t, 14, 9, 6) < 90) ? 3 : 2}, minmax(0, 1fr))`, over: rest > 0 ? `외 ${N(rest)}건` : "",
       ask: end ? (one ? c.type : "") : c.a ? (c.a === "ok" ? "맞다고 답했습니다" : "아니라고 답했습니다") : c.ask, btns: end ? [] : c.a ? [{ key: "", name: "답 지우기", sub: "", go: () => this.say("") }]
         : [{ key: "O", name: one ? c.yes : `${N(c.n)}건 모두 ${c.yes}`, sub: "개인정보", go: () => this.say("ok") }, { key: "X", name: one ? c.no : `${N(c.n)}건 모두 ${c.no}`, sub: "개인정보 아님", go: () => this.say("no") }, ...(grp ? [{ key: "", name: "하나씩 보고 답하기", sub: "", go: () => this.peek({ sel: [], next: { key: s.ask, after: -1 } }) }] : [])],
-      around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || "" })),
+      around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2") })),
       note: end || !asked ? "" : r.only ? "모두 아니면 ‘개인정보가 아닌 파일’로 끝냅니다. 하나라도 맞으면 파일을 어떻게 할지 정합니다." : "모르면 넘어가도 됩니다. 보고서에는 ‘확인 안 함’으로 적습니다."
     };
   },
