@@ -883,8 +883,10 @@ def _id13(foreign: bool):
                 and not _PERSON_NO.search(ctx.header(m.start()) or "") and not _PERSON_NO.search(_scope_before(ctx, m)) and _org_record(ctx, d)):
             grade = "suspect"
             ev.append("법인 표기 줄의 법인번호 모양과도 맞음 — 직원 개인 번호일 수 있어 남김")      # D-211
-        # 표지도 열 제목도 붙임표도 없고 검증번호까지 틀림 — 같은 쪽 앞쪽에도 신분 번호 낱말이 없으면 scanner 가 뺀다 (D-210)
-        if not ok and raw.isdigit() and not kw and not person and birth < RRN_NEW_SCHEME and not ctx.header(m.start()).strip():
+        # 표지도 열 제목도 붙임표도 없고 검증번호까지 틀림 — 같은 쪽 앞쪽에도 신분 번호 낱말이 없으면 scanner 가 뺀다 (붙여 쓴 것은 D-210,
+        # 6자리와 7자리가 빈칸이나 칸으로 나뉜 것은 사용자 결정 2026-12-25, D-244)
+        if (not ok and not hyphen and "." not in raw and not kw and not person and birth < RRN_NEW_SCHEME
+                and not (ctx.header(m.start()) + ctx.header(m.end() - 1)).strip()):
             ev.append(BARE13)
         if loose:
             ctx.loose[m.span()] = (tid, not raw.isdigit(), birth < RRN_NEW_SCHEME, ok, bool(kw))
@@ -902,7 +904,7 @@ def _note13(ctx, m, tid: str, person) -> None:
         ctx.loose[m.span()] = (tid, not raw.isdigit(), True, False, False)
 
 
-BARE13 = "붙임표·표지 없이 붙여 쓴 13자리"
+BARE13 = "붙임표·표지 없이 적은 13자리"
 _ID_TALK = re.compile(r"주\s*민\s*(?:등\s*록|번\s*호|\()|외\s*국\s*인|생\s*년\s*월\s*일|실\s*명|고\s*유\s*식\s*별|본\s*인\s*확\s*인|신\s*분|개\s*인\s*(?:식별\s*)?번\s*호|"
                       r"jumin|resident|foreign|alien|passport|(?<![a-z])(?:rrn|frn|ssn|birth)", re.I)
 
@@ -967,7 +969,7 @@ def _row_person(text: str) -> bool:
     """열 제목을 모르는 표 행에 이름만 든 칸('홍길동', '담당자 홍길동')이 있는가"""
     for cell in text.split("\t"):
         w = cell.split()
-        if w and len(w) <= 3 and len(w[-1]) == 3 and is_korean_name(w[-1]):
+        if w and len(w) <= 3 and len(w[-1]) == 3 and name_shaped(w[-1]):
             return True
     return False
 
@@ -2013,39 +2015,83 @@ _VERB_END = ("다", "요", "니다", "고", "며", "면", "게", "까", "데", "
 
 
 # 성씨 글자로 시작하는 문서 낱말 — 담당·문의·작성·강사 옆에서 이름으로 읽히던 것 (D-209, 사용자 결과 파일 2026-12-22)
-_NOT_NAME = frozenset(_load_words("not_name_words_ko.txt"))      # '…로 보내 주시기 바랍니다'·'지난주' — 이름일 수 없는 일상 낱말 (D-242)
-_GIVEN2 = _load_words("given_names_ko.txt")                      # 흔한 두 글자 이름 — 이름일 근거를 더하는 데만 씀 (D-242)
-_COMMON_GIVEN = frozenset(w for w in _GIVEN2 if w[0] != "-")
-_COMMON_GIVEN_NOT = frozenset(w[1:] for w in _GIVEN2 if w[0] == "-")
+_NOT_NAME_RAW = _load_words("not_name_words_ko.txt")
+_NOT_NAME = frozenset(w.lstrip("~") for w in _NOT_NAME_RAW)      # '…로 보내 주시기 바랍니다'·'지난주' — 이름일 수 없는 일상 낱말 (D-242)
+# 사람 이름이기도 한 낱말('노숙자 지원'과 '성명: 노숙자') — 표지·직위가 붙었거나 번호가 바로 이어질 때만 이름 (D-246)
+_WORD_NAMES = frozenset(w[1:] for w in _NOT_NAME_RAW if w[0] == "~")
+_GIVEN2 = _load_words("given_names_ko.txt")                      # 두 글자 이름 — 이름일 근거를 더하고(D-242), 드문 글자가 든 이름도 찾음(D-246)
+_COMMON_GIVEN = frozenset(w for w in _GIVEN2 if w[0] not in "-+")
+_GIVEN3 = _load_words("given_names_more_ko.txt")                 # 덜 흔한 이름 — 앞 두 글자가 보통 낱말이 아닐 때만 근거로 씀 (D-246)
+_LESS_GIVEN = frozenset(w[0] + c for w in _GIVEN3 if w[0] != "-" for c in w[2:])         # '경:은혜선' → 경은·경혜·경선
+_COMMON_GIVEN_NOT = frozenset(w[1:] for w in _GIVEN2 + _GIVEN3 if w[0] == "-")
+_NAME_ANYWAY = frozenset(w[1:3] + c for w in _GIVEN2 if w[0] == "+" for c in w[4:])      # '+이미:나란' → 이미나·이미란 (D-246)
+# 문장에서는 늘 낱말로 읽히지만 '성명:' 바로 뒤·'성명' 열에 있으면 이름인 것 — '이동한 거리'와 '성명: 이동한' (D-246)
+_LABEL_NAMES = frozenset("이동한 이상은 이상인 이수한 이용한 이주한 조성하 조성한 조정은 지정은".split()) | _WORD_NAMES
 _COMMON_SURNAMES = frozenset("김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현")
 _DOC_WORDS = frozenset("""부서명 부호명 부품명 차량명 강의명 도서명 양식명 원본명 장소명 전시명 문서명 서류명 하시기 하시면 경영진 임원진 단시간
 장애성 성지향 정례화 정식화 방법론 최종본 황금률 인솔자 고시문 고지문 표준임""".split())
 
 
-def plain_word(v: str) -> bool:
-    """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
-    흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
-    if v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA or v in LAW_WORDS or v in _DOC_WORDS or v in _NOT_NAME:
-        return True
-    if len(v) == 2 and v[1] in _JOSA_TAIL:        # 길+이·심+의: 한 글자 낱말에 조사가 붙은 꼴 (두 글자 이름 끝으로 드묾)
+# 성씨 글자로 시작하는 두 글자 보통 낱말 — '유명인'·'우주인'의 앞 두 글자 (D-246)
+_NAME_HEADS = frozenset(_load_words("name_heads_ko.txt")) | frozenset(w for w in COMMON2 | LAW_WORDS if len(w) == 2)
+
+
+def _has_final(c: str) -> bool:
+    """받침이 있는 글자인가 — 조사 '은'은 받침 뒤에만 온다 ('목록은'은 낱말+조사, '유지은'은 이름)"""
+    return (ord(c) - 0xAC00) % 28 != 0
+
+
+def _known_word(v: str) -> bool:
+    """낱말 목록에 그대로 있는 말"""
+    return v in NAME_STOP or v in SENT_STOP or v in COMMON2 or v in _COPULA or v in LAW_WORDS or v in _DOC_WORDS or v in _NOT_NAME
+
+
+def _did(v: str) -> bool:
+    """흔한 낱말 + '해' — '문의해'·'방문해'. 문장에서는 동사이지만 '성명:' 바로 뒤에서는 이름('이수해')일 수 있다 (D-246)"""
+    return len(v) == 3 and v[2] == "해" and (v[:2] in COMMON2 or v[:2] in SENT_STOP or v[:2] in LAW_WORDS)
+
+
+def _word_and_tail(v: str) -> bool:
+    """흔한 낱말 + 활용형·상태·접미사·조사 — 지명+한·문의+해·진행+중·가산+세·목록+은"""
+    if _did(v):
         return True
     if len(v) >= 3 and v.endswith(_VERB_FORM):    # 위하여·인하여·지명한·송달한·처리된 — 동사 활용형
         stem = v[:-1] if v[-1] in "한할된될" else v[:-2]
         if v.endswith(("하여", "되어", "하며", "하면", "하고")) or stem in COMMON2 or stem in SENT_STOP or len(stem) >= 2 and stem[-1] == "하":
             return True
-    if len(v) == 3 and v[2] in _JOSA_HARD:         # 오행+의·권한+을·당시+의: 이름 끝으로 거의 안 쓰는 조사
-        return True
-    if v.endswith(_VERB_END):          # 한다·합니다·하고 — 동사·형용사 어미로 끝나는 말 (이름 끝으로는 드묾)
-        return True
     for suf in _STATUS_END:          # 진행+중·반려+됨·정보+에: 앞부분이 흔한 낱말일 때만 (김대중 같은 이름은 그대로)
         stem = v[:-len(suf)]
         if v.endswith(suf) and len(stem) >= 2 and (stem in COMMON2 or stem in SENT_STOP or stem in NAME_STOP):
             return True
     if len(v) == 3 and v[:2] in LAW_WORDS and v[2] in _LAW_TAIL:
         return True                    # 가산+세·감모+율·경위+서·소재+지 (D-80: 이름 끝 글자로 흔한 지·서·인·원 등은 앞이 흔한 낱말일 때만 아래 규칙)
-    if len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1 or v[2] in "은이"):
-        return True                    # 목록+은·공간+이·서명+란 ('은'·'이'는 앞부분이 흔한 명사일 때만 — 하은·지은은 그대로)
-    return False
+    # 목록+은·공간+이·서명+란 ('은'·'이'는 앞부분이 흔한 명사일 때만 — 하은·지은은 그대로. '은'은 받침 뒤에만: 유지은·정보은은 이름, D-246)
+    return len(v) == 3 and v[:2] in COMMON2 and (v[2] in NOUN_SUFFIX or v[2] in _JOSA1 or v[2] == "이" or v[2] == "은" and _has_final(v[1]))
+
+
+def plain_word(v: str) -> bool:
+    """성씨 글자로 시작해도 이름이 아닌 흔한 낱말 (사용자 제보 2026-12-01: 추진내용·동기화·승인·반려·정보에).
+    흔한 낱말 그대로 / 흔한 명사+조사 / 흔한 명사+접미사(화·자·원 등) / 상태·조사로 끝남(진행중·반려됨·정보에)."""
+    if _known_word(v):
+        return True
+    if len(v) == 2 and v[1] in _JOSA_TAIL:        # 길+이·심+의: 한 글자 낱말에 조사가 붙은 꼴 (두 글자 이름 끝으로 드묾)
+        return True
+    if len(v) == 3 and v[2] in _JOSA_HARD:         # 오행+의·권한+을·당시+의: 이름 끝으로 거의 안 쓰는 조사
+        return True
+    # 한다·합니다·하고 — 동사·형용사 어미로 끝나는 말 (이름 끝으로는 드묾)
+    return v.endswith(_VERB_END) or _word_and_tail(v)
+
+
+@functools.lru_cache(maxsize=16384)
+def listed_name(v: str) -> bool:
+    """흔한 성 50개(두 글자 성은 모두) + 이름 목록에 있는 두 글자인가 — '김형준'·'이상원' (D-246).
+    성과 합치면 보통 낱말이 되는 것(유성구·이정표 …)과 낱말 목록에 있는 말은 아님. '정상화'처럼 앞 두 글자만 낱말인 것은
+    여기서 거르지 않는다 — '성명:' 뒤처럼 자리가 분명하면 이름이고, 문장 속에서는 _sent_name_ok 가 가른다."""
+    given = v[1:] if len(v) == 3 and v[0] in _COMMON_SURNAMES else v[2:] if len(v) == 4 and v[:2] in SURNAMES else ""
+    if given not in _COMMON_GIVEN and (given not in _LESS_GIVEN or len(v) == 3 and v[:2] in _NAME_HEADS):
+        return False
+    return (v not in _COMMON_GIVEN_NOT and v not in _ADJ_STOP and v not in _DONG_NAMES and v not in _CITY_NAMES
+            and (v in _NAME_ANYWAY or not _known_word(v)))
 
 
 _KO_2_4 = re.compile(r"[가-힣]{2,4}")
@@ -2055,8 +2101,10 @@ _KO_3_4 = re.compile(r"[가-힣]{3,4}")
 def is_korean_name(v: str) -> bool:
     """'성명:' 표지어 뒤·'성명' 열처럼 맥락이 확실할 때의 이름 모양. 네 글자는 두 글자 성(남궁 등)일 때만
     (전에는 첫 글자만 성씨면 '추진내용'·'사업개요' 같은 네 글자 낱말도 통과 — 사용자 제보 2026-12-01).
-    흔한 낱말(plain_word)은 뺀다. 맥락이 확실하므로 이름 글자 목록까지는 요구하지 않는다(드문 글자 이름을 놓치지 않게)."""
-    if _KO_2_4.fullmatch(v) is None or plain_word(v):
+    흔한 낱말(plain_word)은 뺀다. 단, 흔한 성 + 이름 목록의 이름이면 그대로 이름 — '이상원'은 '이상'+'원'이 아님 (D-246)."""
+    if listed_name(v) or v in _LABEL_NAMES:
+        return True
+    if _KO_2_4.fullmatch(v) is None or plain_word(v) and (not _did(v) or _known_word(v)):
         return False
     given = v[2:] if len(v) >= 3 and v[:2] in SURNAMES else v[1:]
     if not given or any(g not in GIVEN_EXT for g in given):   # 이름에 쓰이는 글자인지 (드문 이름 글자까지 넓힌 목록, D-72)
@@ -2064,6 +2112,16 @@ def is_korean_name(v: str) -> bool:
     if len(v) >= 3 and v[:2] in SURNAMES:
         return True
     return len(v) <= 3 and v[0] in SURNAMES
+
+
+def name_shaped(v: str) -> bool:
+    """이름 모양이지만 표지가 이름을 곧바로 가리키지 않는 자리('이름이 …', 열 제목 없는 칸, 민감정보 낱말이 든 세 글자).
+    '성명:' 뒤와 달리 보통 낱말로 읽히는 것(이상한·정상화·지문식)은 이름으로 보지 않는다 (D-246)."""
+    if v in _COMMON_GIVEN_NOT:
+        return False
+    if listed_name(v):
+        return v in _NAME_ANYWAY or not _word_and_tail(v)
+    return is_korean_name(v) and not plain_word(v)
 
 
 @functools.lru_cache(maxsize=16384)          # 표·목록은 같은 낱말이 되풀이됨 — 메모리에만 (D-192)
@@ -2078,9 +2136,8 @@ def near_name_ok(v: str) -> bool:
 
 @functools.lru_cache(maxsize=8192)
 def common_name(v: str) -> bool:
-    """흔한 성 + 흔한 이름인가 ('박서연'은 예, '이야길'은 아니요). 이름일 근거를 더하는 데만 쓴다 — 아니라고 해서 이름이 아니라고 보지 않음 (D-242)"""
-    given = v[1:] if len(v) == 3 and v[0] in _COMMON_SURNAMES else v[2:] if len(v) == 4 and v[:2] in SURNAMES else ""
-    return given in _COMMON_GIVEN and v not in _COMMON_GIVEN_NOT and v not in _ADJ_STOP and v not in _DONG_NAMES and near_name_ok(v)
+    """문장 속에서도 흔한 이름인가 ('박서연'은 예, '이야길'은 아니요). 이름일 근거를 더하는 데 쓴다 — 아니라고 해서 이름이 아니라고 보지 않음 (D-242)"""
+    return listed_name(v) and near_name_ok(v)
 
 
 # ------------------------------------------------------------------ 문장 속 이름 (D-61)
@@ -2157,8 +2214,11 @@ _CITY_NAMES = frozenset((
 
 
 def _sent_name_ok(v: str) -> bool:
-    """문장 속 이름: 성(1자) + 이름 2자, 또는 두 글자 성 + 이름 2자. 이름 두 글자가 모두 흔한 이름 글자여야 한다.
+    """문장 속 이름: 성(1자) + 이름 2자, 또는 두 글자 성 + 이름 2자. 이름 두 글자가 모두 흔한 이름 글자이거나, 흔한 성 + 이름 목록의
+    이름이어야 한다('김형준'·'박가을', D-246). 목록의 이름도 앞 두 글자가 보통 낱말이면(정상+화) 읽어 보고 고른 것(이미나·이상원)만.
     두 글자 이름(성+1자)은 흔한 낱말과 가를 수 없어 문장 속 규칙으로는 찾지 않는다."""
+    if listed_name(v):
+        return v in _NAME_ANYWAY or not _word_and_tail(v)
     if v in SENT_STOP or v in _CITY_NAMES or v.endswith(_SENT_END) or _KO_3_4.fullmatch(v) is None or plain_word(v):
         return False
     if len(v) == 4:
@@ -2188,23 +2248,25 @@ def sentence_names(text: str) -> list:
     for m in SENT_TITLE.finditer(text):
         lo = max(0, m.start() - 5)
         pw = _PREV_WORD.search(text, lo, m.start())
-        if pw and _sent_name_ok(pw.group()):
+        if pw and (_sent_name_ok(pw.group()) or pw.group() in _WORD_NAMES):
             add(pw.start(), pw.end(), pw.group(), [f"뒤에 직위·호칭 '{m.group('kw')}'"], False)
     for m in SENT_NIM.finditer(text):
         pw = _PREV_WORD.search(text, max(0, m.start() - 4), m.start())
-        if pw and _sent_name_ok(pw.group()):
+        if pw and (_sent_name_ok(pw.group()) or pw.group() in _WORD_NAMES):
             add(pw.start(), pw.end(), pw.group(), ["뒤에 호칭 '님'"], False)
     for m in SENT_ROLE.finditer(text):
         if m.start() and "가" <= text[m.start() - 1] <= "힣":     # 낱말 가운데(정보화담당관실 등)는 역할어가 아님
             continue
         w, tail = m.group("word"), m.group("tail")
         # 낱말 끝이 조사일 수 있음: '방법은'(방법+은)은 버리고 '정다은'은 이름으로. 조사를 뗀 형태가 흔한 낱말이면 버림.
-        if any(w.endswith(j) and w[:-len(j)] in SENT_STOP for j in _JOSA_WORDS):
+        # '은'은 받침 뒤에만 오는 조사라 '정보은'은 '정보'+'은'이 아님 (D-246)
+        if any(w.endswith(j) and w[:-len(j)] in SENT_STOP and (j != "은" or _has_final(w[-2])) for j in _JOSA_WORDS):
             continue
         stripped = [w[:-len(j)] for j in _JOSA_WORDS if w.endswith(j) and len(w) - len(j) >= 2]
-        # 이름 끝 글자로 흔한 조사 모양은 '은'(다은·지은)뿐 — 그 밖의 조사로 끝나면 조사를 뗀 형태만 본다
-        opts = ([w] if not stripped or w.endswith("은") else []) + stripped
-        v = next((o for o in opts if _sent_name_ok(o)), None)
+        # 이름 끝 글자로 흔한 조사 모양은 '은'(다은·지은)뿐 — 그 밖의 조사로 끝나면 이름 목록에 있을 때(김영만·박가을)만 그대로, 아니면 조사를 뗀다
+        opts = ([w] if not stripped or w.endswith("은") or common_name(w) else []) + stripped
+        # '담당 정상화 과장'처럼 앞뒤에 모두 표지가 있으면 앞 두 글자가 보통 낱말인 이름도 이름으로 (D-246)
+        v = next((o for o in opts if _sent_name_ok(o) or tail and (listed_name(o) or o in _WORD_NAMES)), None)
         if not v:
             continue
         s0 = m.start("word")
@@ -2248,6 +2310,15 @@ _NOT_PERSON_PREFIX = re.compile(
 )
 
 
+_HANGUL_NEXT = re.compile(r"[ \t]*[가-힣]")
+_DO_AUX = re.compile(r"[ \t]+(?:주(?!소|민|임|무|사)|드[리립려림]|달라|놓|두|보[세시내]|(?:야|서|도)(?![가-힣]))")      # '…해 주십시오'·'…해 드립니다'
+# '이름이 유명한 곳'처럼 뒤에 꾸밈을 받는 말이 이어지는가. 다음 항목(전화·주소 …)이나 '입니다'·'씨'가 오면 앞말은 이름 (D-246)
+_NEXT_WORD = re.compile(r"[ \t]+(?!입니|이고|이며|이에|예요|이라|라고|라는|이야|[씨님](?![가-힣])|전화|연락|번호|휴대|핸드|이메일|메일|주소|생년|생일|나이|성별"
+                        r"|직업|직급|직위|소속|부서|사번|학번|회원|고객|주민)[가-힣]")
+_NEXT_NOUN = re.compile(r"[ \t]+(?:곳|것|경우|때|점(?![가-힣])|데(?![가-힣])|사람|분(?![가-힣])|가게|회사|카페|식당|제품|상품|파일|문서|나라|마을|동네|거리"
+                        r"|이름|낱말|단어|글자|숫자|영문|한글|한자|영어)")
+
+
 def check_name(m, ctx):
     """'성명: 홍길동'(쌍점) → 성씨로 시작하는 이름 모양이면 인정(흔한 낱말은 뺌).
     '성명 홍길동'(띄어쓰기만) → 이름 글자까지 보는 엄격한 판정. '이름이나'처럼 붙어 있으면 조사·낱말로 보고
@@ -2276,9 +2347,15 @@ def check_name(m, ctx):
         return None
     if colon:
         ok = is_korean_name(v)
+        if ok and not cop and _did(v) and _DO_AUX.match(ctx.text, m.end()):
+            ok = False                 # '성명: 기재해 주십시오' (D-246)
+        if ok and m.group("pt") and not cop and not _TITLE_AFTER.match(ctx.text, m.end()) \
+                and (_NEXT_WORD if kw == "이름" and m.group("pt") == "이" else _NEXT_NOUN).match(ctx.text, m.end()):
+            # 조사 뒤에는 꾸미는 말이 흔함 — '이름이 이상한 파일'·'이름이 유명한 곳'·'이름이 하나인 경우' (D-246)
+            ok = name_shaped(v) and (listed_name(v) or v[-1] not in "한인해라")
         why = "성씨 목록 일치"
     elif sep:                          # 띄어쓰기만: 두 글자는 낱말과 구분이 어려워 세 글자 이상만 ('이름 모양'·'성명 표지')
-        ok = len(v) >= 3 and near_name_ok(v)
+        ok = len(v) >= 3 and (near_name_ok(v) or (v in _WORD_NAMES or _did(v) and not _known_word(v)) and not _HANGUL_NEXT.match(ctx.text, m.end()))
         why = "성씨·이름 글자 일치"
     else:
         ok = len(v) >= 3 and near_name_ok(v)
@@ -2799,7 +2876,9 @@ _ADJ_BAD_HDR = re.compile(r"상호|업체|업소|기관|회사|법인|기업|시
 
 
 def _adj_name_ok(v: str) -> bool:
-    return v not in _ADJ_STOP and not v.endswith(_ADJ_END) and _sent_name_ok(v) and v not in _DONG_NAMES
+    if listed_name(v):                                  # '김성구'·'이형도' — 지명·물건 낱말은 목록에서 이미 뺌 (D-246)
+        return _sent_name_ok(v)
+    return v not in _ADJ_STOP and not v.endswith(_ADJ_END) and (_sent_name_ok(v) or v in _WORD_NAMES) and v not in _DONG_NAMES
 
 
 @functools.lru_cache(maxsize=4096)
@@ -2854,7 +2933,7 @@ def adjacent_names(text: str, mobiles, header_at, known=()) -> list:
                 if w and _adj_name_ok(w.group()):
                     run.append(w)
                     continue
-                if len(run) >= 3:
+                if len(run) >= 3 and 2 * sum(x.group() in _WORD_NAMES for x in run) < len(run):      # '방문수, 주문수, 채용수'는 명단이 아님 (D-246)
                     for x in run:
                         if not used.hit(*x.span()):
                             add(*x.span(), "이름이 셋 이상 이어진 명단")
@@ -2929,7 +3008,7 @@ def _name_words(text: str) -> tuple:
     if "담당" in text:                                 # '담당자 ○○○ 주무관'·'담당 ○○○주무관' — 드문 이름 글자여도 앞뒤 표지로 확실 (D-192)
         for w in _OFFICER.finditer(text):
             v = w.group(1)
-            if v[0] in SURNAMES and not plain_word(v) and v not in _CITY_NAMES:
+            if listed_name(v) or v in _WORD_NAMES or v[0] in SURNAMES and not plain_word(v) and v not in _CITY_NAMES:
                 spans.append(w.span(1))
     labeled = set()
     if _LABELED_NAME.search(text):
@@ -3133,14 +3212,36 @@ def _place_like(seg: str, a: int, b: int) -> bool:
     return (before and after) or _DONG_OFFICE.match(seg, b) is not None
 
 
+# '이상일 경우'·'이상일 수도 있음' — '김영일 수석'·'김영일 수사관'의 '수'는 아님
+_IF_AFTER = re.compile(r"[ \t]+(?:경우(?!회)|때|뿐|것|텐데|가능성|확률|수(?:[도는가]|밖에)?(?![가-힣]))")
+# 사람 이름이기도 하지만 문서에서는 '기준 이상일 것'·'그 이유나 증거'·'정지나 취소'·'인사 이동건 문의'처럼 낱말로 쓰이는 것
+# (앞의 다섯 개는 공개 문서 1,393개에서 125번 모두 낱말). 뒤에 다른 말이 이어지면 낱말로 보고, 표지·직위·호칭·부서가 붙었거나
+# 번호가 바로 이어질 때만 이름 (D-246)
+_OFTEN_WORD = frozenset("이상일 이유나 유지나 정지나 정관철 이동건 이상건 조성건 최종건 조성일 최종인 이하나 이해나".split())
+_THEN_WORD = re.compile(r"[ \t]+(?!전화|연락처|직통|내선|휴대|핸드폰|이메일|전자우편|메일"
+                        r"|[가-힣]{2,13}(?:과|팀|실|부|국|처|단|청|센터|공사|공단|학교|병원|위원회|사업소|사무소|보건소|연구소)(?![가-힣])"
+                        # 직위 목록에 아직 없는 직위 (BACKLOG B-67). '담당'은 넣지 않음 — '인사 이동건 담당'은 '이동 건'의 담당
+                        r"|(?:지점장|계장|교장|교감|교사|사장|이사|회장|감사|상무|전무|의원|조합장|학예사|사무장|관장|반장|지도사|수석|수사관|수의사|비서"
+                        r"|경감|경위|경장|경사|경정)(?![가-힣]))[가-힣]")
+
+
+_CONTACT_NEXT = re.compile(r"[ \t]*[(（\[/,·|:：]?[ \t]*(?:(?:\+82|0\d{1,2})[-.) ]{0,2}\d{3}|[A-Za-z0-9][A-Za-z0-9._%+-]*@)")
+
+
 def _name_word_ok(seg: str, w) -> bool:
     """이름 모양 낱말인가 — 두 글자는 바로 앞뒤(4자)에 직위·역할·성명 표지가 붙을 때만 ('원주 033-…' 같은 지명 제외, D-182 M-03)"""
     v = w.group(0)
+    if v in _WORD_NAMES:                       # '노숙자 지원 044-…'는 낱말, '노숙자 044-…'·'노숙자 과장'은 이름 (D-246)
+        return _CONTACT_NEXT.match(seg, w.end()) is not None or _title_beside(seg, w.start(), w.end())
+    if v[-1] == "일" and _IF_AFTER.match(seg, w.end()):          # '이상일 경우'·'전상일 때' — 이름이 아니라 '…이다'의 활용 (D-246)
+        return False
     if not near_name_ok(v):
         if len(v) >= 3 and v[-1] in "과와님씨은는이가" and near_name_ok(v[:-1]):     # '홍길동과 02-…' (D-182 H-02)
             v = v[:-1]
         else:
             return False
+    if v in _OFTEN_WORD and _THEN_WORD.match(seg, w.end()) and not _title_beside(seg, w.start(), w.end()):
+        return False
     if len(v) >= 3 and not (v[-1] in "시군구읍면동리로길" and _place_like(seg, w.start(), w.end())):
         return True
     around = (seg[max(0, w.start() - 5): w.start()] + seg[w.end(): w.end() + 5]).replace(" ", "")

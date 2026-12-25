@@ -294,7 +294,8 @@ class ResultReviewTest(unittest.TestCase):
 
 
 class BareNumberTest(unittest.TestCase):
-    """표기도 붙임표도 없고 검증번호까지 틀린 13자리는 뺀다 (D-210, 사용자 결정 2026-12-22)"""
+    """표기도 붙임표도 없고 검증번호까지 틀린 13자리는 뺀다 (붙여 쓴 것은 D-210, 사용자 결정 2026-12-22.
+    6자리와 7자리가 빈칸이나 칸으로 나뉜 것은 D-244, 사용자 결정 2026-12-25)"""
     BAD, BADF, NEW = "8503211234576", "8503215234576", "2205153234576"
     OK = next(f"850321123457{i}" for i in range(10) if rrn_checksum(f"850321123457{i}"))
 
@@ -304,8 +305,24 @@ class BareNumberTest(unittest.TestCase):
                 self.assertEqual(sum(scan(t.format(v) + "\n").values()), 0, (t, v))
 
     def test_kept_with_hyphen_checksum_or_new_scheme(self):
-        for v in (h(self.BAD), "850321 1234576", self.OK, self.NEW):
+        for v in (h(self.BAD), self.OK, self.NEW, "850321 " + self.OK[6:], "220515 3234576"):
             self.assertEqual(scan(f"전자문서 {v} 처리함\n")["rrn"], 1, v)
+
+    def test_spaced_is_dropped_the_same_way(self):
+        for v in ("850321 1234576", "850321  1234576", "850321\t1234576", "850321 5234576"):
+            for t in ("{}", "{} 입금", "박서연 {} 서울", "결재 목록\n\n1 {} 완료"):
+                self.assertEqual(sum(scan(t.format(v) + "\n").values()), 0, (t, v))
+        self.assertEqual(scan("박서연,850321,1234576\n이도윤,850321 1234576,서울\n", "a.csv")["rrn"], 0)
+
+    def test_spaced_is_kept_with_label_or_column_title(self):
+        v = "850321 1234576"
+        for t in (f"주민번호 {v}\n", f"등록번호 {v}\n", f"{v} (주민번호)\n", f"성명 주민등록번호\n\n박서연 {v}\n",
+                  f"생년월일과 연락처\n\n박서연 {v}\n", f'{{"jumin": "{v}"}}\n'):
+            self.assertEqual(scan(t)["rrn"], 1, t)
+        for head in ("성명,주민등록번호,주소", "성명,신분확인번호,주소", "성명,번호,주소"):
+            self.assertEqual(scan(f"{head}\n박서연,{v},서울\n", "a.csv")["rrn"], 1, head)
+        for head in ("성명,주민등록번호,", "성명,,주민등록번호", "성명,주민번호 앞,주민번호 뒤"):      # 앞뒤 자리를 다른 칸에 적은 표
+            self.assertEqual(scan(f"{head}\n박서연,850321,1234576\n", "a.csv")["rrn"], 1, head)
 
     def test_kept_with_label_anywhere_on_page(self):
         row = f"박서연 {self.BAD} 010-2345-6781\n"
