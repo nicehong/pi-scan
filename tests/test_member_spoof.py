@@ -178,11 +178,10 @@ class SniffSetting(unittest.TestCase):
     """설정 화면의 '내용으로 형식 판별' 켜고 끄기 (계획 4단계)"""
 
     def test_ui_has_toggle_and_saves(self):
-        html = open(os.path.join(ROOT, "ui", "index.html"), encoding="utf-8").read()
-        js = open(os.path.join(ROOT, "ui", "app.js"), encoding="utf-8").read()
-        self.assertIn('id="setSniff"', html)
-        self.assertIn('$("setSniff").checked = s.sniff_content !== false', js)
-        self.assertIn('sniff_content: $("setSniff") ? $("setSniff").checked : true', js)
+        js = open(os.path.join(ROOT, "ui", "settings.js"), encoding="utf-8").read()
+        form = js.split("const FORM = [")[1].split("];")[0]
+        self.assertIn('"sniff_content"', form)                               # 저장할 때 함께 보내는 것
+        self.assertIn('this.tick("sniff_content"', js.split("set_ftypes(")[1].split("set_read(")[0])       # '파일 형식'에 있는 네모
 
     def test_setting_changes_reuse_fingerprint(self):
         from pii.session_store import fingerprint

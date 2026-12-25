@@ -39,9 +39,13 @@ class EncryptSwitch(unittest.TestCase):
         os.rmdir(d)
 
     def test_ui_shows_menu_and_kcmvp_notice(self):
-        js = open(os.path.join(ROOT, "ui", "app.js"), encoding="utf-8").read()
-        self.assertIn('S.info.encrypt !== false ? ["encrypt"] : []', js)
-        self.assertIn("KCMVP 검증필 암호모듈이 아닙니다", js)
+        """0.6.0 화면: 기관이 끄면 목록·파일 화면에서 '암호 보관'을 숨기고, 켜 두면 실행 화면에서 KCMVP 검증필이 아님을 알린다."""
+        ui = {n: open(os.path.join(ROOT, "ui", n), encoding="utf-8").read() for n in ("app.js", "list.js", "file.js", "index.html")}
+        self.assertIn("const canLock = () => !S.info || S.info.encrypt !== false;", ui["app.js"])
+        self.assertIn("canLock()", ui["list.js"])
+        self.assertIn("canLock()", ui["file.js"])
+        run = ui["index.html"].split('<sc-if value="{{is.run}}">')[1].split('<sc-if value="{{is.done}}">')[0]
+        self.assertIn("KCMVP 검증필 암호모듈이 아닙니다", run)
 
     def test_crypto_bundled(self):
         req = open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8").read()

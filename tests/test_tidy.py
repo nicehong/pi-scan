@@ -119,6 +119,18 @@ class ListTest(Base):
         self.assertEqual((un["name"], un["kind"]), ("깨짐.docx", "손상"))
         self.assertTrue(un["how"])
 
+    def test_folder_names(self):
+        """폴더는 검사한 곳의 이름부터 적는다. 이름이 같은 곳을 둘 검사했으면 전체 경로로 적어 헷갈리지 않게 한다."""
+        self.w("문서/민원/가.csv", self.people())
+        self.w("문서/나.csv", self.people())
+        t, d = self.start(), self.dir
+        base = os.path.basename(d)
+        self.assertEqual({x["name"]: x["at"] for x in t.files("todo")["rows"]}, {"가.csv": os.path.join(base, "문서", "민원"), "나.csv": os.path.join(base, "문서")})
+        self.assertEqual({x["name"] for x in t.files("todo")["folders"]}, {os.path.join(base, "문서", "민원"), os.path.join(base, "문서")})
+        self.w("다른/문서/다.csv", self.people())
+        self.sc.targets = [os.path.join(d, "문서"), os.path.join(d, "다른", "문서")]
+        self.assertEqual(t.file(self.at("가.csv"))["at"], os.path.join(d, "문서", "민원"))
+
     def test_next_file_follows_the_list(self):
         for n in "가나다":
             self.w(f"{n}.csv", self.people(3))
@@ -275,6 +287,16 @@ class AnswerTest(Base):
                 r = self.ok(t.undo())
                 self.assertEqual({place(h["index"], y): R.said(y) for h in self.sc.files for y in h["findings"]}, was[r["id"]])
 
+    def test_open_the_value_chosen_in_the_table(self):
+        """표에서 고른 값으로 파일을 열면 그 값이 든 묶음이 펼쳐지고 그 값이 골라져 있다."""
+        self.w("메일.txt", "".join(f"문의 abcd{i}@example.kr\n" for i in range(12, 20)))
+        t = self.start()
+        i = self.at("메일.txt")
+        r = t.file(i, {"to": 5})
+        self.assertEqual((r["sel"], [bool(g["items"]) for g in r["groups"]], r["ask"]), ([5], [True], r["groups"][0]["k"]))
+        self.ok(t.answer_file(i, {"items": [5]}, "ok"))
+        self.assertEqual(t.file(i, {"to": 5})["ask"], "")                         # 이미 답한 값은 다시 묻지 않는다
+
     def test_changed_file_takes_no_answer(self):
         p = self.w("의심.txt", "문의 abcd12@example.kr\n")
         t = self.start()
@@ -417,6 +439,17 @@ class RunTest(Base):
         self.assertEqual(row["what"], "암호를 걸어 보관 · 다_암호화.zip")
         self.assertIn("주민등록번호", row["had"])
         self.assertIn("보존 기간", A.history()[-1]["detail"])
+
+    def test_unread_file_can_be_deleted(self):
+        """읽지 못한 파일을 지우면 끝낸 파일로 가고, 읽지 못한 파일 칸에 남지 않는다."""
+        self.w("깨짐.docx", b"PK\x03\x04" + b"\x00" * 400)
+        t = self.start()
+        self.plan(**{"del": ["깨짐.docx"]})
+        self.assertEqual((t.run_info()["del"][0]["unread"], t.files("unread")["rows"][0]["plan"]), (True, "del"))
+        self.ok(t.run_start(t.run_info()["sig"], True, True, ""))
+        self.assertEqual(self.finish_run()["ok"], 1)
+        self.assertEqual((t.files("unread")["rows"], t.counts()["unread"], t.counts()["unread_set"]), ([], 0, 0))
+        self.assertEqual([(x["name"], x["ran"]) for x in t.files("fin")["rows"]], [("깨짐.docx", True)])
 
     def test_changed_failed_and_shared(self):
         a, b, c = (self.w(n, self.people(k)) for k, n in enumerate(("바뀜.csv", "연결.csv", "막힘.csv"), 3))
@@ -572,6 +605,27 @@ class TableTest(Base):
         self.ok(t.undo())
         self.assertEqual(t.table({"answer": "ok"})["total"], 0)
 
+    def test_answer_goes_on_to_the_next_row(self):
+        """표에서 답하면 다음의 아직 답하지 않은 줄을 알려 준다. 끝까지 답했으면 앞쪽에 남은 줄."""
+        t = self.t
+        L = [(x["i"], x["s"]) for x in t.table({"type": "email", "grade": "suspect"})["rows"]]
+        self.assertEqual(len(L), 2)
+        self.assertEqual(self.ok(t.answer_row(*L[1], "ok"))["next"], list(L[0]))
+        self.assertIsNone(self.ok(t.answer_row(*L[0], "no"))["next"])
+        self.assertNotIn("next", self.ok(t.answer_row(*L[0], "")))                 # 답을 지우면 그 줄에 머문다
+
+    def test_sensitive_counts_follow_the_filters(self):
+        """민감정보마다의 수도 다른 거르기를 따른다. 고른 항목·민감정보는 0건이어도 단추를 남겨 다시 눌러 풀 수 있게 한다."""
+        self.w("상담.txt", "이름 김도윤 연락처 010-4567-8901 우울증 진단\n이름 이하은 연락처 010-4567-8902\n")
+        t = self.start()
+        all_ = {x["id"]: x["n"] for x in t.table({})["tags"]}
+        self.assertEqual(list(all_), ["건강"])
+        self.assertEqual({x["id"]: x["n"] for x in t.table({"file": self.at("상담.txt")})["tags"]}, all_)
+        self.assertEqual(t.table({"file": self.at("명단.csv")})["tags"], [])
+        self.assertEqual({x["id"]: x["n"] for x in t.table({"sens": "건강", "type": "mobile"})["tags"]}, {"건강": 1})
+        r = t.table({"file": self.at("명단.csv"), "sens": "건강", "type": "card"})
+        self.assertEqual((r["total"], [(x["id"], x["n"]) for x in r["tags"]], [(x["id"], x["n"]) for x in r["types"] if x["id"] == "card"]), (0, [("건강", 0)], [("card", 0)]))
+
     def test_same_values_together(self):
         self.w("같은값.txt", "abcd12@example.kr\n가\nabcd12@example.kr\n나\nzxcv56@example.kr\n")
         t = self.start()
@@ -580,6 +634,65 @@ class TableTest(Base):
         self.assertEqual([x["n"] for x in r["rows"]], [2, 1])
         self.ok(t.answer_row(self.at("같은값.txt"), r["rows"][0]["s"], "no", "one", True))
         self.assertEqual(self.said("같은값.txt"), "xx-")
+
+
+class UnsayTest(Base):
+    """설정 › 예외·오탐의 [취소] (D-259): 파일을 다시 읽지 않고 바로 다시 묻고, 되돌릴 수 있다."""
+
+    def test_every_kind_of_answer(self):
+        self.w("명단.csv", self.people(6))
+        self.w("의심.txt", "문의 abcd12@example.kr\n다른 글\nabc1@example.kr\n")
+        t = self.start()
+        i, before = self.at("명단.csv"), {f["name"]: look(f) for f in self.sc.files}
+        s = next(k for k, x in enumerate(self.f("명단.csv")["findings"]) if x["type_id"] == "email" and x["location"].startswith("3행"))
+        for scope, kind, make in (("one", "locations", lambda v: f"{v['sha']}|{v['type_id']}|{v['location']}"), ("col", "file_cols", lambda v: f"{v['sha']}|{v['type_id']}|{v['col']}"),
+                                  ("kind", "file_types", lambda v: f"{v['sha']}|{v['type_id']}"), ("every", "values", lambda v: v["hash"])):
+            for verdict, k in (("no", kind), ("ok", "ok_" + kind)):
+                with self.subTest(scope=scope, verdict=verdict):
+                    self.ok(t.answer_row(i, s, verdict, scope))
+                    said, (v,) = {f["name"]: look(f) for f in self.sc.files}, A.list_exceptions()[k]
+                    self.assertNotEqual(said, before)
+                    with mock.patch.object(self.sc, "rescan", side_effect=AssertionError):         # 다시 읽지 않는다
+                        self.ok(t.unsay(k, make(v)))
+                    self.assertEqual({f["name"]: look(f) for f in self.sc.files}, before)
+                    self.assertIn("이미 취소", t.unsay(k, make(v))["error"])
+                    self.ok(t.undo())                                                 # 취소한 것도 되돌린다
+                    self.assertEqual({f["name"]: look(f) for f in self.sc.files}, said)
+                    self.ok(t.undo())
+                    self.assertEqual({f["name"]: look(f) for f in self.sc.files}, before)
+
+    def test_file_left_as_it_is(self):
+        self.w("명단.csv", self.people())
+        t = self.start()
+        i, before = self.at("명단.csv"), look(self.f("명단.csv"))
+        self.ok(t.finish([i], "keep", "제출 증빙"))
+        sha = A.list_exceptions()["files"][0]["sha"]
+        with mock.patch.object(self.sc, "rescan", side_effect=AssertionError):
+            self.assertEqual(self.ok(t.unsay("files", sha))["n"], 1)
+        self.assertEqual((look(self.f("명단.csv")), A.list_exceptions()["files"]), (before, []))
+        self.ok(t.undo())
+        self.assertEqual((self.f("명단.csv")["status"], len(A.list_exceptions()["files"])), ("excepted", 1))
+        self.start()                                                                    # 새 검사: 앞 결과가 없으면 다시 검사해 되살린다
+        self.ok(self.t.unsay("files", sha))
+        self.assertEqual(look(self.f("명단.csv")), before)
+
+    def test_file_that_is_not_in_the_result(self):
+        """지금 결과에 없는 파일의 기록도 취소할 수 있다."""
+        p = self.w("명단.csv", self.people())
+        t = self.start()
+        self.ok(t.finish([self.at("명단.csv")], "keep", "제출 증빙"))
+        sha = A.list_exceptions()["files"][0]["sha"]
+        os.remove(p)
+        self.w("다른.csv", self.people(3))
+        self.assertEqual(self.ok(self.start().unsay("files", sha))["n"], 0)
+        self.assertEqual(A.list_exceptions()["files"], [])
+        self.assertIn("error", self.t.unsay("history", "x"))
+
+    def test_refused_while_running(self):
+        self.w("명단.csv", self.people())
+        t = self.start()
+        with mock.patch.object(T.Tidy, "running", new_callable=mock.PropertyMock, return_value=True, create=True):
+            self.assertIn("error", t.unsay("values", "x"))
 
 
 class ApiTest(Base):

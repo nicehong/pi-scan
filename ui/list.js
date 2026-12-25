@@ -22,7 +22,7 @@ Object.assign(Main.prototype, {
     const r = s.L || { tab: s.tab, total: 0, offset: 0, rows: [] }, c = this.counts(s), tab = r.tab, n = c.todo, multi = !s.on && s.multi && tab !== "fin", pick = Object.keys(s.pick).filter((k) => s.pick[k]).map(Number), dirs = tab === "todo" ? r.folders || [] : [];
     const head = {
       todo: [c.planned === n && n ? `정리할 파일 ${N(n)}개를 모두 정했습니다` : c.planned ? `정리할 파일 ${N(n)}개 가운데 ${N(c.planned)}개를 정했습니다` : n ? `정리할 파일이 ${N(n)}개 있습니다` : "정리할 파일이 없습니다",
-        c.planned === n && n ? "아래의 [확인하고 실행하기]를 누르면 바뀔 파일을 한 번 더 보여 드립니다. 아직 파일은 그대로입니다." : canLock() ? "계속 쓸 파일은 ‘암호 보관’, 다 쓴 파일은 ‘지우기’로 정해 주세요. 정하는 동안에는 파일이 바뀌지 않습니다." : "다 쓴 파일은 ‘지우기’로 정하고, 계속 쓸 파일은 열어서 그대로 두기로 정해 주세요. 정하는 동안에는 파일이 바뀌지 않습니다."],
+        c.planned === n && n ? "아래의 [확인하고 실행하기]를 누르면 바뀔 파일을 한 번 더 보여 드립니다. 아직 파일은 그대로입니다." : canLock() ? "계속 쓸 파일은 ‘암호 보관’, 다 쓴 파일은 ‘지우기’로 정해 주세요." : "다 쓴 파일은 ‘지우기’로 정하고, 계속 쓸 파일은 열어서 그대로 두기로 정해 주세요.", c.planned < n],
       unread: [c.unread ? `읽지 못한 파일 ${N(c.unread)}${c.unread_set === c.unread ? "개를 모두 정했습니다" : c.unread_set ? `개 가운데 ${N(c.unread_set)}개를 정했습니다` : "개"}` : "읽지 못한 파일이 없습니다", "이 파일들 안에 개인정보가 있는지 PI-Scan은 알지 못합니다. 정한 것은 [할 일] 칸의 파란 단추를 눌러 바꿀 수 있습니다."],
       fin: [`끝낸 파일 ${N(c.fin)}개`, "실행을 마쳤거나, 고쳐서 없앴거나, 그대로 두기로 한 파일입니다. 그대로 둔 파일은 내용이 바뀌지 않으면 다음 검사에서도 다시 묻지 않습니다."]
     }[tab];
@@ -31,7 +31,7 @@ Object.assign(Main.prototype, {
       : tab === "unread" ? ["읽지 못한 파일이 없습니다", s.on ? "읽지 못한 파일이 나오면 여기에 보여 드립니다." : "검사한 파일을 모두 읽었습니다."] : ["끝낸 파일이 아직 없습니다", "정한 대로 실행하거나, 그대로 두기로 한 파일이 여기에 모입니다."];
     const pages = Math.ceil(r.total / LIST), all = pick.length > 0 && pick.length >= r.total;
     return {
-      title: head[0], sub: head[1], found: tab === "todo" && !multi && c.found ? `찾은 것 ${N(c.found)}건을 표로 보기` : "", toTable: () => this.go("table", this.freshTable(s)), plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
+      title: head[0], sub: head[1], calm: !!head[2], found: tab === "todo" && !multi && c.found ? `찾은 것 ${N(c.found)}건을 표로 보기` : "", toTable: () => this.go("table", this.freshTable(s)), plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
       tabs: [["todo", s.on ? "먼저 찾은 파일" : "정리할 파일", n], ["unread", "읽지 못한 파일", c.unread], ...(s.on && !c.fin ? [] : [["fin", "끝낸 파일", c.fin]])].map((x) => ({ key: x[0], name: x[1], n: N(x[2]), on: tab === x[0], go: () => this.go("list", { tab: x[0], from: 0, multi: false, pick: {} }) })),
       wait: s.on && !dirs.length && !s.q, dirs: dirs.length ? dirs.map((d) => ({ key: d.path, path: d.path, name: `${dirs.some((x) => x !== d && baseName(x.path) === baseName(d.path)) ? d.name : baseName(d.path)} (${N(d.n)})` })) : null, dir: s.dir, setDir: (e) => this.sift({ dir: e.target.value }),
       tools: tab === "todo" && n > 1, find: (tab === "todo" && n > 1) || r.total > 10 || !!s.q, sort: s.sort, setSort: (e) => this.sift({ sort: e.target.value }), q: s.q, setQ: (e) => { const q = e.target.value; this.setState({ q }); clearTimeout(this.typing); this.typing = setTimeout(() => this.sift({ q }), 200); },

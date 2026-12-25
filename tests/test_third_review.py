@@ -82,8 +82,8 @@ class EncryptProgressSteps(_AppData):
         last = seen[-1]
         self.assertIn("steps", last)
         self.assertEqual(last["total"], last["steps"] * size)                # 화면은 total/steps = 원본 크기
-        js = open(os.path.join(ROOT, "ui", "app.js"), encoding="utf-8").read()
-        self.assertNotIn("i.total / 3", js)
+        for n in ("app.js", "run.js"):
+            self.assertNotIn("total / 3", open(os.path.join(ROOT, "ui", n), encoding="utf-8").read())
 
 
 @unittest.skipUnless(shutil.which("7z") or shutil.which("7zz") or os.name == "nt", "7-Zip 없음")
@@ -225,11 +225,12 @@ class HelpTexts(unittest.TestCase):
     """B-6"""
 
     def test_help_matches_behavior(self):
-        html = open(os.path.join(ROOT, "ui", "index.html"), encoding="utf-8").read()
-        self.assertNotIn("압축 파일(zip)은", html)
-        self.assertNotIn("장면 속 글자는 검사하지 않고", html)
-        self.assertNotIn("임시 파일을 남기지 않습니다.</li>", html)
-        self.assertIn("7z", html)
+        text = open(os.path.join(ROOT, "ui", "settings.js"), encoding="utf-8").read().split("// ---------------------------------------------------------------- 도움말")[1]
+        self.assertNotIn("압축 파일(zip)은", text)
+        self.assertNotIn("화면 속 글자는 검사하지 않고", text)
+        self.assertNotIn("임시 파일을 남기지 않습니다", text)
+        self.assertIn("zip·7z·rar·tar", text)
+        self.assertIn("화면 속 글자를 검사하고 말소리는 검사하지 않습니다", text)
 
 
 @unittest.skipIf(os.name == "nt", "POSIX 권한 시험")

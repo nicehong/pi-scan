@@ -128,9 +128,10 @@ label.ln { cursor: pointer }
 .nm { display: block; width: fit-content; max-width: 100%; padding: 0; border: 0; background: none; font-weight: 600!important; text-align: left }
 tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset: 3px }
 .ar { display: block; width: 14px; height: 14px; margin-left: auto; background: var(--cv) center/14px no-repeat; font-size: 0; transform: rotate(-90deg) }
+.fr>select { flex: 0 1 195px }
 .dc { display: flex; gap: 8px; width: 192px }
 .v .dc .b { flex: 1; padding: 0 }
-.v .dc:has([aria-pressed="true"]) .b[aria-pressed="false"] { flex: 0 0 60px; font-size: 13px }
+.v .dc:has([aria-pressed="true"]) .b[aria-pressed="false"] { flex: 0 0 66px; font-size: 13px }
 .v .d thead th { height: 35px }
 .d td, .d th { height: 33px; font-size: 14px; padding: 0 8px!important }
 .d th:first-child, .d td:first-child { padding-left: 16px!important }
@@ -214,7 +215,7 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .v .pn button:focus-visible { outline-offset: -3px }
 .ct { flex: none; padding: 14px 20px 12px }
 .fs { flex: 0 1 auto; min-height: 0; overflow: auto }
-.gr { display: grid; grid-template-columns: minmax(0,232fr) minmax(0,134fr) minmax(0,154fr) minmax(0,100fr) minmax(0,122fr) 12px; gap: 0 12px; align-items: center; min-height: 40px; padding: 0 20px; font-size: 14px }
+.gr { display: grid; grid-template-columns: minmax(0,206fr) minmax(0,130fr) minmax(0,184fr) minmax(0,100fr) minmax(0,122fr) 12px; gap: 0 12px; align-items: center; min-height: 40px; padding: 0 20px; font-size: 14px }
 .gh { position: sticky; top: 0; z-index: 1; min-height: 36px; border: solid var(--lc); border-width: 1px 0; background: var(--hd); color: var(--in3); font-size: 13px; font-weight: 500 }
 .h+.h { border-top: 1px solid var(--ln) }
 .h>.gr { cursor: pointer }
@@ -258,7 +259,7 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .qs span { border-color: transparent; background: none; color: var(--in2); font-size: 14px }
 .qs[data-calm="true"] button { border-color: var(--bd); background: var(--ch) }
 .qs button:hover { border-color: var(--ib) }
-.as { display: grid; gap: 8px; margin-top: 10px }
+.as { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; margin-top: 10px }
 .v .as .b { justify-content: flex-start; gap: 12px; padding: 0 14px }
 .as .b>.sm { margin-left: auto; font-weight: 400 }
 .v .as .b:only-child { justify-content: center }
@@ -388,8 +389,11 @@ button.cd:hover { border-color: var(--ib) }
   .xs { display: none!important }
   .ns { display: inline }
   .bl { display: block }
-  .v .tp .b.s { width: 88px }
-  .v .tp select { width: 158px; padding-left: 10px; font-size: 13px }
+  .fr>.f { display: none }
+  .fr>select, .fr>.fd { flex: 1 1 126px; min-width: 0 }
+  .v .fr .in { font-size: 14px }
+  .v .tp .b.s { width: 92px }
+  .v .tp select { width: 168px; padding-left: 10px; font-size: 13px }
   .tb.s { padding: 0 9px; font-size: 13px }
   .v select.in.s { padding-left: 10px; font-size: 13px }
   .t th, .t td { padding: 0 8px }
@@ -429,7 +433,7 @@ button.cd:hover { border-color: var(--ib) }
   .q button { gap: 7px; padding: 0 8px }
   .q label { padding-left: 8px }
   .q label+button { gap: 5px; padding: 0 6px 0 5px }
-  .gr { grid-template-columns: minmax(0,206fr) minmax(0,112fr) minmax(0,128fr) 88px 12px; gap: 0 8px; padding: 0 16px; font-size: 13px }
+  .gr { grid-template-columns: minmax(0,174fr) minmax(0,112fr) minmax(0,160fr) 88px 12px; gap: 0 8px; padding: 0 16px; font-size: 13px }
   .wk>aside .op { gap: 10px; padding-left: 10px; padding-right: 10px }
   .gx, .ct { padding-left: 16px; padding-right: 16px }
   .ct { padding-top: 10px; padding-bottom: 10px }
@@ -443,20 +447,21 @@ button.cd:hover { border-color: var(--ib) }
   .c4>li { padding: 10px 14px 12px }
   .d { --e: max(0px,calc((100vw - 1090px)/6)) }
   .d[data-one="true"] { --e: calc((100vw - 1028px)/5) }
-  .d [data-c="f"] { width: calc(141px + var(--e)) }
-  .d [data-c="ty"] { width: calc(130px + var(--e)) }
-  .d [data-c="v"] { width: calc(146px + var(--e)) }
-  .d [data-c="g"] { width: calc(101px + var(--e)) }
-  .d [data-c="w"] { width: calc(124px + var(--e)) }
-  .d[data-one="true"] [data-c="ty"] { width: calc(145px + var(--e)) }
-  .d[data-one="true"] [data-c="v"] { width: calc(160px + var(--e)) }
-  .d[data-one="true"] [data-c="g"] { width: calc(119px + var(--e)) }
-  .d[data-one="true"] [data-c="w"] { width: calc(144px + var(--e)) }
+  .d [data-c="f"] { width: calc(144px + var(--e)) }
+  .d [data-c="ty"] { width: calc(114px + var(--e)) }
+  .d [data-c="v"] { width: calc(192px + var(--e)) }
+  .d [data-c="g"] { width: calc(100px + var(--e)) }
+  .d [data-c="w"] { width: calc(114px + var(--e)) }
+  .d[data-one="true"] [data-c="ty"] { width: calc(126px + var(--e)) }
+  .d[data-one="true"] [data-c="v"] { width: calc(204px + var(--e)) }
+  .d[data-one="true"] [data-c="g"] { width: calc(112px + var(--e)) }
+  .d[data-one="true"] [data-c="w"] { width: calc(130px + var(--e)) }
   .d [data-c="at"], .d[data-one="true"] [data-c="at"] { width: auto }
   .d [data-c="an"] { width: 112px }
   .d[data-one="true"] [data-c="an"] { width: 120px }
 }
 @media (max-width: 999px) {
+  .x9 { display: none }
   .gr { grid-template-columns: minmax(0,1fr) 112px 104px 84px }
   .gr>.ar, .gr>span>.sm { display: none }
   .ct p.s4 { visibility: hidden }
@@ -467,12 +472,13 @@ button.cd:hover { border-color: var(--ib) }
   .l [data-c="f"], .l[data-multi="true"] [data-c="f"] { width: 21% }
   .l [data-c="has"], .l[data-multi="true"] [data-c="has"] { width: auto }
   .l [data-c="r"] { width: 84px }
-  .l [data-c="mod"] { width: 124px }
+  .l [data-c="mod"] { width: 132px }
   .l[data-multi] thead th:nth-child(5) { width: 222px }
-  .d[data-one] [data-c="ty"] { width: 132px }
-  .d[data-one] [data-c="v"] { width: 158px }
-  .d[data-one] [data-c="g"] { width: 102px }
-  .d[data-one] [data-c="w"] { width: 128px }
+  .fr>[role="group"] { flex: 1 0 100% }
+  .d[data-one] [data-c="ty"] { width: 114px }
+  .d[data-one] [data-c="v"] { width: 192px }
+  .d[data-one] [data-c="g"] { width: 100px }
+  .d[data-one] [data-c="w"] { width: 114px }
   .d[data-one] [data-c="an"] { width: 112px }
   .d[data-one="false"] tr>:nth-child(7) { display: none }
 }

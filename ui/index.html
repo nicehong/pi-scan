@@ -41,7 +41,7 @@
 </div>
 </main>
 <footer class="ft" style="min-height: 76px">
-<div class="f"><p class="e" style="font-size: 16px; font-weight: 600">{{st.sum}}</p><p class="s4 sub e">{{st.what}} · <button class="lk" onClick="{{openSet}}">검사 설정 보기</button> · <button class="lk" onClick="{{openWay}}">파일과 결과는 이 PC 밖으로 나가지 않습니다</button></p></div>
+<div class="f"><p class="e" style="font-size: 16px; font-weight: 600">{{st.sum}}</p><p class="s4 sub e"><span class="x9">{{st.what}} · </span><button class="lk" onClick="{{openSet}}">검사 설정 보기</button> · <button class="lk" onClick="{{openWay}}">파일과 결과는 이 PC 밖으로 나가지 않습니다</button></p></div>
 <label class="row" style="flex: none; gap: 10px; min-height: 44px; margin-right: 6px; cursor: pointer"><input type="checkbox" class="ck" checked="{{st.sub}}" onChange="{{st.setSub}}">하위 폴더도 검사</label>
 <button class="b" data-p="{{st.main}}" disabled="{{st.off}}" onClick="{{st.go}}" style="width: 168px; min-height: 52px; font-size: 16px">{{st.goName}}</button>
 </footer>
@@ -59,15 +59,15 @@
 <sc-if value="{{sc.stuck}}"><div class="w1" role="status"><div class="f"><b>글자 인식이 응답하지 않는 파일이 {{sc.stuck}}개 있습니다</b><p class="s4">그 파일의 그림 속 글자는 ‘읽지 못함’으로 적고, 나머지를 계속 검사하고 있습니다. 보안 프로그램이 글자 인식(tesseract.exe)을 막았을 수 있으니 정보보안 담당자에게 확인해 주세요.</p></div><button class="b s" onClick="{{sc.stay}}" style="width: 164px; min-height: 40px; padding: 0">이대로 계속하기</button><button class="b s" onClick="{{sc.noOcr}}" style="width: 164px; min-height: 40px; padding: 0">글자 인식 없이 검사</button></div></sc-if>
 </sc-if>
 <sc-if value="{{is.list}}">
-<sc-if value="{{L.plain}}"><div class="row"><div class="f"><h1 role="status">{{L.title}}</h1><p class="sub">{{L.sub}}<sc-if value="{{L.found}}"> <button class="lk xs" onClick="{{L.toTable}}">{{L.found}}</button></sc-if></p></div><sc-if value="{{L.walk}}"><button class="b a" onClick="{{L.goWalk}}">하나씩 살펴보며 정하기</button></sc-if></div></sc-if>
+<sc-if value="{{L.plain}}"><div class="row"><div class="f"><h1 role="status">{{L.title}}</h1><p class="sub">{{L.sub}}<sc-if value="{{L.calm}}"><span class="x9"> 정하는 동안에는 파일이 바뀌지 않습니다.</span></sc-if><sc-if value="{{L.found}}"> <button class="lk xs" onClick="{{L.toTable}}">{{L.found}}</button></sc-if></p></div><sc-if value="{{L.walk}}"><button class="b a" onClick="{{L.goWalk}}">하나씩 살펴보며 정하기</button></sc-if></div></sc-if>
 <sc-if value="{{L.multi}}"><div class="bn bt"><div class="f"><b role="status" style="font-size: 17px">{{L.pickText}}</b><p class="s4 sub">{{L.pickSub}}</p></div><sc-for list="{{L.pickWays}}" as="w"><button class="b" disabled="{{L.pickNone}}" onClick="{{w.go}}" style="width: 132px; padding: 0">{{w.name}}</button></sc-for></div></sc-if>
 </sc-if>
-<div class="row wrap" style="min-height: 44px">
+<div class="row wrap fr" style="min-height: 44px">
 <div role="group" aria-label="파일 묶음" class="row"><sc-for list="{{L.tabs}}" as="x"><button class="tb" aria-pressed="{{x.on}}" onClick="{{x.go}}">{{x.name}} <b>{{x.n}}</b></button></sc-for></div>
 <sc-if value="{{L.wait}}"><p class="s4 sub f" style="margin-left: 8px">기다리는 동안 먼저 열어 보고 정해 둘 수 있습니다. 실행은 검사가 끝난 뒤에 합니다.</p></sc-if>
 <span class="f"></span>
-<sc-if value="{{L.dirs}}"><select class="in" aria-label="폴더" value="{{L.dir}}" onChange="{{L.setDir}}" style="flex: 0 1 200px"><option value="">모든 폴더</option><sc-for list="{{L.dirs}}" as="d"><option value="{{d.path}}">{{d.name}}</option></sc-for></select></sc-if>
-<sc-if value="{{L.tools}}"><select class="in" aria-label="차례" value="{{L.sort}}" onChange="{{L.setSort}}" style="flex: 0 1 190px"><option value="risk">위험한 것부터</option><option value="old">오래 고치지 않은 것부터</option><option value="many">건수가 많은 것부터</option><option value="name">이름 차례로</option></select></sc-if>
+<sc-if value="{{L.dirs}}"><select class="in" aria-label="폴더" value="{{L.dir}}" onChange="{{L.setDir}}"><option value="">모든 폴더</option><sc-for list="{{L.dirs}}" as="d"><option value="{{d.path}}">{{d.name}}</option></sc-for></select></sc-if>
+<sc-if value="{{L.tools}}"><select class="in" aria-label="차례" value="{{L.sort}}" onChange="{{L.setSort}}"><option value="risk">위험한 것부터</option><option value="old">오래 고치지 않은 것부터</option><option value="many">건수가 많은 것부터</option><option value="name">이름 차례로</option></select></sc-if>
 <sc-if value="{{L.find}}"><div class="fd"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.7"></circle><path d="m10.5 10.5 3.6 3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"></path></svg><input class="in" type="search" aria-label="파일 이름이나 폴더 찾기" placeholder="파일·폴더 이름" value="{{L.q}}" onChange="{{L.setQ}}"></div></sc-if>
 <sc-if value="{{L.canMulti}}"><button class="b" aria-pressed="{{L.multi}}" onClick="{{L.setMulti}}" style="width: 124px; padding: 0">{{L.multiName}}</button></sc-if>
 </div>
@@ -131,7 +131,7 @@
 <sc-if value="{{F.look.one}}"><button class="qv" data-calm="{{F.look.calm}}" data-eye="{{F.look.eye}}" disabled="{{F.look.gone}}" onClick="{{F.look.see}}"><b>{{F.look.val}}</b><span>{{F.look.seeName}}</span><span class="k">V</span></button></sc-if>
 <sc-if value="{{F.look.vals}}"><div class="qs" data-calm="{{F.look.calm}}" style="{{F.look.cols}}"><sc-for list="{{F.look.vals}}" as="x"><button title="{{x.tip}}" onClick="{{x.go}}">{{x.t}}</button></sc-for><sc-if value="{{F.look.over}}"><span>{{F.look.over}}</span></sc-if></div></sc-if>
 <h2 aria-live="polite">{{F.look.ask}}</h2>
-<div class="as"><sc-for list="{{F.look.btns}}" as="k"><button class="b" onClick="{{k.go}}"><sc-if value="{{k.key}}"><span class="k">{{k.key}}</span></sc-if>{{k.name}}<span class="sm">{{k.sub}}</span></button></sc-for></div>
+<div class="as"><sc-for list="{{F.look.btns}}" as="k"><button class="b" onClick="{{k.go}}"><sc-if value="{{k.key}}"><span class="k">{{k.key}}</span></sc-if>{{k.name}}<span class="{{F.look.subC}}">{{k.sub}}</span></button></sc-for></div>
 <dl aria-live="polite"><sc-if value="{{F.look.one}}"><dt>앞뒤 글</dt><dd data-hide="{{F.look.eye}}"><sc-if value="{{F.look.around}}">{{F.look.pre}}<b class="hl">{{F.look.val}}</b>{{F.look.post}}</sc-if><sc-if value="{{F.look.dark}}"><span class="sub">{{F.look.dark}}</span></sc-if></dd></sc-if><sc-for list="{{F.look.info}}" as="x"><dt class="{{x.c}}">{{x.a}}</dt><dd class="{{x.c}}"><span class="cl" title="{{x.b}}">{{x.b}}</span></dd></sc-for></dl>
 <sc-if value="{{F.look.note}}"><p class="sm hr xs">{{F.look.note}}</p></sc-if>
 </section></sc-if>

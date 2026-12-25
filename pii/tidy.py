@@ -893,7 +893,7 @@ class Tidy:
         x = f["findings"][int(s)]
         here, others = self._same(f, x)
         col = col_key(x["location"])
-        scopes = [("one", "이 한 건에만 답하기", 1), ("col", "이 문서의 같은 열" if col else "이 문서의 같은 항목", len(self._reach(f, int(s), "col"))),
+        scopes = [("one", "이 한 건에만", 1), ("col", "이 문서의 같은 열" if col else "이 문서의 같은 항목", len(self._reach(f, int(s), "col"))),
                   ("doc", "이 파일의 같은 값", here), ("every", "모든 파일의 같은 값", here + sum(n for _, n in others)),
                   ("kind", "이 파일의 같은 항목", len(self._reach(f, int(s), "kind")))]
         return {"i": f["index"], "s": int(s), "file": f["name"], "at": x["location"], "t": x["masked"], "type": x["type_name"], "why": " · ".join(x["evidence"]),

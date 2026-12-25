@@ -108,9 +108,14 @@ class ApiV3Test(unittest.TestCase):
 
     def test_inline_ui_has_no_external_refs(self):
         html = app.build_inline_ui()
-        self.assertNotIn('src="app.js"', html)
-        self.assertNotIn('href="style.css"', html)
+        self.assertNotRegex(html, r"<script[^>]*\ssrc=")
+        self.assertNotRegex(html, r"<link[^>]*rel=.stylesheet")
         self.assertIn('id="boot"', html)
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui")
+        for n in os.listdir(root):                                # 화면 파일을 더하고 index.html 에 적지 않으면 여기서 드러난다
+            if n.endswith((".js", ".css")):
+                with open(os.path.join(root, n), encoding="utf-8") as fh:
+                    self.assertIn(fh.read().strip(), html, n)
 
 
 class ScriptEncodingTest(unittest.TestCase):
