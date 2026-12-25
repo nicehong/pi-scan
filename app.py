@@ -787,7 +787,7 @@ class Api:
         return {"ok": True, "path": out}
 
     # ---------------------------------------------------------------- 정리하는 흐름 (D-258)
-    _TIDY = frozenset(("counts", "files", "ids", "hard", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "undo", "refresh", "check",
+    _TIDY = frozenset(("counts", "files", "ids", "hard", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "unsay", "undo", "refresh", "check",
                        "recheck", "table", "row", "run_info", "run_notes", "run_start", "run_status", "run_stop", "done"))
 
     def tidy(self, what, *args):

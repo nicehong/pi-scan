@@ -31,15 +31,15 @@ Object.assign(Main.prototype, {
       : tab === "unread" ? ["읽지 못한 파일이 없습니다", s.on ? "읽지 못한 파일이 나오면 여기에 보여 드립니다." : "검사한 파일을 모두 읽었습니다."] : ["끝낸 파일이 아직 없습니다", "정한 대로 실행하거나, 그대로 두기로 한 파일이 여기에 모입니다."];
     const pages = Math.ceil(r.total / LIST), all = pick.length > 0 && pick.length >= r.total;
     return {
-      title: head[0], sub: head[1], plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
+      title: head[0], sub: head[1], found: tab === "todo" && !multi && c.found ? `찾은 것 ${N(c.found)}건을 표로 보기` : "", toTable: () => this.go("table", this.freshTable(s)), plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
       tabs: [["todo", s.on ? "먼저 찾은 파일" : "정리할 파일", n], ["unread", "읽지 못한 파일", c.unread], ...(s.on && !c.fin ? [] : [["fin", "끝낸 파일", c.fin]])].map((x) => ({ key: x[0], name: x[1], n: N(x[2]), on: tab === x[0], go: () => this.go("list", { tab: x[0], from: 0, multi: false, pick: {} }) })),
-      wait: s.on && !dirs.length && !s.q, dirs: dirs.length ? [...dirs.map((d) => ({ key: d.path, path: d.path, name: `${baseName(d.path)} (${N(d.n)})` }))] : null, dir: s.dir, setDir: (e) => this.sift({ dir: e.target.value }),
+      wait: s.on && !dirs.length && !s.q, dirs: dirs.length ? dirs.map((d) => ({ key: d.path, path: d.path, name: `${dirs.some((x) => x !== d && baseName(x.path) === baseName(d.path)) ? d.name : baseName(d.path)} (${N(d.n)})` })) : null, dir: s.dir, setDir: (e) => this.sift({ dir: e.target.value }),
       tools: tab === "todo" && n > 1, find: (tab === "todo" && n > 1) || r.total > 10 || !!s.q, sort: s.sort, setSort: (e) => this.sift({ sort: e.target.value }), q: s.q, setQ: (e) => { const q = e.target.value; this.setState({ q }); clearTimeout(this.typing); this.typing = setTimeout(() => this.sift({ q }), 200); },
       multi, canMulti: !s.on && tab !== "fin" && (tab === "todo" ? n : c.unread) > 1, multiName: multi ? "고르기 끝내기" : "여러 개 고르기", setMulti: () => this.setState({ multi: !multi, pick: {} }),
       pickText: pick.length ? `파일 ${N(pick.length)}개를 골랐습니다` : "함께 정할 파일을 골라 주세요", pickSub: tab === "unread" ? "다시 검사하거나 한꺼번에 정할 수 있습니다." : "지금은 ‘예정’으로만 적어 둡니다. 파일은 실행할 때 바뀝니다.", pickNone: !pick.length, pickAllName: all ? "모두 빼기" : "모두 고르기", pickAllOn: all,
       pickAll: async () => { const ids = all ? [] : await this.ask("tidy", "ids", tab, s.q, s.dir); if (ids) this.setState({ pick: Object.fromEntries(ids.map((i) => [i, 1])) }); },
       pickWays: tab === "unread" ? [{ key: "again", name: "다시 검사", go: () => this.again(pick) }, { key: "set", name: "정하기", go: () => this.setState({ box: "unread", opt: "" }) }]
-        : [...(canLock() ? [{ key: "lock", name: "암호 보관으로", go: () => this.decide(pick, "lock", true) }] : []), { key: "del", name: "지우기로", go: () => this.decide(pick, "del", true) }, { key: "keep", name: "그대로 두기", go: () => this.setState({ box: "keep" }) }],
+        : [...(canLock() ? [{ key: "lock", name: "암호 보관으로", go: () => this.decide(pick, "lock", true) }] : []), { key: "del", name: "지우기로", go: () => this.decide(pick, "del", true) }, { key: "keep", name: "그대로 두기", go: () => this.wantKeep(pick) }],
       rowsOn: tab === "todo" && r.rows.length > 0, rows: tab === "todo" ? r.rows.map((x) => this.vRow(x, s, multi)) : [],
       unread: tab === "unread" && r.rows.length > 0, un: tab === "unread" ? r.rows.map((x) => this.vUnread(x, s, multi)) : [], unWays: tab === "unread" && !s.on && r.total < 6 ? this.unWays() : null,
       fin: tab === "fin" && r.rows.length > 0, ...(tab === "fin" ? this.vFin(r) : {}),
@@ -52,7 +52,7 @@ Object.assign(Main.prototype, {
   vRow(x, s, multi) {
     const risk = !!x.risk, pick = () => this.setState({ pick: { ...this.state.pick, [x.i]: !this.state.pick[x.i] } });
     return {
-      key: x.i, name: x.name, pre: x.docs ? "압축 파일 · " : "", at: (x.docs ? `문서 ${N(x.docs)}개 중 ${N(x.hit)}개에서 ${N(x.n)}건` : x.at) + (x.answered ? ` · ${N(x.answered)}건 답함` : ""), tip: x.at, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick,
+      key: x.i, name: x.name, pre: x.docs ? "압축 파일 · " : "", at: (x.docs ? `문서 ${N(x.docs)}개 중 ${N(x.hit)}개에서 ${N(x.n)}건` : x.at) + (x.answered ? ` · ${N(x.answered)}건 답함` : ""), tip: x.path, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick,
       row: multi ? pick : () => this.enter(x.i), openName: `${x.name} ${multi ? "고르거나 빼기" : "살펴보기"}`, top: x.top, low: [risk ? x.low : "누르면 맞는지 보고 답할 수 있습니다", x.partial ? "일부만 읽음" : ""].filter(Boolean).join(" · "),
       risk, bars: BARS[x.risk], riskName: x.risk, weight: BARS[x.risk] > 2 ? "font-weight: 600" : "", check: !risk, mod: x.day || "", ago: x.ago || "",
       ways: (canLock() ? ["lock", "del"] : ["del"]).map((w) => ({ key: w, name: WAY[w][x.plan === w ? 1 : 0], on: x.plan === w, label: `${x.name} ${WAY[w][0]}`, tip: x.plan === w ? "한 번 더 누르면 취소합니다" : "", go: () => this.decide([x.i], x.plan === w ? "" : w) }))
@@ -60,7 +60,7 @@ Object.assign(Main.prototype, {
   },
   vUnread(x, s, multi) {
     const set = x.plan ? WAY[x.plan][1].replace("암호 ", "") : UNSET[x.said] || "", pick = () => this.setState({ pick: { ...this.state.pick, [x.i]: !this.state.pick[x.i] } });
-    return { key: x.i, name: x.name, at: x.at, why: x.why, how: x.how, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
+    return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, how: x.how, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
       set: !!set, setName: set || "정하기", decideName: `${x.name} 정하기`, decide: () => this.setState({ box: "unread", pick: {}, multi: false, one: x, opt: x.plan || x.said || "" }) };
   },
   unWays() {
@@ -72,8 +72,8 @@ Object.assign(Main.prototype, {
     const now = { wipe: "PC에 없습니다. 되돌릴 수 없습니다.", recycle: "휴지통에 있습니다. 비우기 전까지 되살릴 수 있습니다.", encrypt: "PI-Scan이 만든 보관본입니다. 비밀번호로 열 수 있습니다.", fix: "다시 검사해 개인정보가 나오지 않았습니다.", gone: "다시 검사할 때 그 자리에 없었습니다." };
     return {
       didName: `실행을 마쳤거나 고쳐서 없앤 파일 ${N(r.ran)}개`, keptName: `그대로 두기로 한 파일 ${N(r.total - r.ran)}개`,
-      did: did.length ? did.map((x) => ({ key: x.i, name: x.name, at: x.at, what: x.what, day: x.day, now: now[x.did] + rest(x), spotName: `${x.name} 위치 열기`, spot: x.spot ? () => this.ask("open_folder", x.spot) : null, none: x.spot ? "" : x.did === "recycle" ? "휴지통에서 되살리기" : "없음" })) : null,
-      kept: kept.length ? kept.map((x) => ({ key: x.i, name: x.name, at: x.at, what: x.what, ans: x.ans, why: x.why || "까닭을 적지 않음", redoName: `${x.name} 정한 것 취소`, redo: () => this.reopen(x.i) })) : null
+      did: did.length ? did.map((x) => ({ key: x.i, name: x.name, at: x.at, tip: x.path, what: x.what, day: x.day, now: now[x.did] + rest(x), spotName: `${x.name} 위치 열기`, spot: x.spot ? () => this.ask("open_folder", x.spot) : null, none: x.spot ? "" : x.did === "recycle" ? "휴지통에서 되살리기" : "없음" })) : null,
+      kept: kept.length ? kept.map((x) => ({ key: x.i, name: x.name, at: x.at, tip: x.path, what: x.what, ans: x.ans, why: x.why || "까닭을 적지 않음", redoName: `${x.name} 정한 것 취소`, redo: () => this.reopen(x.i) })) : null
     };
   },
 
@@ -108,19 +108,15 @@ Object.assign(Main.prototype, {
   // 정하는 창이 다룰 파일: 목록에서 고른 것이 있으면 그것, 없으면 지금 파일
   picked(s) { const L = Object.keys(s.pick).filter((k) => s.pick[k]).map(Number); return L.length ? L : s.scr === "file" ? [s.f] : s.one ? [s.one.i] : []; },
 
+  // 그대로 두기 전에, 암호화해야 하는 정보가 들어 있는지 프로그램에 물어 창에 함께 적는다
+  async wantKeep(ids) { const r = await this.ask("tidy", "hard", ids); if (r) this.setState({ box: "keep", text: "", hard: r.text }); },
   box_keep(s, no, main) {
-    const ids = this.picked(s), one = ids.length === 1, x = one && ((s.scr === "file" && s.F) || (s.L && s.L.rows.find((r) => r.i === ids[0]))), hard = this.hard(s, ids);
+    const ids = this.picked(s), one = ids.length === 1, x = one && ((s.scr === "file" && s.F) || (s.L && s.L.rows.find((r) => r.i === ids[0]))), hard = s.hard;
     return {
       title: `${one ? `${x ? x.name : "이"} 파일을` : `파일 ${N(ids.length)}개를`} 그대로 둘까요?`, sub: "파일은 바뀌지 않습니다. 끝낸 파일로 옮기고, 보고서에 그대로 두었다고 적습니다. 언제든 취소하고 다시 정할 수 있습니다.",
-      warn: hard ? `${josa(hard, "이/가")} 들어 있습니다. 업무용 PC에 저장할 때는 암호화해야 하는 정보입니다.` : "", why: "그대로 두는 까닭 (적지 않아도 됩니다)", text: s.text, setText: (e) => this.setState({ text: e.target.value }),
+      warn: hard, why: "그대로 두는 까닭 (적지 않아도 됩니다)", text: s.text, setText: (e) => this.setState({ text: e.target.value }),
       btns: [no, ...(hard && canLock() ? [{ name: "암호 보관으로 바꾸기", go: () => this.decide(ids, "lock", !one) }] : []), main("그대로 두기", () => this.finish(ids, "keep", s.text.trim(), "그대로 두기로 했습니다. 끝낸 파일로 옮겼습니다."))]
     };
-  },
-  // 암호화해야 하는 정보(주민등록번호 등)가 든 파일이면 '주민등록번호 3건'처럼. 여러 파일이면 파일의 수
-  hard(s, ids) {
-    if (s.scr === "file") return s.F && s.F.hard ? s.F.hard : "";
-    const L = ((s.L && s.L.rows) || []).filter((r) => ids.includes(r.i) && r.hard);
-    return ids.length === 1 ? (L[0] ? L[0].hard : "") : L.length ? `주민등록번호처럼 암호화해야 하는 정보가 든 파일 ${N(L.length)}개` : "";
   },
   box_unread(s, no, main) {
     const ids = this.picked(s), x = ids.length === 1 ? s.one && s.one.i === ids[0] ? s.one : ((s.L && s.L.rows) || []).find((r) => r.i === ids[0]) : null, w = (o, name, sub) => ({ key: o, name, sub, on: s.opt === o, pick: () => this.setState({ opt: o }) });

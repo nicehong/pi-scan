@@ -12,6 +12,7 @@
 "use strict";
 (function () {
   const SVG = "http://www.w3.org/2000/svg", VOID = new Set(["input", "br", "hr", "img"]);
+  const NAME = /(?<![\w\\/])PI-Scan(?![\w\\/])/g;        // 프로그램 이름이 붙임표에서 줄이 바뀌지 않게 (경로 안의 것은 그대로 둔다)
   let uid = 0;
 
   function parse(src) {
@@ -44,14 +45,14 @@
     const m = raw.match(whole), x = m ? look(ctx, m[1]) : fill(raw, ctx);
     if (k === "ref") v.ref = x;
     else if (/^on[A-Z]/.test(k)) v.on[k.slice(2).toLowerCase()] = x;
-    else if (k === "checked" || k === "disabled") v.prop[k] = !!x;
+    else if (k === "checked" || k === "disabled" || k === "indeterminate") v.prop[k] = !!x;
     else if (k === "value") v.prop.value = x == null ? "" : String(x);
     else if (x != null && !(x === false && !/^(aria|data)-/.test(k))) v.at[k] = String(x);
   }
 
   function build(kids, ctx, key, svg, out) {
     kids.forEach((n) => {
-      if (n.text !== undefined) return out.push({ key: key + n.id, text: fill(n.text, ctx) });
+      if (n.text !== undefined) return out.push({ key: key + n.id, text: fill(n.text, ctx).replace(NAME, "PI-\u2060Scan") });
       if (n.tag === "sc-if" || n.tag === "sc-for") {
         const at = Object.fromEntries(n.at);
         if (n.tag === "sc-if") {

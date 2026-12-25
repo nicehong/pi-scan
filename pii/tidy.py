@@ -103,7 +103,8 @@ class Tidy:
     @staticmethod
     def _decided(f) -> bool:
         """읽지 못한 파일 가운데 이번에 정한 것 — 읽지 못한 파일 칸에 남겨 두고 바꿀 수 있게 한다."""
-        return bool((f.get("end") or {}).get("unread"))
+        e = f.get("end") or {}
+        return bool(e.get("unread")) and e.get("what") in ("keep", "seen")           # 지우거나 보관한 것은 끝난 일이라 더는 바꿀 수 없다
 
     def counts(self) -> dict:
         files, at = self._places()
@@ -149,14 +150,22 @@ class Tidy:
         if tab == "todo":
             out["next"] = next((f["index"] for f in L if not f.get("plan")), None)
             dirs = Counter(os.path.dirname(f["path"]) + os.sep for f, p in zip(files, at) if p == "todo")
-            out["folders"] = [{"path": d, "n": n} for d, n in dirs.most_common(200)] if len(dirs) > 1 else []
+            out["folders"] = [{"path": d, "name": self._folder(d.rstrip("\\/")), "n": n} for d, n in dirs.most_common(200)] if len(dirs) > 1 else []
         if tab == "fin":
             out["ran"] = sum(1 for f in L if self._ran(f))
         return out
 
-    @staticmethod
-    def _base(f) -> dict:
-        d = {"i": f["index"], "name": f["name"], "path": f["path"], "at": os.path.dirname(f.get("real_path") or f["path"]), "real": bool(f.get("real_path")),
+    def _folder(self, d: str) -> str:
+        """폴더를 검사한 곳의 이름부터 적은 짧은 글 (예: 문서\\민원). 이름이 같은 곳을 함께 검사했으면 헷갈리지 않게 전체 경로."""
+        roots = [t.rstrip("\\/") for t in self.sc.targets]
+        names = Counter(os.path.basename(t).lower() for t in roots)
+        for t in sorted(roots, key=len, reverse=True):
+            if (d == t or d.startswith(t + os.sep)) and names[os.path.basename(t).lower()] == 1 and os.path.basename(t):
+                return os.path.basename(t) + d[len(t):]
+        return d
+
+    def _base(self, f) -> dict:
+        d = {"i": f["index"], "name": f["name"], "path": f["path"], "at": f.get("real_path") and os.path.dirname(f["real_path"]) or self._folder(os.path.dirname(f["path"])), "real": bool(f.get("real_path")),
              "plan": f.get("plan") or "", "zip": bool(f.get("docs"))}
         if f.get("mtime_ns"):
             ts = f["mtime_ns"] / 1e9
@@ -654,6 +663,39 @@ class Tidy:
             self.changed()
             return {"ok": True, "name": f["name"], "undo": self._last()}
 
+    def unsay(self, kind: str, ident: str) -> dict:
+        """설정 › 예외·오탐의 [취소]: 적어 둔 답 하나, 또는 그대로 두기로 한 파일 하나를 지운다. 파일은 다시 읽지 않고 [되돌리기]로 되돌릴 수 있다."""
+        if self.running:
+            return BUSY
+        with self.lock:
+            files, before, mine = self.sc.files, A.snapshot(), []
+            if kind not in before:
+                return {"error": "알 수 없는 기록입니다."}
+            try:
+                if kind == "files":
+                    size = next((x.get("size") for x in before[kind] if x["sha"] == ident), None)
+                    mine = [f["index"] for f in files if f["status"] == "excepted" and f["size"] == size and self._sha_is(f, ident)
+                            and (not self.sc.running or f["index"] in self.kept)]          # 검사하는 동안에는 이번에 정한 것만 바로 되돌린다
+                put = self._reopen(mine)[1] if mine else {}
+                A.remove_exception(kind, ident)
+                ch = A.changes(before)
+            except (A.ActionError, OSError, ValueError) as e:
+                return {"error": str(e) if isinstance(e, A.ActionError) else f"취소하지 못했습니다 ({type(e).__name__})"}
+            if not ch:
+                return {"error": "이미 취소한 기록입니다."}
+            touched = [] if put else list(range(len(files)))
+            self.sc.apply_answers(touched)
+            self._push(f"{self._who([files[i] for i in mine])}: 다시 정하기" if mine else "답한 기록 하나를 취소함", ch=ch, put=put, targets=touched)
+            self.changed()
+            return {"ok": True, "n": len(mine), "undo": self._last()}
+
+    @staticmethod
+    def _sha_is(f, sha: str) -> bool:
+        try:
+            return (f.get("sha") or A.file_print(f["path"])) == sha
+        except OSError:                                     # 그사이 옮기거나 지운 파일
+            return False
+
     # ------------------------------------------------------------ 되돌리기
     def _push(self, label, ch=None, path="", plans=None, put=None, targets=()):
         self._undo_id += 1
@@ -766,23 +808,26 @@ class Tidy:
                 continue
             base += len(rows)
             per_file.append((f["index"], f["name"], len(rows)))
-            for x in rows:
-                if x.sensitive_tags:
-                    tags.update(x.sensitive_tags if isinstance(x.sensitive_tags, (list, tuple)) else ())
             if only != "" and f["index"] != only:
                 continue
-            seen = set() if group else None
+            seen, tagged = set(), set()
             for i, x in enumerate(rows):
-                if ans and (R.said(x) or "yet") != ans or sens and sens not in (x.get("sensitive_tags") or ()):
+                if ans and (R.said(x) or "yet") != ans:
                     continue
                 if text and text not in f"{f['path']} {x.location} {x.type_name} {x.masked or ''} {' '.join(x.evidence or ())}".lower():
                     continue
+                t_ok, g_ok = not ty or x.type_id == ty, not g or x.grade == g
+                k, mine = (x.type_id, gkey(x)) if group else None, x.get("sensitive_tags") or ()
+                if mine and t_ok and g_ok and k not in tagged:
+                    tags.update(mine)
+                    if group:
+                        tagged.add(k)
+                if sens and sens not in mine:
+                    continue
                 if group:
-                    k = x.type_id, gkey(x)
                     if k in seen:
                         continue
                     seen.add(k)
-                t_ok, g_ok = not ty or x.type_id == ty, not g or x.grade == g
                 if g_ok:
                     types[x.type_id] += 1
                 if t_ok:
@@ -795,6 +840,8 @@ class Tidy:
                         refs.append(r)
         for k in sorted(ends):
             refs.extend(ends[k])
+        types.update({ty: 0} if ty else {})                 # 고른 것은 0건이어도 단추를 남겨 풀 수 있게 한다
+        tags.update({sens: 0} if sens else {})
         d = {"refs": refs, "types": types, "grades": grades, "tags": tags, "base": base, "files": per_file}
         self._cells = key, d
         return d

@@ -117,7 +117,8 @@ label.ln { cursor: pointer }
 .l [data-c="r"] { width: 12% }
 .l [data-c="mod"] { width: 12.5% }
 .l [data-c="go"] { width: 46px }
-.l [data-c="rn"] { width: 22.5% }
+.l [data-c="rn"] { width: 31% }
+.l [data-c="rd"] { width: 27.5% }
 .l [data-c="uf"] { width: 21% }
 .l[data-multi="true"] [data-c="uf"] { width: 23.5% }
 .l [data-c="uw"] { width: 24% }
@@ -291,6 +292,48 @@ button.cd:hover { border-color: var(--ib) }
 .w h2 { font-size: 20px; line-height: 28px }
 .w:focus { outline: 0 }
 .ns { display: none }
+/* 설정·도움말 창: 왼쪽은 갈래, 오른쪽은 내용(이곳만 움직인다), 아래는 저장 */
+.pw { display: flex; flex-direction: column; width: min(1000px,calc(100% - 48px)); height: min(760px,calc(100% - 48px)); padding: 0; overflow: hidden }
+.pi { display: flex; flex: 1; min-height: 0 }
+.pi>nav { flex: none; width: 208px; padding: 24px 14px; border-right: 1px solid var(--lc); background: var(--hd); overflow: auto }
+.pi>nav h2 { padding: 0 12px 12px }
+.v .pi .nv { display: block; width: 100%; padding: 0 12px; text-align: left }
+.v .pi .nv[aria-selected="true"] { background: var(--ti); color: var(--ac)!important; font-weight: 600 }
+.pc { flex: 1; min-width: 0; padding: 20px 28px 28px; overflow: auto }
+.pc:focus-visible { outline-offset: -4px!important }
+.pc h3 { margin: 26px 0 8px; font-size: 16px; line-height: 24px; font-weight: 600 }
+.pc>h3+.sub { margin-top: 0 }
+.pc>p { margin-top: 10px!important }
+.pc .row.wrap { margin-top: 12px }
+.pc hr { height: 1px; margin: 16px 0 6px; border: 0; background: var(--ln) }
+.pc .s0 { display: block; margin-top: 2px; color: var(--in2) }
+.tg { margin-top: 14px; padding: 4px 16px 10px; border: 1px solid var(--lc); border-radius: 12px }
+.tg .ln { min-height: 36px; gap: 12px }
+.tg .g3 { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 0 12px; padding: 4px 0 2px; border-top: 1px solid var(--ln) }
+.tk, .fl { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--ln) }
+.tk { cursor: pointer }
+.tk>.ck { margin-top: 1px }
+.tk:has([disabled]) { color: var(--in3); cursor: default }
+.fl>b { flex: none; width: 210px; line-height: 36px }
+.fl .in { max-width: 100% }
+.fl select.in { width: 330px }
+.fl input.in { width: 112px }
+[data-deep="true"] { margin-left: 32px }
+[data-deep="true"]>b { width: 178px }
+.ta { display: block; margin-top: 14px }
+.v textarea.in { display: block; width: 100%; height: auto; margin-top: 8px; padding: 10px 14px; font: inherit; font-size: 14px; line-height: 22px; color: inherit; resize: vertical }
+.pc .os { margin-top: 8px }
+.v .ex { padding: 2px 16px }
+.ex>li { gap: 16px; min-height: 58px }
+.hx>li { padding: 14px 0; border-bottom: 1px solid var(--ln) }
+.hx>li:last-child { border-bottom: 0 }
+.hx p { margin-top: 2px; color: var(--in2) }
+.ht { margin-top: 10px }
+.ht td { padding: 9px 12px; font-size: 14px; line-height: 21px; vertical-align: top }
+.ht td[data-b="true"] { font-weight: 600 }
+.pc pre { margin: 0; padding: 14px 16px; border: 1px solid var(--lc); border-radius: 12px; background: var(--hd); font: 13px/20px var(--font); white-space: pre-wrap; overflow-wrap: anywhere }
+.pw>footer { flex: none; padding: 14px 28px; border-top: 1px solid var(--lc) }
+.pw>footer .b { min-width: 104px }
 /* 켜는 동안 (화면 자료를 받기 전) */
 .boot { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--in2); background: var(--bg); font: 15px/1.5 var(--font); transition: opacity .2s }
 .boot svg { color: var(--ac) }

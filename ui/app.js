@@ -48,6 +48,8 @@ function applyTheme() {
 }
 const normPath = (p) => (S.info && S.info.os === "Windows" ? p.toLowerCase() : p);
 const canLock = () => !S.info || S.info.encrypt !== false;       // 암호 보관을 기관이 끌 수 있다 (D-177)
+const canSee = () => S.settings.allow_reveal !== false;           // 설정 › 결과 기준에서 원래 값 보기를 끌 수 있다
+const NOSEE = "원래 값 보기가 꺼져 있습니다 (설정 › 결과 기준).";
 
 // ------------------------------------------------------------------ 화면
 class Main extends View {
@@ -111,6 +113,7 @@ class Main extends View {
     this.moving = false;
     if (!d) return false;
     this.hide();
+    if ((scr === "list" || scr === "table") && !x.back && S.settings.last_view !== scr) saveSettings({ last_view: scr });          // 다음에 지난 결과를 열 때 같은 보기로
     this.setState({ scr, box: "", ...(this.state.again ? { msg: "", again: false } : {}), ...(this.state.scr === "run" && scr !== "run" ? { pw: "", pw2: "", rule: null, show: false } : {}), ...x, ...d });
     return true;
   }
@@ -136,12 +139,14 @@ class Main extends View {
   }
 
   // ---------------------------------------------------------------- 원래 값 (15초 동안만, D-230)
-  async reveal(f, i) {
-    const r = await this.late("eye", "reveal_value", f, i); if (!r) return;
+  async reveal(f, i, asked) {
+    if (!canSee()) return asked ? toast(NOSEE, 5000) : undefined;                         // 설정에서 꺼 두었으면 줄을 눌러도 가린 값 그대로
+    const r = await this.late("eye", "reveal_value", f, i); if (!r) return undefined;
     if (r.error) return toast(r.error, 6000);
     clearTimeout(this.hush);
     this.setState({ shown: { f, i, ...r } });
     this.hush = setTimeout(() => this.hide(), 15000);
+    return undefined;
   }
   hide() { clearTimeout(this.hush); this.no.eye = (this.no.eye || 0) + 1; if (this.state.shown) this.setState({ shown: null }); }
   // 다른 창으로 가면 보고 있던 원래 값과 비밀번호를 바로 가린다
@@ -151,7 +156,7 @@ class Main extends View {
   onKey(e) {
     const s = this.state, w = e.target, k = e.key, c = e.code || "", typing = /^(INPUT|SELECT|TEXTAREA)$/.test(w.tagName || "") && !/checkbox|radio/.test(w.type || "");
     if (e.isComposing) return undefined;
-    if (s.box) { if (k === "Escape") this.shut(); if (k === "Tab") this.loop(e); return undefined; }
+    if (s.box) { if (k === "Escape" && !e.defaultPrevented) (this.edited(s) ? toast("바꾼 것이 있습니다. [저장]이나 [취소]를 눌러 주세요.") : this.shut()); if (k === "Tab") this.loop(e); return undefined; }
     if ((e.ctrlKey || e.metaKey) && c === "KeyZ" && !typing) { e.preventDefault(); return this.undo(); }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return undefined;
     // 글자 하나로 된 단축키는 설정에서 끌 수 있다. 한글 자판에서도 되게 글쇠의 자리(code)로 본다
@@ -172,16 +177,16 @@ class Main extends View {
     const s = this.state, is = {};
     ["start", "file", "table", "run", "done"].forEach((k) => { is[k] = s.scr === k; });
     is.files = s.scr === "list"; is.scan = is.files && s.on; is.list = is.files && !s.on; is.bar = is.files || is.file || is.table;
-    const on = (x) => (x ? "page" : "false"), any = s.has || !!(s.last && s.last.exists), busy = this.running && this.running(s);
+    const on = (x) => (x ? "page" : "false"), any = s.has || !!(s.last && s.last.exists), busy = this.running && this.running(s), panel = s.box === "set" || s.box === "help";
     const to = (scr, x) => async () => { if (!busy && (s.has || (await this.openLast(true)))) this.go(scr, x); };
     return {
       keys: S.settings.shortcuts !== false ? "on" : "off", is, setRoot: this.setRoot, onKey: (e) => this.onKey(e), hold: (e) => e.stopPropagation(), undo: () => this.undo(),
       nav: [["파일 정리", is.files || is.file || is.run, to("list", { tab: "todo" })], ["찾은 것 모두", is.table, to("table", this.freshTable ? this.freshTable(s) : {})], ["마침과 보고서", is.done, to("done")]].map((x) => ({ name: x[0], cur: on(x[1]), go: x[2], off: !any || busy })),
       goStart: () => { if (!busy) this.toStart(); }, startCur: on(is.start), goList: to("list", { tab: "todo" }), goRun: () => this.go("run"),
-      openSet: () => this.setState({ box: "set" }), openHelp: () => this.setState({ box: "help" }), openWay: () => this.setState({ box: "way" }),
+      openSet: () => this.openSet(), openHelp: () => this.openHelp(), openWay: () => this.openHelp("priv"),
       bar: is.bar ? this.vBar(s, is) : {}, st: is.start ? this.vStart(s) : {}, sc: is.scan ? this.vScan(s) : {}, L: is.files ? this.vList(s, is) : {},
       F: is.file && this.vFile ? this.vFile(s) : {}, T: is.table && this.vTable ? this.vTable(s) : {}, R: is.run && this.vRun ? this.vRun(s) : {}, D: is.done && this.vDone ? this.vDone(s) : {},
-      box: s.box, B: s.box ? this.vBox(s) : {}, shut: () => this.shut(), drop: s.drag && !is.start ? (s.on || busy ? "검사하거나 실행하는 동안에는 넣을 수 없습니다" : "여기에 놓으면 검사할 곳에 넣습니다") : ""
+      box: s.box && !panel, B: s.box && !panel ? this.vBox(s) : {}, P: panel ? this.vPanel(s) : null, shut: () => this.shut(), drop: s.drag && !is.start ? (s.on || busy ? "검사하거나 실행하는 동안에는 넣을 수 없습니다" : "여기에 놓으면 검사할 곳에 넣습니다") : ""
     };
   }
   // 아래 막대: 방금 한 일과 [되돌리기], 정한 일의 수와 [확인하고 실행하기]
@@ -190,7 +195,7 @@ class Main extends View {
     const tip = eye ? "원래 값을 보고 있습니다. 15초 뒤에 가려지고, 다른 창으로 옮겨 가면 바로 가려집니다."
       : is.scan ? "그만두거나 창을 닫아도 다음에 이어서 검사할 수 있습니다. 검사하는 동안에는 파일이 바뀌지 않습니다."
       : is.file ? "정하거나 답한 것은 실행하기 전까지 언제든 바꿀 수 있습니다."
-      : is.table ? "줄을 누르면 원래 값이 15초 동안 보입니다. 화면에만 보이고 어디에도 기록하지 않습니다."
+      : is.table ? (canSee() ? "줄을 누르면 원래 값이 15초 동안 보입니다. 화면에만 보이고 어디에도 기록하지 않습니다." : "줄을 누르면 근거와 관련 법이 아래에 나옵니다. " + NOSEE)
       : s.tab === "unread" ? "PI-Scan이 암호를 건 보관본은 정상이므로 여기에 넣지 않고 ‘끝낸 파일’에 보여 줍니다."
       : s.tab === "fin" ? "그대로 두기로 한 것은 언제든 취소할 수 있습니다. 실행을 마친 것은 되돌릴 수 없습니다."
       : `${s.sum && s.sum.finished_at ? whenText(s.sum.finished_at) + "에 검사 · " : ""}파일 ${N(c.files)}개 가운데 ${N(c.none + c.empty)}개는 나온 것 없음`;
@@ -285,7 +290,7 @@ class Main extends View {
     const r = await this.ask("open_last_result"); if (!r) return false;
     this.lastCounts = null;
     this.setState({ ...this.blank(), has: true, sum: r.summary, msg: "", undo: null });
-    if (!quiet) await this.go("list", { tab: "todo" });
+    if (!quiet) await this.go(S.settings.last_view === "table" ? "table" : "list", { tab: "todo" });
     return true;
   }
   async forget() {

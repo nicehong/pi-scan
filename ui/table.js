@@ -5,7 +5,7 @@ const NOF = { text: "", type: "", grade: "", sens: "", answer: "", file: "" };  
 const COLS = { file: "파일", loc: "문서와 위치", type: "항목", val: "가린 값", grade: "확실한 정도", why: "근거" };      // 너비를 바꿀 수 있는 칸. '함께 있는 것'은 남는 너비를 쓴다
 
 Object.assign(Main.prototype, {
-  blankTable() { return { T: null, R: null, back: null, ...this.freshTable({}) }; },
+  blankTable() { return { T: null, RW: null, back: null, ...this.freshTable({}) }; },
   freshTable(s) { return { t: { ...NOF }, page: 0, cur: null, scope: "one", back: null, order: s.order || "file", group: !!s.group }; },
   async getTable(s) {
     const r = await this.late("T", "tidy", "table", { ...s.t, file: s.t.file === "" ? null : s.t.file, group: s.group, sort: s.order }, s.page, s.cur && s.cur[1] >= 0 ? s.cur : null);
@@ -13,7 +13,7 @@ Object.assign(Main.prototype, {
     if (r.error) { toast(r.error); return null; }
     const at = r.rows.find((x) => s.cur && x.i === s.cur[0] && x.s === s.cur[1]) || r.rows[0], row = at ? await this.late("R", "tidy", "row", at.i, at.s) : {};
     if (!row || row.error) return null;
-    return { T: r, R: at ? row : null, cur: at ? [at.i, at.s] : null, page: r.offset, scope: at && row.scopes.some((x) => x.v === s.scope) ? s.scope : "one" };
+    return { T: r, RW: at ? row : null, cur: at ? [at.i, at.s] : null, page: r.offset, scope: at && row.scopes.some((x) => x.v === s.scope) ? s.scope : "one" };
   },
   async scan_(x) { this.hide(); const d = await this.getTable({ ...this.state, ...x }); if (d && this.state.scr === "table") this.setState({ ...x, ...d }); return d; },
   sieve(x) { return this.scan_({ t: { ...this.state.t, ...x }, page: 0, cur: null, scope: "one" }); },
@@ -21,7 +21,7 @@ Object.assign(Main.prototype, {
   async choose(x, eye) {
     this.hide();
     if (eye && x.open) this.reveal(x.i, x.s);
-    const r = await this.late("R", "tidy", "row", x.i, x.s); if (r && !r.error) this.setState({ R: r, cur: [x.i, x.s], scope: "one" });
+    const r = await this.late("R", "tidy", "row", x.i, x.s); if (r && !r.error) this.setState({ RW: r, cur: [x.i, x.s], scope: "one" });
   },
   // 이 줄의 파일을 연다. 표를 연 바로 그 파일이면 목록에서 온 것으로 친다 ([‹ 표]가 되풀이되지 않게)
   look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, last: x.s, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
@@ -52,7 +52,7 @@ Object.assign(Main.prototype, {
     }
     return undefined;
   },
-  eyeRow(x) { const s = this.state; return s.shown && s.shown.f === x.i && s.shown.i === x.s ? this.hide() : this.reveal(x.i, x.s); },
+  eyeRow(x) { const s = this.state; return s.shown && s.shown.f === x.i && s.shown.i === x.s ? this.hide() : this.reveal(x.i, x.s, true); },
 
   // ---------------------------------------------------------------- 칸 너비 (D-208): 칸 제목의 오른쪽 끝을 끌어 바꾸고 두 번 누르면 내용에 맞춘다
   widths() { return this.cols || S.settings.col_widths || {}; },
@@ -85,7 +85,7 @@ Object.assign(Main.prototype, {
 
   // ---------------------------------------------------------------- 화면 자료
   vTable(s) {
-    const r = s.T, t = s.t, R = s.R, on = Object.keys(NOF).some((k) => t[k] !== ""), one = t.file !== "", only = one && Object.keys(NOF).every((k) => k === "file" || t[k] === ""), eyeOf = (x) => !!s.shown && s.shown.f === x.i && s.shown.i === x.s;
+    const r = s.T, t = s.t, R = s.RW, blind = !canSee(), on = Object.keys(NOF).some((k) => t[k] !== ""), one = t.file !== "", only = one && Object.keys(NOF).every((k) => k === "file" || t[k] === ""), eyeOf = (x) => !!s.shown && s.shown.f === x.i && s.shown.i === x.s;
     const cur = s.cur && r.rows.find((x) => x.i === s.cur[0] && x.s === s.cur[1]), eye = !!cur && eyeOf(cur), name = one ? ((r.files.find((f) => f.i === t.file) || (r.rows[0] && { name: r.rows[0].file }) || {}).name || "고른 파일") : "";
     const pick = (k, label, by, opts, v, go) => ({ key: k, label: `${label}${by} 거르기`, value: v === undefined ? String(t[k]) : v, set: (e) => (go ? go(e.target.value) : this.sieve({ [k]: k === "file" && e.target.value !== "" ? Number(e.target.value) : e.target.value })), opts: opts.map((o) => ({ key: o[0], v: String(o[0]), n: o[1] })) });
     const files = r.files.map((f) => [f.i, `${f.name} (${N(f.n)})`]); if (one && !r.files.some((f) => f.i === t.file)) files.unshift([t.file, name]);
@@ -103,7 +103,7 @@ Object.assign(Main.prototype, {
       bulk: on && r.yet > 0, bulkText: !r.total ? "" : !on ? "항목이나 파일로 거르면 한꺼번에 답할 수 있습니다" : r.yet ? `아직 답하지 않은 ${N(r.yet)}건에 한꺼번에 답하기` : "보고 있는 것에 모두 답했습니다", allOk: () => this.bulk("ok"), allNo: () => (r.yet_files > 1 || r.yet > r.size || r.yet_sure ? this.setState({ box: "bulkno" }) : this.bulk("no")),
       rows: r.rows.map((x) => { const c = !!cur && x === cur, e = eyeOf(x); return { key: `${x.i}/${x.s}`, on: c, cur: String(c), pick: () => (e ? this.hide() : this.choose(x, true)), file: x.file, at: [x.doc, x.at, x.col].filter(Boolean).join(" · "), tip: x.tip, type: x.type, sens: x.sens, t: e ? s.shown.value : x.t, x: x.n > 1 ? `×${N(x.n)}` : "", eye: e, g: GR[x.g], sure: x.sure, near: x.near || "없음", few: x.few || "없음", why: x.why, main: x.main,
         ok: x.a === "ok", no: x.a === "no", dead: !x.open, yes: (ev) => { ev.stopPropagation(); this.say1(x, "ok"); }, nope: (ev) => { ev.stopPropagation(); this.say1(x, "no"); } }; }), none: !r.total, noneText: on ? "조건에 맞는 것이 없습니다. 거르기를 지우면 모두 나옵니다." : s.on ? "아직 찾은 것이 없습니다. 나오는 대로 보여 드립니다." : "찾은 것이 없습니다.",
-      cur: cur && R ? at : "", col, val: cur ? (eye ? s.shown.value : cur.t) : "", why: R ? `근거: ${R.why}` : "", law: R ? (eye ? `앞뒤 글: ${s.shown.before}${s.shown.value}${s.shown.after}` : `관련 법: ${R.law}`) : "", dead: !cur || !cur.open, seeName: eye ? "지금 가리기" : "원래 값 보기", scope: s.scope, setScope: (e) => this.setState({ scope: e.target.value }), scopes: R ? R.scopes.map((x) => ({ key: x.v, v: x.v, n: x.name })) : [],
+      cur: cur && R ? at : "", col, val: cur ? (eye ? s.shown.value : cur.t) : "", why: R ? `근거: ${R.why}` : "", law: R ? (eye ? `앞뒤 글: ${s.shown.before}${s.shown.value}${s.shown.after}` : `관련 법: ${R.law}`) : "", dead: !cur || !cur.open, shut: !cur || !cur.open || blind, seeName: blind ? "볼 수 없음" : eye ? "지금 가리기" : "원래 값 보기", seeTip: blind ? NOSEE : "", scope: s.scope, setScope: (e) => this.setState({ scope: e.target.value }), scopes: R ? R.scopes.map((x) => ({ key: x.v, v: x.v, n: x.name })) : [],
       ok: () => this.mark("ok"), no: () => this.mark("no"), reveal: () => this.eyeRow(cur), open: () => this.look(cur)
     };
   },
