@@ -161,7 +161,7 @@ class SessionTest(unittest.TestCase):
         self.scan(app.Api("browser"))
         self.assertEqual(self.scan(app.Api("browser"))["files_reused"], 4)
 
-    def test_exception_change_rescans_only_that_size(self):
+    def test_answers_do_not_make_the_next_scan_read_files_again(self):
         api = app.Api("browser")
         self.scan(api)
         fi = next(f["index"] for f in api.get_files() if f["name"] == "명단.txt")
@@ -171,11 +171,11 @@ class SessionTest(unittest.TestCase):
         # 위치 오탐은 그 파일(크기가 같은 파일)에만 걸리므로 결과가 반영된 보관본을 그대로 다시 씀
         self.assertEqual(s["files_reused"], 3)
         self.assertEqual(s["fp_total"], 1)
-        # '항상 제외' 값은 모든 파일에 영향 → 모두 다시 읽음
+        # '항상 제외' 값은 모든 파일에 걸리지만, 파일을 다시 읽지 않고 지난 결과에 그 답만 다시 적용함 (D-257)
         f = api._scanner.files[fi]
         api.mark_finding(fi, next(i for i, x in enumerate(f["findings"]) if not x.get("fp")), "value", "시험")
         s = self.scan(api)
-        self.assertEqual(s["files_reused"], 0)
+        self.assertEqual((s["files_reused"], s["fp_total"]), (3, 2))
 
     def test_background_save_coalesces(self):
         api = app.Api("browser")

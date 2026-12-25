@@ -247,8 +247,8 @@ def export_csv(scanner, path: str):
 
 
 def _strip(f: dict) -> dict:
-    """내부 값(값 지문 등)은 결과 파일에 넣지 않는다."""
-    g = {k: v for k, v in f.items() if k not in ("sha",)}
+    """내부 값(값 지문 등)은 결과 파일에 넣지 않는다. zparts: 나눠 검사한 부분의 보관본 — 그 안에도 값 지문이 있다 (D-257)."""
+    g = {k: v for k, v in f.items() if k not in ("sha", "exc_sig", "zparts", "type_rows")}
     g["findings"] = [{k: v for k, v in x.items() if k != "vh"} for x in f.get("findings", [])]
     return g
 

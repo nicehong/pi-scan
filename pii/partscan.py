@@ -247,7 +247,7 @@ def _plan_zip(path: str, settings: dict, workers: int):
 
 def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dict:
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
-    from .detectors import TYPE_NAMES
+    from .answers import pii_file
     from .legal_basis import RISK_ORDER
     from .loose13 import Loose13
     from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows, ocr_partial, settle_loose
@@ -270,7 +270,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
                a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
-    for k in ("zip_skipped", "pii_file_reason", "cut_files", "cut_total"):
+    for k in ("zip_skipped", "pii_file_reason", "type_rows", "cut_files", "cut_total", "docs"):
         res.pop(k, None)
     if len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1:
         res.pop("mtime_ns", None)          # 나눠 읽는 사이 파일이 바뀌어 옛 내용과 새 내용이 섞임 — '검사한 그 파일'로 치지 않음 (D-228)
@@ -347,16 +347,13 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         res["truncated"] = True
         if kind == "zip":
             res["cut_total"] = True
-    need = int(settings.get("pii_file_min_rows", 10))
-    hit = [t for t, n in rows.items() if n >= need]
-    if hit:
-        res["is_pii_file"] = True
-        res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows[t]}행" for t in hit)
+    pii_file(res, rows, int(settings.get("pii_file_min_rows", 10)))
     if segs == 0:
         res["message"] = "읽을 수 있는 글자가 없음"
     if kind == "video":                      # 동영상 안내('화면 N장을 …')는 부분마다 같음 — 0번 것을 씀
         res["message"] = parts[0]["_part"].get("msg", "")
     if kind == "zip":
+        res["docs"] = scanned
         res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
         if zip_report:
             res["message"] = ("압축 안 파일 중 " + f"{len(zip_report)}개는 검사하지 못함 — "

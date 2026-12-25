@@ -387,7 +387,7 @@ class ForgetWipedTest(Base):
         self.assertEqual({tuple(x["masked"] for x in A.load()[k]) for k in A._FILE_RULES}, {("박*연", "이*수")})
         self.assertTrue(self.api.act_files([files["a.csv"]["index"]], "wipe")["results"][0]["ok"])
         self.assertEqual({tuple(x["masked"] for x in A.load()[k]) for k in A._FILE_RULES}, {("이*수",)})
-        self.assertEqual(len(A._FILE_RULES), 8)
+        self.assertEqual(len(A._FILE_RULES), 9)
 
     def test_same_content_elsewhere_keeps_answers(self):
         idx = self._answers("a.csv", "b.csv")

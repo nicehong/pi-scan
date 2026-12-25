@@ -76,31 +76,36 @@ def build_sig() -> str:
 
 
 def fingerprint(options: dict) -> str:
-    """검사 조건 지문: 프로그램 판·빌드·결과에 영향을 주는 설정·이 PC 비밀키·'항상 제외' 값 목록."""
+    """검사 조건 지문: 프로그램 판·빌드·결과에 영향을 주는 설정·이 PC 비밀키. 사람의 답은 파일마다의 지문(exc_sig)에 있다 —
+    답이 바뀌어도 파일을 다시 읽지 않고 그 답만 다시 적용한다 (D-257)."""
     exc = options.get("_exceptions") or {}
     opts = {k: v for k, v in options.items() if not k.startswith("_") and k not in NO_EFFECT}
-    return _h({"v": VERSION, "b": build_sig(), "o": opts, "k": _h(exc.get("key", "")), "vals": sorted(exc.get("values", {})),
-               "okv": sorted(exc.get("ok_values", {}))})
+    return _h({"v": VERSION, "b": build_sig(), "o": opts, "k": _h(exc.get("key", ""))})
+
+
+FILE_KINDS = ("locations", "files", "ok_locations", "ok_files", "file_types", "ok_file_types", "file_cols", "ok_file_cols", "no_locations")
+
+
+def of_size(exc: dict, size: int) -> dict:
+    """크기가 같은 파일에만 걸릴 수 있는 답 {갈래: [답, …]} — 답은 크기와 파일 지문으로 대조한다. 한 번 나눠 두고 다시 쓴다."""
+    box = exc.get("_sizes")
+    if box is None:
+        box = {}
+        for kind in FILE_KINDS:
+            for x in exc.get(kind) or ():
+                box.setdefault(x.get("size"), {}).setdefault(kind, []).append(x)
+        exc["_sizes"] = box
+    return box.get(size) or {}
+
+
+def answers_for(exc: dict, size: int) -> dict:
+    """작업자 프로세스에 보낼 답: 그 파일에 걸릴 수 있는 것만 — 답이 수천 개여도 파일마다 모두 실어 보내지 않게."""
+    return {**{k: v for k, v in exc.items() if k not in FILE_KINDS and k != "_sizes"}, **of_size(exc, size)}
 
 
 def exc_sig(exc: dict, size: int) -> str:
-    """파일별 예외 지문: 크기가 같은 파일에만 걸릴 수 있는 위치·파일 예외만 모은다(예외는 크기+SHA-256로 대조)."""
-    exc = exc or {}
-    locs = [x for x in exc.get("locations", []) if x.get("size") == size]
-    files = [x for x in exc.get("files", []) if x.get("size") == size]
-    okl = [x for x in exc.get("ok_locations", []) if x.get("size") == size]
-    okf = [x for x in exc.get("ok_files", []) if x.get("size") == size]
-    ft = [x for x in exc.get("file_types", []) if x.get("size") == size]
-    okt = [x for x in exc.get("ok_file_types", []) if x.get("size") == size]
-    fc = [x for x in exc.get("file_cols", []) if x.get("size") == size]
-    okc = [x for x in exc.get("ok_file_cols", []) if x.get("size") == size]
-    if fc or okc:                       # 이 열의 이 항목 모두 (D-201) — 없으면 지문이 예전과 같게
-        return _h({"l": locs, "f": files, "okl": okl, "okf": okf, "ft": ft, "okt": okt, "fc": fc, "okc": okc})
-    if ft or okt:                       # 이 파일의 이 항목 모두 (D-127) — 없으면 지문이 예전과 같게
-        return _h({"l": locs, "f": files, "okl": okl, "okf": okf, "ft": ft, "okt": okt})
-    if okl or okf:                      # 검토 '맞음'이 없으면 지문이 예전과 같게 (D-84)
-        return _h({"l": locs, "f": files, "okl": okl, "okf": okf})
-    return _h({"l": locs, "f": files})
+    """그 파일에 걸릴 수 있는 답의 지문. 답이 없으면 늘 같다. vals: 어디서나 걸리는 값 목록의 지문."""
+    return _h([of_size(exc or {}, size), (exc or {}).get("vals", "")])
 
 
 class RawJSON(str):

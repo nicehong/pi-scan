@@ -24,9 +24,11 @@ from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .labels import join_labels
 from .legal_basis import CATEGORIES, RISK_ORDER
+from .locs import col_key
 from .loose13 import BARE13, BARE_DROP, Loose13
 from . import links, session_store, tempfiles
-from .session_store import exc_sig, fingerprint
+from .session_store import answers_for, exc_sig, fingerprint, of_size
+from .answers import Answers, all_listed, pii_file, reapply, unchanged
 from .compact import CFinding, compact_file, gkey, is_fp
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
@@ -194,15 +196,16 @@ def _detector(settings: dict):
 
 
 class _Sha:
-    """예외 대조에 필요할 때만 파일 지문(내용의 SHA-256 을 비밀키로 한 번 더 계산한 것, D-250)을 한 번 계산한다."""
+    """예외 대조에 필요할 때만 파일 지문(내용의 SHA-256 을 비밀키로 한 번 더 계산한 것, D-250)을 한 번 계산한다.
+    keep: 바로 앞과 같은 파일이면 파일을 다시 읽지 않는다 — 한 파일에 잇달아 답할 때."""
 
-    def __init__(self, path, key=""):
-        self.path, self.key, self.value = path, key, None
+    def __init__(self, path, key="", keep=False):
+        self.path, self.key, self.keep, self.value = path, key, keep, None
 
     def get(self):
         if self.value is None:
-            from .actions import file_mac, file_sha256
-            self.value = file_mac(bytes.fromhex(self.key), file_sha256(self.path))
+            from .actions import _rule_sha, file_mac, file_sha256
+            self.value = file_mac(bytes.fromhex(self.key), (_rule_sha if self.keep else file_sha256)(self.path))
         return self.value
 
 
@@ -304,12 +307,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             res["message"] = "빈 파일 (0바이트)"
             return _with_worker_meta(_finish(res, t0), settings)
         # 파일 단위 예외(보관 근거 있음·파일 전체 오탐): 내용이 그대로면 검사하지 않고 '예외'로 둔다
-        for x in exc.get("files", []):
-            if x["size"] == st.st_size and x["sha"] == sha.get():
+        for x in of_size(exc, st.st_size).get("files") or ():
+            if x["sha"] == sha.get():
                 from .actions import FILE_STATUS_LABEL
                 res["status"] = "excepted"
                 res["exception"] = x["status"]
                 res["message"] = f"예외: {FILE_STATUS_LABEL[x['status']]}" + (f" — {x['reason']}" if x.get("reason") else "")
+                res["reason"] = x.get("reason") or ""
                 res["sha"] = x["sha"]
                 return _with_worker_meta(_finish(res, t0), settings)
         src_path = long_path(path)
@@ -338,36 +342,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             raise CannotScan(reason)
         det, sens = _detector(settings)
         drop0 = Counter(det.dropped)          # 작업자 프로세스에서 탐지기를 다시 쓰므로 이 파일에서 늘어난 만큼만 (D-157)
-        fp_values = exc.get("values", {})
-        fp_locs = [x for x in exc.get("locations", []) if x["size"] == st.st_size]
-        ok_values = exc.get("ok_values") or {}
-        ok_locs = [x for x in exc.get("ok_locations", []) if x["size"] == st.st_size]
-        ok_files = [x for x in exc.get("ok_files", []) if x["size"] == st.st_size]
-        fp_types = [x for x in exc.get("file_types", []) if x["size"] == st.st_size]          # D-127
-        ok_types = [x for x in exc.get("ok_file_types", []) if x["size"] == st.st_size]
-        fp_cols = [x for x in exc.get("file_cols", []) if x["size"] == st.st_size]            # D-201
-        ok_cols = [x for x in exc.get("ok_file_cols", []) if x["size"] == st.st_size]
-        if fp_cols or ok_cols:
-            from .actions import col_key
-        _okf: list = []
-
-        def type_rule(rules, type_id):
-            """이 파일의 이 항목 모두 규칙 — 사유(빈 글자일 수 있음) 또는 None. 항목이 맞는 규칙이 있을 때만 SHA를 계산."""
-            for x in rules:
-                if x["type_id"] == type_id and x["sha"] == sha.get():
-                    return x.get("reason") or ""
-            return None
-
-        def col_rule(rules, f):
-            """이 파일·이 열의 이 항목 모두 규칙 (D-201) — 사유 또는 None."""
-            for x in rules:
-                if x["type_id"] == f.type_id and x["col"] == col_key(f.location) and x["sha"] == sha.get():
-                    return x.get("reason") or ""
-            return None
-
-        def loc_rule(rules, f):
-            return next((x for x in rules if x["type_id"] == f.type_id and x["location"] == f.location
-                         and x["sha"] == sha.get()), None) if rules else None
+        judge = Answers(exc, st.st_size, sha.get).judge            # 사람의 답: 오탐·개인정보 맞음 (D-31·D-84·D-127·D-201·D-257)
         fp_rows_hi = [None]          # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점
         maybe_n = [0]                # 아직 뺄 수 있는 줄(may_go)의 수 — 따로 cap 개까지 담아 두고 파일이 끝나면 정함 (D-251)
 
@@ -396,14 +371,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             fp_rows_hi[0] = j - 1
             rows.append(row)
 
-        def ok_file_hit():
-            """이 파일 전체 '맞음' — 사유(있으면) 또는 True, 없으면 None. 크기가 같은 기록이 있을 때만 SHA를 계산."""
-            if not ok_files:
-                return None
-            if not _okf:
-                hit = next((x for x in ok_files if x["sha"] == sha.get()), None)
-                _okf.append((hit.get("reason") or True) if hit else None)
-            return _okf[0]
         min_order = GRADE_ORDER[settings["min_grade"]]
         cap = int(settings.get("max_findings_per_file", 2000))
         table = ext in TABLE_EXT
@@ -481,7 +448,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
                 if box is not None:
                     box.close()                         # '여기까지 끝남'은 안의 파일이 끝난 자리에만 있음
-                payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"),
+                payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"), "exc_sig": res["exc_sig"],
                            "res": {k: (list(res[k]) if isinstance(res[k], list) else (dict(res[k]) if isinstance(res[k], dict) else res[k]))
                                    for k in RESUME_RES_KEYS if k in res},
                            "rows": dict(rows_by_type), "sens": sorted(sens_tags), "segs": segs,
@@ -610,44 +577,14 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                         continue
                 f.location, f.column = seg.locate(f.start, f.end)
                 f.record_id = seg.record_id
-                # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
-                # 판단 순서: 값 항상 제외 > 이 위치 오탐 > 이 위치 맞음 > 이 파일의 이 항목 모두 오탐 (위치 단위가 항목 단위보다 앞섬)
-                loc_ok = col_ok = None
-                if f.vh and f.vh in fp_values:
-                    f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
-                else:
-                    hit = loc_rule(fp_locs, f)
-                    if hit:
-                        f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
-                    else:
-                        loc_ok = loc_rule(ok_locs, f)
-                        # 위치 > 열 > 항목 순서 (D-201)
-                        r_c = col_rule(fp_cols, f) if fp_cols and not loc_ok else None
-                        col_ok = col_rule(ok_cols, f) if ok_cols and not loc_ok and r_c is None else None
-                        r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok and r_c is None and col_ok is None else None
-                        if r_c is not None:
-                            f.fp = "오탐(이 열의 이 항목 모두)" + (f" — {r_c}" if r_c else "")
-                        elif r_t is not None:
-                            f.fp = "오탐(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
-                if f.fp:
+                f.fp, f.ok = judge(f.type_id, f.location, f.vh)
+                if f.fp:                                 # 검출 건수에서 빼고 표시만 남긴다
                     res["fp_count"] += 1
                     res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
                     row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
                     add_row(row, True) if box is None else box.add(row, True)
                     continue
-                # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
-                if ok_values and f.vh and f.vh in ok_values:
-                    f.ok = "개인정보 맞음(어디서나)" + (f" — {ok_values[f.vh]}" if ok_values[f.vh] else "")
-                elif ok_file_hit():
-                    f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
-                elif loc_ok:
-                    f.ok = "개인정보 맞음(이 위치)" + (f" — {loc_ok['reason']}" if loc_ok.get("reason") else "")
-                elif col_ok is not None:
-                    f.ok = "개인정보 맞음(이 열의 이 항목 모두)" + (f" — {col_ok}" if col_ok else "")
-                elif ok_types and type_rule(ok_types, f.type_id) is not None:
-                    r_t = type_rule(ok_types, f.type_id)
-                    f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
-                if f.ok:
+                if f.ok:                                 # 등급은 그대로, 표시·상태만
                     res["ok_count"] += 1
                 row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
                 if box is not None and f.type_id == "vehicle" and box.hold(row):
@@ -674,12 +611,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
-        # 개인정보파일 가능성 (법 제2조제4호): 표 형식에서 같은 항목이 일정 행 이상 반복
-        need = int(settings.get("pii_file_min_rows", 10))
-        hit = [t for t, n in rows_by_type.items() if n >= need]
-        if hit:
-            res["is_pii_file"] = True
-            res["pii_file_reason"] = ", ".join(f"{TYPE_NAMES[t]} {rows_by_type[t]}행" for t in hit)
+        pii_file(res, rows_by_type, int(settings.get("pii_file_min_rows", 10)))
         if segs == 0:
             res["message"] = "읽을 수 있는 글자가 없음"
         if video:
@@ -703,6 +635,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                             "report": [(marks[i][0], n, r) for i in range(len(marks) - 1)
                                        for n, r in zip_report[marks[i][1]:marks[i + 1][1]]]}
         if has_inner:
+            if ext in ARCHIVE_EXT:
+                res["docs"] = zip_stats.get("scanned", 0)       # 압축 안에서 읽은 문서 수 (화면의 '문서 n개 중 m개에서')
             res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
             if zip_report:
                 res["message"] = (f"{'압축' if ext in ARCHIVE_EXT else '메일 첨부'} 안 파일 중 {len(zip_report)}개는 검사하지 못함 — "
@@ -1108,6 +1042,7 @@ def _drop_case_numbers(res: dict) -> None:
     res["max_risk"] = max((x["risk"] for x in res["findings"] if not x.get("fp")), key=RISK_ORDER.get, default="")
     dd = res.setdefault("dropped", {})
     dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + len(hit)
+    (res.get("type_rows") or {}).pop("vehicle", None)
     if res.get("is_pii_file"):                             # '개인정보파일 가능성' 이유에서도 뺌
         left = [p for p in (res.get("pii_file_reason") or "").split(", ") if not p.startswith(TYPE_NAMES["vehicle"])]
         res["pii_file_reason"], res["is_pii_file"] = ", ".join(left), bool(left)
@@ -1288,6 +1223,10 @@ class Scanner:
         self.restored_at = 0.0        # 보관해 둔 지난 결과를 연 경우 그 저장 시각 (D-59)
         self._prev: dict = {}
         self._gen = getattr(self, "_gen", 0) + 1  # 결과가 바뀔 때마다 늘림 → 같은 값 색인 캐시 무효화
+        self.touched = getattr(self, "touched", 0) + 1      # 사람이 답하거나 정할 때마다 늘림 → 검사 중에도 보관 (D-257)
+        self.keep_marks = False       # 이어서 검사: 파일마다 정해 둔 것(plan)과 끝낸 기록(end)을 그대로 둠
+        self.stale: set = set()       # 답을 바꾼 뒤 다시 검사해야 건수가 정확해지는 파일 번호 (D-257)
+        self.carried = 0              # 이어서 검사: 지난번에 지웠거나 보관해 이번 목록에 없는 파일의 기록 수
         self._vh_cache = None
 
     @property
@@ -1296,12 +1235,15 @@ class Scanner:
 
     def start(self, paths: list[str], settings: dict,
               on_progress: Optional[Callable] = None, on_done: Optional[Callable] = None,
-              on_error: Optional[Callable] = None, previous: Optional[dict] = None, compare_base: Optional[dict] = None):
+              on_error: Optional[Callable] = None, previous: Optional[dict] = None, compare_base: Optional[dict] = None,
+              keep_marks: bool = False):
         """previous: 지난 결과 {"fingerprint", "files"} — 검사 조건이 같으면 바뀌지 않은 파일은 다시 읽지 않는다 (D-60).
-        compare_base: 지난 검사와 비교할 기준 {"at": 시각, "files": {경로: 상태}} (3차 검토 ②) — 없으면 비교하지 않음."""
+        compare_base: 지난 검사와 비교할 기준 {"at": 시각, "files": {경로: 상태}} (3차 검토 ②) — 없으면 비교하지 않음.
+        keep_marks: 이어서 검사 — 파일마다 정해 둔 것과 끝낸 기록을 지난 결과에서 이어받음 (D-257)."""
         if self.running:
             raise RuntimeError("이미 검사가 진행 중입니다")
         self._reset()
+        self.keep_marks = keep_marks
         self.compare_base = compare_base
         self.options = normalize(settings)
         # 시험 전용 키(_test_…)는 정리 단계에서 버리지 않고 넘김 — 화면·설정 파일에는 없음 (D-123)
@@ -1609,14 +1551,29 @@ class Scanner:
             return None
         if old.get("size") != st.st_size or old.get("mtime_ns") != st.st_mtime_ns:
             return None
-        if old.get("exc_sig") != exc_sig(self.options.get("_exceptions"), st.st_size):
+        old = self._answered(old)
+        if old is None:
             return None
         res = dict(old)                        # 얕은 복사: 검출은 바뀌지 않는 객체라 함께 써도 됨 (D-79)
-        for k in ("index", "rescanned"):
+        for k in ("index", "rescanned", *(() if self.keep_marks else ("plan", "end"))):
             res.pop(k, None)
         res["reused"] = True
         res["elapsed"] = 0.0
         return res
+
+    def _answered(self, old: dict) -> Optional[dict]:
+        """지난 결과에 그 뒤 바뀐 답을 맞춘 것 (D-257). 파일을 다시 검사해야 알 수 있으면 None:
+        파일째 뺀 것이 걸려 있거나, 상세 상한에 걸려 줄로 적지 않은 검출이 있을 때."""
+        exc = self.options.get("_exceptions") or {}
+        if old.get("exc_sig") == exc_sig(exc, old["size"]):
+            return old
+        if old["status"] == "excepted" or of_size(exc, old["size"]).get("files") or not all_listed(old):
+            return None
+        try:
+            return reapply(old, exc, _Sha(long_path(old["path"]), exc.get("key", "")).get,
+                           int(self.options.get("pii_file_min_rows", 10)))[0]
+        except OSError:
+            return None
 
     def _gap_group(self, p: str):
         """글자 인식 응답 없음·끔이 났던 zip·PDF가 그 뒤 바뀌지 않았으면 묶음별 보관본으로 계획을 만든다 (D-137).
@@ -1631,9 +1588,7 @@ class Scanner:
             return None
         if old.get("size") != st.st_size or old.get("mtime_ns") != st.st_mtime_ns:
             return None
-        if old.get("exc_sig") != exc_sig(self.options.get("_exceptions"), st.st_size):
-            return None
-        return gap_plan(old)
+        return gap_plan(self._answered(old))
 
     # ---- 실행
     def _load_previous(self):
@@ -1659,6 +1614,15 @@ class Scanner:
             return None
         if pp.get("size") != st.st_size or pp.get("mtime_ns") != st.st_mtime_ns:
             return None
+        exc = self.options.get("_exceptions") or {}
+        if pp.get("exc_sig") != exc_sig(exc, st.st_size):          # 그 뒤 답이 바뀜: 이미 읽은 줄에 걸리면 처음부터 (D-257)
+            r = pp.get("res") or {}
+            try:
+                if r.get("truncated") or not unchanged(r.get("findings") or [], exc, st.st_size,
+                                                       _Sha(long_path(p), exc.get("key", "")).get):
+                    return None
+            except OSError:
+                return None
         return pp
 
     def _run(self, on_progress, on_done, on_error):
@@ -1674,6 +1638,11 @@ class Scanner:
                 except Exception:
                     log.exception("지난 검사 비교 기준을 읽지 못함")
                     self.compare_base = None
+            if self.keep_marks:
+                gone = [f for f in self._prev.values() if f.get("status") == "removed" and not os.path.exists(long_path(f["path"]))]
+                with self.lock:
+                    self.files = [dict(f, index=i) for i, f in enumerate(gone)]
+                    self.carried = len(gone)
             feed = self._feed = _Feed()
             lister = threading.Thread(target=feed.run, args=(self,), daemon=True, name="pi-scan-list")
             lister.start()
@@ -1773,6 +1742,7 @@ class Scanner:
             lister.join()                        # 중지하면 지금 읽는 폴더까지만 보고 끝남
             if feed.error is not None and not self.cancel_event.is_set():
                 raise feed.error                 # 목록을 만들다 난 오류 — 그때까지 찾은 파일은 검사하고 알림
+            self.apply_answers(during_scan=True)
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
             log.exception("검사 오류")
@@ -1833,13 +1803,18 @@ class Scanner:
                 o = dict(opts, _progress_key=k) if box is not None else opts
                 if self.ocr_off:
                     o = dict(o, _ocr_off=True)
+                path = path_of(job)
+                try:
+                    o = dict(o, _exceptions=answers_for(opts["_exceptions"], os.path.getsize(long_path(path))))
+                except OSError:
+                    pass                                 # 작업자가 까닭을 결과에 적음
                 if not isinstance(job, tuple):
                     partial = self._partial_for(job)
                     if box is not None or partial is not None:
                         o = dict(o, _resumable=bool(box is not None), _resume=partial)   # 큰 파일 안에서 이어서 (D-109)
                 if isinstance(job, tuple):
                     g = groups[job[0]]
-                    return ex.submit(scan_file, g["path"], dict(o, **g["members"][job[1]]))
+                    return ex.submit(scan_file, path, dict(o, **g["members"][job[1]]))
                 return ex.submit(scan_file, job, o)
 
             snap_box = {"at": 0.0, "d": {}}
@@ -2071,7 +2046,7 @@ class Scanner:
     # ------------------------------------------------------------ 조회
     def progress(self) -> dict:
         with self.lock:
-            done = len(self.files)
+            done = len(self.files) - self.carried
             found = sum(f["total"] for f in self.files)
         state = "paused" if (self.pause_event.is_set() and self.running) else self.state
         cur_secs = round(self._active(self.current_since, time.time())) if self.current_since and state in ("scanning", "paused") else 0
@@ -2278,6 +2253,59 @@ class Scanner:
         self.restored_at = float(data.get("saved_at") or 0)
         self._gen += 1
 
+    def patch(self, index: int, **keys) -> dict:
+        """결과 하나에 사람이 정한 것(plan)·끝낸 기록(end) 등을 적는다. None 이면 지운다. 고치지 않고 바꿔 넣는다 (뒤에서 보관 중일 수 있음)."""
+        with self.lock:
+            f = {k: v for k, v in dict(self.files[index], **keys).items() if v is not None or k not in keys}
+            self.files[index] = f
+            self.touched += 1
+        return f
+
+    def put(self, index: int, res: dict):
+        """결과 하나를 통째로 바꿔 넣는다 (되돌리기·답 다시 적용)."""
+        with self.lock:
+            self.files[index] = dict(res, index=index)
+            self.stale.discard(index)
+            self._gen += 1
+            self.touched += 1
+
+    def apply_answers(self, indices=None, during_scan: bool = False) -> list:
+        """지금의 답을 파일 결과에 다시 적용한다 — 파일을 다시 검사하지 않는다 (D-257). indices 가 없으면 모든 파일.
+        돌려주는 것: 다시 검사해야 맞는 파일 번호 — 상세 상한에 걸려 줄로 적지 않은 검출에도 걸릴 수 있는 답이거나, 파일째 뺀 것과
+        내용이 같은 파일. self.stale 에도 적어 둔다.
+        검사한 뒤 바뀐 파일은 그대로 둔다 — 답은 내용이 같은 파일에만 걸리므로 다시 검사해야 맞다.
+        during_scan: 검사하는 동안 한 답을, 그 답보다 먼저 또는 나중에 끝난 파일에도 적용한다(검사 끝에 한 번)."""
+        exc = _load_exceptions()
+        if not exc or during_scan and all(exc.get(k) == v for k, v in (self.options.get("_exceptions") or {}).items() if k != "_sizes"):
+            return []
+        if not self.running or during_scan:
+            self.options["_exceptions"] = exc
+        need, again = int(self.options.get("pii_file_min_rows", 10)), []
+        for i in range(len(self.files)) if indices is None else indices:
+            old = self.files[i]
+            if old["status"] in ("cannot", "excepted", "removed") or old.get("exc_sig") == exc_sig(exc, old["size"]):
+                continue
+            path, mine = long_path(old["path"]), of_size(exc, old["size"])
+            sha = _Sha(path, exc.get("key", ""), keep=True).get
+            try:
+                if mine:
+                    st = os.stat(path)
+                    if (st.st_size, st.st_mtime_ns) != (old["size"], old.get("mtime_ns")):
+                        continue
+                whole = any(x["sha"] == sha() for x in mine.get("files") or ())
+                new, exact = reapply(old, exc, sha, need)
+            except OSError as e:
+                log.warning("답을 다시 적용하지 못함 (%s)", type(e).__name__)
+                continue
+            if whole:
+                new, exact = old, False
+            else:
+                self.put(i, new)
+            if not exact:
+                again.append(i)
+        self.stale.update(again)
+        return again
+
     def rescan(self, indices) -> list[dict]:
         """조치·예외 뒤 해당 파일만 다시 검사해 결과를 바꾼다 (D-31 조치 후 재검사)."""
         if self.running:
@@ -2293,22 +2321,27 @@ class Scanner:
             real = links.real_place(old["path"]) if old.get("real_path") else ""       # 그사이 연결이 바뀌었을 수 있어 다시 알아봄 (D-247)
             if real:
                 res["real_path"] = real
+            if old.get("plan") and all(res.get(k) == old.get(k) for k in ("size", "mtime_ns")):
+                res["plan"] = old["plan"]                          # 내용이 그대로면 정해 둔 것도 그대로
             compact_file(res)
-            with self.lock:
-                self.files[i] = res
-                self._gen += 1
-            out.append(res)
+            self.put(i, res)
+            out.append(self.files[i])
         return out
 
-    def mark_removed(self, index: int, how: str):
+    def mark_removed(self, index: int, how: str, end: dict = None):
+        """지웠거나 보관한 파일. end: 화면에 적을 기록 {what, at, had …}"""
         with self.lock:
             f = self.files[index] = dict(self.files[index])     # 고치지 않고 바꿔 넣음 (뒤에서 보관 중일 수 있음, D-79)
             f.update({"status": "removed", "status_label": STATUS_LABEL["removed"], "message": how, "counts": {},
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
                       "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0, "fp_types": {},
                       "dropped": {}})                         # 조치한 파일의 뺀 후보 수도 비움 (D-167)
-            f.pop("zparts", None)
+            for k in ("zparts", "type_rows", "plan"):
+                f.pop(k, None)
+            if end:
+                f["end"] = end
             self._gen += 1
+            self.touched += 1
 
     def file_rows(self) -> list[dict]:
         with self.lock:
@@ -2538,7 +2571,6 @@ class Scanner:
                 item["group_count"] = len(seqs)
             page.append(item)
         vidx = self._value_index()
-        from .actions import col_key
         cols: dict = {}                                  # 파일별 (항목, 열) → [오탐 아닌 건수, 전체] (D-201)
         for x in page:
             f = self.files[x["file_index"]]
@@ -2686,7 +2718,6 @@ class Scanner:
 
     def same_col(self, file_index: int, seq: int) -> list:
         """이 파일의 같은 열에서 같은 항목으로 나온 검출 번호들(기록된 상세 안에서). 열을 알 수 없으면 빈 목록 (D-201)."""
-        from .actions import col_key
         f = self.files[int(file_index)]
         x = f["findings"][int(seq)]
         c = col_key(x["location"])

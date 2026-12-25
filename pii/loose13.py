@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from .locs import col_key
+
 LIST_MIN, LIST_SHARE = 3, 0.8        # 서로 다른 번호가 이만큼 이상이고 이 비율 이상 맞으면 주민등록번호 명단으로 봄 (우연이면 셋 다 맞을 확률이 0.001 쯤)
 OFF_MIN, OFF_SHARE = 10, 0.3         # 이만큼 이상인데 맞는 것이 이 비율 이하면 명단이 아님 (우연히 맞는 비율은 0.1 쯤)
 OUT_SHARE = 0.5                      # 셋 이상인데 맞는 것이 절반 이하면 진짜 명단에 섞인 오타로 볼 수 없음 (명단이면 거의 다 맞음)
@@ -25,6 +27,7 @@ SAMPLE = 1000                        # 묶음마다 들고 있는 서로 다른 
 
 BARE13 = "붙임표·표지 없이 적은 13자리"
 BARE_DROP = "표지·붙임표 없는 13자리 + 검증번호 불일치"          # 결과의 '뺀 후보' 사유
+OFF_HEAD = "표지 없이 적힌 같은 꼴 번호"
 ALONE = "6자리와 7자리가 떨어져 있고 주민·외국인등록번호라는 표지가 없음 — 날짜와 금액일 수 있음"
 
 
@@ -71,7 +74,6 @@ class Loose13:
         for (s, e), (tid, spaced, expect, ok, word) in det.loose.items():
             col = ""
             if seg.cells:
-                from .actions import col_key
                 col = col_key(seg.locate(s, e)[0])
             key = f"{'s' if spaced else 'b'}{head}|{col}"
             g, f = self._group(key), ours.get((s, e))
@@ -182,7 +184,7 @@ class Loose13:
                 v = _union(groups[k]["v"] for k in keys)
             n, k = len(v), sum(v.values())
             if n >= OFF_MIN and k <= OFF_SHARE * n:
-                why = f"표지 없이 적힌 같은 꼴 번호 {n:,}개 가운데 {k:,}개만 검증번호가 맞음 — 날짜와 금액이나 일련번호일 수 있음"
+                why = f"{OFF_HEAD} {n:,}개 가운데 {k:,}개만 검증번호가 맞음 — 날짜와 금액이나 일련번호일 수 있음"
                 off.update(dict.fromkeys(keys, why))
             elif head[0] == "s" and not _is_list(v):
                 alone.update(keys)

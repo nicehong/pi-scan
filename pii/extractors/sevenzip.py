@@ -551,6 +551,8 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             note("(뒷부분)", tail)
         if not known:
             note("(이름을 알 수 없는 파일)", "압축을 푸는 프로그램이 오류를 알림 — 다 검사하지 못했을 수 있음")
+        if root and settings.get("_zip_stats") is not None:
+            settings["_zip_stats"]["scanned"] = state["scanned"]
         if top and state["scanned"] == 0 and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
     finally:

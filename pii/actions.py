@@ -25,18 +25,21 @@ import time
 
 from . import links, winlock
 from .extractors.base import from_extended, long_path
+from .locs import col_key
 from .settings import data_dir, patiently, read_bytes
 
 log = logging.getLogger("pi-scan")
 _lock = threading.RLock()        # 답 기록을 고치다가 비밀키를 새로 만들게 되면 같은 기록에 표시를 남긴다
-FILE_STATUS_LABEL = {"keep": "보관 근거 있음", "false_positive": "파일 전체 오탐"}
+FILE_STATUS_LABEL = {"keep": "보관 근거 있음", "false_positive": "파일 전체 오탐", "seen": "직접 확인함"}
 ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle": "휴지통으로 보내기", "keep": "예외: 보관 근거 있음",
-                "false_positive": "예외: 파일 전체 오탐", "fp_location": "오탐: 이 위치", "fp_value": "오탐: 이 값 항상 제외",
+                "false_positive": "예외: 파일 전체 오탐", "seen": "직접 확인함(검사하지 못한 파일)", "fixed": "고쳐서 없앰(다시 검사해 확인)",
+                "fp_location": "오탐: 이 위치", "fp_value": "오탐: 이 값 항상 제외",
                 "unexcept": "예외 해제", "rescan": "다시 검사",
                 "ok_location": "검토: 이 위치 개인정보 맞음", "ok_value": "검토: 이 값 어디서나 개인정보 맞음",
                 "ok_file": "검토: 이 파일 전체 개인정보 맞음", "unconfirm": "검토 확인 취소",
                 "fp_file_type": "오탐: 이 파일의 이 항목 모두", "ok_file_type": "검토: 이 파일의 이 항목 모두 개인정보 맞음",
                 "fp_file_col": "오탐: 이 열의 이 항목 모두", "ok_file_col": "검토: 이 열의 이 항목 모두 개인정보 맞음",
+                "no_location": "검토: 답 지움",
                 "undo": "검토 되돌리기"}
 
 
@@ -49,7 +52,8 @@ def _empty() -> dict:
     return {"v": 1, "files": [], "locations": [], "values": [], "history": [],
             "ok_files": [], "ok_locations": [], "ok_values": [],      # 사람 검토 '개인정보 맞음' (D-84)
             "file_types": [], "ok_file_types": [],                    # 이 파일(크기+SHA)의 이 항목 모두 (D-127)
-            "file_cols": [], "ok_file_cols": []}                      # 이 파일의 이 열에서 나온 이 항목 모두 (D-201)
+            "file_cols": [], "ok_file_cols": [],                      # 이 파일의 이 열에서 나온 이 항목 모두 (D-201)
+            "no_locations": []}                                       # 넓은 답(열·항목·값)에서 이 자리의 이 값만 뺌 (D-257)
 
 
 class ActionError(Exception):
@@ -227,7 +231,7 @@ def lost_rules() -> int:
     """비밀키가 바뀌어 적용되지 않는 답(오탐·맞음·보관 근거) 수."""
     local_key()
     d = _peek()
-    return sum(1 for k in _RULE_KINDS for x in d[k] if x.get("dead"))
+    return sum(1 for k in _RULE_KINDS if k != "no_locations" for x in d[k] if x.get("dead"))
 
 
 _NON_DIGIT = re.compile(r"\D+")
@@ -364,14 +368,17 @@ def exceptions_for_scan() -> dict:
     d = current()
 
     def rows(kind, *more):
-        return [{**{k: x[k] for k in ("sha", "size", *more)}, "reason": x.get("reason", "")} for x in d[kind] if not x.get("dead")]
+        return [{**{k: x[k] for k in ("sha", "size", *more)}, **({"vh": x["vh"]} if x.get("vh") else {}), "reason": x.get("reason", "")}
+                for x in d[kind] if not x.get("dead")]
+    values, ok_values = ({v["hash"]: v.get("reason", "") for v in d[k] if not v.get("dead")} for k in ("values", "ok_values"))
     return {
         "key": local_key().hex(),
-        "values": {v["hash"]: v.get("reason", "") for v in d["values"] if not v.get("dead")},
+        "values": values,
+        "vals": hashlib.sha256(json.dumps([sorted(values.items()), sorted(ok_values.items())]).encode()).hexdigest() if values or ok_values else "",
         "locations": rows("locations", "type_id", "location"),
         "files": rows("files", "status"),
         # 사람 검토 '개인정보 맞음' (D-84): 값 지문 / 파일(크기+지문)·항목·위치 / 파일 전체
-        "ok_values": {v["hash"]: v.get("reason", "") for v in d["ok_values"] if not v.get("dead")},
+        "ok_values": ok_values,
         "ok_locations": rows("ok_locations", "type_id", "location"),
         "ok_files": rows("ok_files"),
         # 이 파일의 이 항목 모두 오탐·맞음 (D-127): 위치마다 적지 않고 규칙 한 줄 — 상세 상한 뒤의 검출까지 적용
@@ -379,6 +386,7 @@ def exceptions_for_scan() -> dict:
         "ok_file_types": rows("ok_file_types", "type_id"),
         "file_cols": rows("file_cols", "type_id", "col"),
         "ok_file_cols": rows("ok_file_cols", "type_id", "col"),
+        "no_locations": rows("no_locations", "type_id", "location"),
     }
 
 
@@ -429,10 +437,6 @@ def mark_file(path: str, status: str, reason: str = "", seen: dict = None) -> di
     return {"ok": True}
 
 
-def _same_loc(sha, type_id, location):
-    return lambda x: x["sha"] == sha and x["type_id"] == type_id and x["location"] == location   # noqa: E731
-
-
 def _loc_detail(type_id, items, reason):
     """조치 이력 한 줄: 한 곳이면 '항목 가린값 (위치)', 여러 곳이면 '항목 가린값 N곳 (첫 위치 등)'."""
     masked, loc = items[0][1], items[0][0]
@@ -440,27 +444,47 @@ def _loc_detail(type_id, items, reason):
     return what + (f" — {reason}" if reason else "")
 
 
-def mark_locations(path: str, items: list, reason: str = "", seen: dict = None) -> dict:
-    """이 파일의 여러 위치를 '이 위치 오탐'으로 — 원본 지문 계산·저장·이력은 한 번 (D-127 N-1).
-    items: [(type_id, location, masked), ...]. 같은 자리의 '맞음'은 지운다(판단을 바꿈, D-84)."""
+_LOC_KINDS = {"fp": "locations", "ok": "ok_locations", "": "no_locations"}
+
+
+def answer_locations(path: str, items: list, verdict: str, reason: str = "", seen: dict = None) -> dict:
+    """이 파일의 여러 자리에 같은 답을 적는다: fp 오탐 / ok 개인정보 맞음 / 빈 글자 답하지 않은 것으로 (D-84·D-127·D-257).
+    items: [(type_id, location, masked[, vh]), ...]. 값 지문(vh)이 있으면 그 자리의 그 값에만 걸린다 — 한 문단에 이름이 여럿이면
+    자리만으로는 가를 수 없다. 없으면 그 자리의 그 항목 모두. 같은 자리의 다른 답은 지운다(판단을 바꿈).
+    원본 지문 계산·저장·이력은 한 번."""
     if not items:
         return {"ok": True}
+    kind = _LOC_KINDS[verdict]
     size, sha = _seen_sha(path, seen)
+    want = {(t, loc, vh[0] if vh else ""): masked for t, loc, masked, *vh in items}
     with _lock:
         d = _begin()
-        for type_id, location, masked in items:
-            same = _same_loc(sha, type_id, location)
-            d["ok_locations"] = [x for x in d["ok_locations"] if not same(x)]
-            if not any(same(x) for x in d["locations"]):
-                d["locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
-                                       "masked": masked, "reason": reason, "at": _now(), "user": _user()})
+        have = set()
+        for k in _LOC_KINDS.values():
+            keep = []
+            for x in d[k]:
+                at = (x["type_id"], x["location"], x.get("vh", "")) if x["sha"] == sha else None
+                if at in want and k == kind:
+                    have.add(at)
+                elif at in want or (at and k != kind and (*at[:2], "") in want):
+                    continue
+                keep.append(x)
+            d[k] = keep
+        d[kind] += [{"sha": sha, "size": size, "path": path, "type_id": t, "location": loc, **({"vh": vh} if vh else {}),
+                     "masked": masked, "reason": reason, "at": _now(), "user": _user()}
+                    for (t, loc, vh), masked in want.items() if (t, loc, vh) not in have]
         by_type: dict = {}
-        for t, loc, m in items:
+        for t, loc, m, *_ in items:
             by_type.setdefault(t, []).append((loc, m))
         for t, its in by_type.items():
-            _history(d, "fp_location", path, detail=_loc_detail(t, its, reason), of=(size, sha))
+            _history(d, {"fp": "fp_location", "ok": "ok_location", "": "no_location"}[verdict], path, detail=_loc_detail(t, its, reason),
+                     of=(size, sha))
         save(d)
     return {"ok": True}
+
+
+def mark_locations(path: str, items: list, reason: str = "", seen: dict = None) -> dict:
+    return answer_locations(path, items, "fp", reason, seen)
 
 
 def mark_location(path: str, type_id: str, location: str, masked: str, reason: str = "", seen: dict = None) -> dict:
@@ -477,7 +501,8 @@ def _file_type_rule(path: str, type_id: str, reason: str, kind: str, seen: dict 
     with _lock:
         d = _begin()
         d[other] = [x for x in d[other] if not same(x)]
-        d[other_loc] = [x for x in d[other_loc] if not same(x)]
+        for k in (other_loc, "no_locations"):
+            d[k] = [x for x in d[k] if not same(x)]
         other_col = "ok_file_cols" if kind == "file_types" else "file_cols"
         d[other_col] = [x for x in d[other_col] if not same(x)]
         d[kind] = [x for x in d[kind] if not same(x)]
@@ -497,22 +522,6 @@ def confirm_file_type(path: str, type_id: str, reason: str = "", seen: dict = No
     return _file_type_rule(path, type_id, reason, "ok_file_types", seen)
 
 
-_ROW_CSV = re.compile(r"^(\d+)행(, (?:열 '.*'|\d+열))$")
-_ROW_SHEET = re.compile(r"^(시트 '.*' )(\d+)행( [A-Z]+열(?: \(열 '.*'\))?)$")
-_LOC_SEP = " › "
-
-
-def col_key(location: str) -> str:
-    """표의 위치에서 행 번호만 뺀 '열' 이름 (D-201). CSV '3행, 열 '전화'' → ', 열 '전화'', 엑셀 '시트 '명단' 3행 C열 …' → '시트 '명단' C열 …'.
-    압축 안의 표는 안의 경로까지 포함. 열을 알 수 없는 위치(본문·문서 표 등)는 빈 글자 — 열 단위로 처리하지 않는다."""
-    pre, sep, last = location.rpartition(_LOC_SEP)
-    m = _ROW_CSV.match(last)
-    if m:
-        return pre + sep + m.group(2).lstrip(", ")
-    m = _ROW_SHEET.match(last)
-    return pre + sep + m.group(1).rstrip() + m.group(3) if m else ""
-
-
 def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str, seen: dict = None) -> dict:
     """이 파일(크기+SHA)의 이 열에서 이 항목으로 검출된 것 모두 오탐(file_cols) 또는 맞음(ok_file_cols) — 규칙 한 줄 (D-201).
     같은 열의 반대 판단(열·위치 단위)은 지운다. 다른 열·다른 항목은 그대로."""
@@ -526,7 +535,8 @@ def _file_col_rule(path: str, type_id: str, col: str, reason: str, kind: str, se
         d = _begin()
         for k in (kind, other):
             d[k] = [x for x in d[k] if not (same(x) and x["col"] == col)]
-        d[other_loc] = [x for x in d[other_loc] if not (same(x) and col_key(x["location"]) == col)]
+        for k in (other_loc, "no_locations"):
+            d[k] = [x for x in d[k] if not (same(x) and col_key(x["location"]) == col)]
         d[kind].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "col": col, "reason": reason,
                         "at": _now(), "user": _user()})
         _history(d, "fp_file_col" if kind == "file_cols" else "ok_file_col", path,
@@ -545,7 +555,7 @@ def confirm_file_col(path: str, type_id: str, col: str, reason: str = "", seen: 
 
 # ------------------------------------------------------------------ 되돌리기 (D-201)
 _RULE_KINDS = ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types",
-               "file_cols", "ok_file_cols")
+               "file_cols", "ok_file_cols", "no_locations")
 
 
 def snapshot() -> dict:
@@ -583,6 +593,8 @@ def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str =
     with _lock:
         d = load()
         d["ok_values"] = [x for x in d["ok_values"] if x["hash"] != vh]
+        for k in ("ok_locations", "no_locations"):               # 이 값에 자리마다 한 다른 답도 새 답으로 (D-257)
+            d[k] = [x for x in d[k] if x.get("vh") != vh]
         if not any(x["hash"] == vh for x in d["values"]):
             d["values"].append({"hash": vh, "type_id": type_id, "masked": masked, "reason": reason, "at": _now(),
                                 "user": _user(), "first_path": path})
@@ -592,25 +604,7 @@ def mark_value(vh: str, type_id: str, masked: str, path: str = "", reason: str =
 
 
 def confirm_locations(path: str, items: list, reason: str = "", seen: dict = None) -> dict:
-    """사람 검토: 이 파일의 여러 위치가 개인정보가 맞음 — 지문 계산·저장·이력 한 번 (D-127). 같은 자리의 '오탐(이 위치)'은 지운다."""
-    if not items:
-        return {"ok": True}
-    size, sha = _seen_sha(path, seen)
-    with _lock:
-        d = _begin()
-        for type_id, location, masked in items:
-            same = _same_loc(sha, type_id, location)
-            d["locations"] = [x for x in d["locations"] if not same(x)]
-            if not any(same(x) for x in d["ok_locations"]):
-                d["ok_locations"].append({"sha": sha, "size": size, "path": path, "type_id": type_id, "location": location,
-                                          "masked": masked, "reason": reason, "at": _now(), "user": _user()})
-        by_type: dict = {}
-        for t, loc, m in items:
-            by_type.setdefault(t, []).append((loc, m))
-        for t, its in by_type.items():
-            _history(d, "ok_location", path, detail=_loc_detail(t, its, reason), of=(size, sha))
-        save(d)
-    return {"ok": True}
+    return answer_locations(path, items, "ok", reason, seen)
 
 
 def confirm_location(path: str, type_id: str, location: str, masked: str, reason: str = "", seen: dict = None) -> dict:
@@ -626,6 +620,8 @@ def confirm_value(vh: str, type_id: str, masked: str, path: str = "", reason: st
     with _lock:
         d = load()
         d["values"] = [x for x in d["values"] if x["hash"] != vh]
+        for k in ("locations", "no_locations"):
+            d[k] = [x for x in d[k] if x.get("vh") != vh]
         if not any(x["hash"] == vh for x in d["ok_values"]):
             d["ok_values"].append({"hash": vh, "type_id": type_id, "masked": masked, "reason": reason, "at": _now(),
                                    "user": _user(), "first_path": path})
@@ -646,8 +642,9 @@ def confirm_file(path: str, reason: str = "", seen: dict = None) -> dict:
     return {"ok": True}
 
 
-def remove_exception(kind: str, ident: str) -> dict:
-    """kind: files(sha) / locations(sha|type|location) / values(hash) / file_types(sha|type) — ok_ 붙은 것도 같음"""
+def remove_exception(kind: str, ident: str, vh: str = None) -> dict:
+    """kind: files(sha) / locations(sha|type|location) / values(hash) / file_types(sha|type) — ok_ 붙은 것도 같음.
+    vh: 위치 단위에서 그 자리의 그 값에 한 답만 (None 이면 그 자리의 답 모두)"""
     with _lock:
         d = _begin()
         before = len(d[kind])
@@ -668,7 +665,8 @@ def remove_exception(kind: str, ident: str) -> dict:
             d[kind] = [x for x in d[kind] if not (x["sha"] == sha and x["type_id"] == type_id)]
         else:
             sha, type_id, location = ident.split("|", 2)
-            match = lambda x: x["sha"] == sha and x["type_id"] == type_id and x["location"] == location  # noqa: E731
+            match = lambda x: (x["sha"] == sha and x["type_id"] == type_id and x["location"] == location  # noqa: E731
+                               and (vh is None or x.get("vh", "") == vh))
             gone = [x for x in d[kind] if match(x)]
             d[kind] = [x for x in d[kind] if not match(x)]
         ok_kind = kind.startswith("ok_")
@@ -683,7 +681,7 @@ def remove_exception(kind: str, ident: str) -> dict:
 
 # ------------------------------------------------------------------ 완전 삭제한 파일의 기록 지우기 (D-240)
 _FILE_RULES = tuple(k for k in _RULE_KINDS if k not in ("values", "ok_values"))
-_SHOWS_VALUE = {"fp_location", "ok_location", "fp_value", "ok_value", "unexcept", "unconfirm", "undo"}   # 이력에 가린 값을 적는 것
+_SHOWS_VALUE = {"fp_location", "ok_location", "no_location", "fp_value", "ok_value", "unexcept", "unconfirm", "undo"}   # 이력에 가린 값을 적는 것
 WIPED_NOTE = "(파일을 완전 삭제할 때 가린 값과 위치를 지움)"
 
 
