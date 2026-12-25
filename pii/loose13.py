@@ -6,7 +6,11 @@
 
 - 주민·외국인이라는 표지가 붙은 값, 붙임표로 쓴 값은 이 판단에 넣지 않는다(등급을 바꾸지 않음).
 - 2020년 10월 이후 출생 모양은 검증번호가 없는 새 체계라 세는 데 넣지 않는다.
-- 지우지 않는다. '확실'·'가능성 높음'을 '의심'으로 낮추고 근거에 까닭과 개수를 적는다.
+- 흔한 이름이 함께 적힌 줄(행)은 따로도 센다. 진짜 명단이 다른 숫자와 한 파일이나 한 열에 섞여 있어도 명단은 명단으로 남고,
+  명단을 뺀 나머지끼리 다시 견준다 (D-251).
+- 등급만 낮춘다('확실'·'가능성 높음' → '의심'). 근거에 까닭과 개수를 적는다. 빼는 것은 하나뿐 — 표지가 없고 검증번호까지 틀려서 바로
+  뺄 값(D-210·D-244)인데 쪽에 '신분'·'생년월일' 같은 넓은 말이 있어 남겨 둔 것이, 세어 보니 명단이 아닐 때 (D-251).
+  '외국인'이 적힌 쪽의 외국인등록번호 꼴은 빼지 않는다 — 요즘 발급하는 번호에 검증번호가 있는지 공식 자료로 확인하지 못했다 (PLAN T-07).
 
 파일을 나눠 검사하거나(partscan) 멈췄다 이어서 검사해도 결과가 같도록, 순서와 관계없이 더할 수 있는 값만 들고 있다.
 들고 있는 것은 값 지문(HMAC)과 개수뿐이고 원래 값은 없다."""
@@ -16,8 +20,11 @@ from typing import Callable, Optional
 
 LIST_MIN, LIST_SHARE = 3, 0.8        # 서로 다른 번호가 이만큼 이상이고 이 비율 이상 맞으면 주민등록번호 명단으로 봄 (우연이면 셋 다 맞을 확률이 0.001 쯤)
 OFF_MIN, OFF_SHARE = 10, 0.3         # 이만큼 이상인데 맞는 것이 이 비율 이하면 명단이 아님 (우연히 맞는 비율은 0.1 쯤)
+OUT_SHARE = 0.5                      # 셋 이상인데 맞는 것이 절반 이하면 진짜 명단에 섞인 오타로 볼 수 없음 (명단이면 거의 다 맞음)
 SAMPLE = 1000                        # 묶음마다 들고 있는 서로 다른 번호의 수 — 넘으면 지문이 작은 것부터 (순서와 관계없이 같은 표본)
 
+BARE13 = "붙임표·표지 없이 적은 13자리"
+BARE_DROP = "표지·붙임표 없는 13자리 + 검증번호 불일치"          # 결과의 '뺀 후보' 사유
 ALONE = "6자리와 7자리가 떨어져 있고 주민·외국인등록번호라는 표지가 없음 — 날짜와 금액일 수 있음"
 
 
@@ -25,10 +32,26 @@ def _least(v: dict) -> dict:
     return v if len(v) <= SAMPLE else {k: v[k] for k in sorted(v)[:SAMPLE]}
 
 
+def _is_list(v: dict) -> bool:
+    """서로 다른 번호가 셋 이상이고 거의 다 맞음 — 주민등록번호 명단"""
+    return len(v) >= LIST_MIN and sum(v.values()) >= LIST_SHARE * len(v)
+
+
+def _union(vs) -> dict:
+    out: dict = {}
+    for v in vs:
+        out.update(v)
+    return _least(out)
+
+
 class Loose13:
     def __init__(self, keep_suspect: bool = True):
         self.keep = keep_suspect           # 설정의 최소 등급이 '의심'보다 높으면 낮춘 것은 결과에서 뺌
-        self.groups: dict = {}             # 꼴|열 → {"v": {지문: 맞음}, "c": {"항목|갈래|등급|사람 답": 건수}, "r": {"항목|갈래": 표의 행 수}}
+        # 묶음 이름 '꼴·쪽의 말·이름|열' → {"v": {지문: 맞음}, "c": {"항목|갈래|등급|사람 답": 건수}, "r": {"항목|갈래": 표의 행 수}}
+        # 꼴 s 떨어져 있음·b 붙어 있음 / + 쪽에 번호의 이름이 적힘 / n 같은 줄에 흔한 이름이 있음
+        # 갈래 A 떨어져 있고 표지가 전혀 없음 — 명단이라는 증거가 없으면 '의심'까지 / B 명단이 아니라고 드러날 때만 낮춤 /
+        #      a·b 그 가운데 검증번호까지 틀려서(BARE13) 명단이 아니면 뺄 수 있는 것
+        self.groups: dict = {}
 
     def _group(self, key: str) -> dict:
         g = self.groups.get(key)
@@ -37,17 +60,20 @@ class Loose13:
         return g
 
     # ---------------------------------------------------------------- 세기
-    def see(self, det, seg, talk: bool, at: int, found: list) -> None:
+    def see(self, det, seg, talk: int, at: int, found: list) -> None:
         """한 단위(줄·행)에서 나온 표지·붙임표 없는 13자리(det.loose)를 세고, 검출에 묶음 이름을 단다.
-        talk: 같은 쪽 앞쪽에 '주민등록번호·생년월일' 같은 말이 있음 — 한글·PDF 표는 열 제목이 값과 이어지지 않는다 (D-210).
-        그런 쪽의 번호는 다른 쪽의 번호와 섞어 세지 않는다."""
+        talk: 같은 쪽 앞쪽에 적힌 말(detectors.id_talk) — 한글·PDF 표는 열 제목이 값과 이어지지 않는다 (D-210). '주민등록번호' 같은 번호의
+        이름이 있는 쪽의 번호는 다른 쪽의 번호와 섞어 세지 않는다. '외국인'·'생년월일' 같은 넓은 말은 흔해서 그렇게 하지 않는다 (D-251)."""
+        from .detectors import TALK_FOREIGN, TALK_NAME, has_common_name
         ours = {(f.start, f.end): f for f in found if f.type_id in ("rrn", "frn")}
+        named = bool(talk & TALK_NAME)
+        head = ("+" if named else "") + ("n" if has_common_name(seg.text) else "")
         for (s, e), (tid, spaced, expect, ok, word) in det.loose.items():
             col = ""
             if seg.cells:
                 from .actions import col_key
                 col = col_key(seg.locate(s, e)[0])
-            key = ("s" if spaced else "b") + ("+|" if talk else "|") + col
+            key = f"{'s' if spaced else 'b'}{head}|{col}"
             g, f = self._group(key), ours.get((s, e))
             if expect:
                 v = g["v"]
@@ -55,8 +81,10 @@ class Loose13:
                 if len(v) > 2 * SAMPLE:
                     g["v"] = _least(v)
             if f is not None:
-                # 갈래 A: 떨어져 있고 표지가 전혀 없음 — 명단이라는 증거가 없으면 '의심'까지. B: 명단이 아니라고 드러날 때만 낮춤
-                f.group = ("A" if spaced and not word and not talk else "B") + key
+                kind = "A" if spaced and not word and not named else "B"
+                if BARE13 in f.evidence and not named and not (tid == "frn" and talk & TALK_FOREIGN):
+                    kind = kind.lower()
+                f.group = kind + key
 
     def count(self, f) -> None:
         """건수에 넣은 검출 하나."""
@@ -94,30 +122,28 @@ class Loose13:
         groups, self.groups = self.groups, {}
         if not groups:
             return None
-        off, alone = {}, set()
+        off, alone, out = self._judge(groups)
         for key, g in groups.items():
-            v = _least(g["v"])
-            n, k = len(v), sum(v.values())
-            if n >= OFF_MIN and k <= OFF_SHARE * n:
-                off[key] = f"표지 없이 적힌 같은 꼴 번호 {n:,}개 가운데 {k:,}개만 검증번호가 맞음 — 날짜와 금액이나 일련번호일 수 있음"
-            elif key[0] == "s" and not (n >= LIST_MIN and k >= LIST_SHARE * n):
-                alone.add(key)
             for name, c in g["c"].items():
                 tid, kind, grade, answered = name.split("|")
-                if grade == "suspect" or not (key in off or (kind == "A" and key in alone)):
+                gone = kind in "ab" and key in out and not answered
+                if not gone and (grade == "suspect" or not (key in off or (kind in "Aa" and key in alone))):
                     continue
                 res["grade_counts"][grade] -= c
-                if self.keep or answered:                         # 사람이 '개인정보 맞음'으로 답한 줄은 결과에서 빼지 않음
+                if not gone and (self.keep or answered):          # 사람이 '개인정보 맞음'으로 답한 줄은 결과에서 빼지 않음
                     res["grade_counts"]["suspect"] += c
-                else:
-                    res["a_count"] -= c
-                    res["counts"][tid] -= c
-                    if not res["counts"][tid]:
-                        del res["counts"][tid]
+                    continue
+                res["a_count"] -= c
+                res["counts"][tid] -= c
+                if not res["counts"][tid]:
+                    del res["counts"][tid]
+                if gone:
+                    dd = res.setdefault("dropped", {})
+                    dd[BARE_DROP] = dd.get(BARE_DROP, 0) + c
             for name, c in (g["r"] if rows_by_type is not None else {}).items():
                 tid, kind = name.split("|")
-                # 명단이 아니라고 드러난 묶음(과 최소 등급 때문에 결과에서 빠지는 것)은 '개인정보파일 가능성' 행 수에서도 뺌
-                if key in off or (not self.keep and kind == "A" and key in alone):
+                # 명단이 아니라고 드러난 묶음(과 결과에서 빠지는 것)은 '개인정보파일 가능성' 행 수에서도 뺌
+                if key in off or (kind in "ab" and key in out) or (not self.keep and kind == "A" and key in alone):
                     rows_by_type[tid] = rows_by_type.get(tid, 0) - c
         keep = self.keep
 
@@ -127,7 +153,9 @@ class Loose13:
                 return row
             row = {k: v for k, v in row.items() if k != "_l"}    # 새 사전 — 이어서 검사용으로 남긴 줄을 바꾸지 않게
             key = mark[1:]
-            why = off.get(key) or (ALONE if mark[0] == "A" and key in alone else None)
+            if mark[0] in "ab" and key in out and not row.get("ok") and not row.get("fp"):
+                return None
+            why = off.get(key) or (ALONE if mark[0] in "Aa" and key in alone else None)
             if why:
                 if row["grade"] != "suspect":
                     if not keep and not row.get("ok") and not row.get("fp"):
@@ -136,3 +164,28 @@ class Loose13:
                 row["evidence"] = list(row["evidence"]) + [why]
             return row
         return fix
+
+    @staticmethod
+    def _judge(groups: dict) -> tuple:
+        """(명단이 아니라고 드러난 묶음 → 근거, 명단이라는 증거가 없는 떨어진 꼴의 묶음, 검증번호까지 틀린 값을 뺄 묶음).
+        이름이 함께 적힌 줄의 묶음과 나머지는 먼저 합쳐 보고, 합쳐서 명단이 아니면 그 가운데 저 혼자 명단인 것을 뺀 나머지로 정한다 (D-251)."""
+        off, alone, out, same = {}, set(), set(), {}
+        for key in groups:
+            head, col = key.split("|", 1)
+            same.setdefault((head.rstrip("n"), col), []).append(key)
+        for (head, _), keys in same.items():
+            v = _union(groups[k]["v"] for k in keys)
+            if _is_list(v):
+                continue
+            if len(keys) > 1:
+                keys = [k for k in keys if not _is_list(_least(groups[k]["v"]))]
+                v = _union(groups[k]["v"] for k in keys)
+            n, k = len(v), sum(v.values())
+            if n >= OFF_MIN and k <= OFF_SHARE * n:
+                why = f"표지 없이 적힌 같은 꼴 번호 {n:,}개 가운데 {k:,}개만 검증번호가 맞음 — 날짜와 금액이나 일련번호일 수 있음"
+                off.update(dict.fromkeys(keys, why))
+            elif head[0] == "s" and not _is_list(v):
+                alone.update(keys)
+            if "+" not in head and n >= LIST_MIN and k <= OUT_SHARE * n:
+                out.update(keys)
+        return off, alone, out

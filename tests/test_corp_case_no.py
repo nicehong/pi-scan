@@ -18,7 +18,7 @@ def scan(text, name="a.txt", **opt):
         p = os.path.join(d, name)
         with open(p, "w", encoding="utf-8") as fh:
             fh.write(text)
-        s = dict(settings.defaults(), **opt)
+        s = dict(settings.defaults(), _exceptions={"key": "5a" * 32}, **opt)      # 실제 프로그램처럼 비밀키가 있어야 같은 번호를 하나로 셈
         return collections.Counter(f["type_id"] for f in scan_file(p, s)["findings"])
 
 
