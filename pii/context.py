@@ -191,7 +191,8 @@ def apply_record_rules(findings: list[Finding], text: str, record_word: str = "�
             f.risk = CATEGORIES[f.category]["risk"]
     types = {f.type_id for f in real}
     combo = len(types) >= 2
-    idents = [f for f in real if f.category in IDENTIFIER_CATS]
+    # 표지 없이 6자리와 7자리가 떨어진 번호(갈래 A, D-241)는 날짜와 금액일 수 있어 사람의 기록이라는 근거로 쓰지 않는다 (D-242)
+    idents = [f for f in real if f.category in IDENTIFIER_CATS and f.group[:1] != "A"]
     has_name = any(f.type_id == "name" for f in real)
 
     for f in real:
