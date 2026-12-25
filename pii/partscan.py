@@ -249,7 +249,9 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
     from .detectors import TYPE_NAMES
     from .legal_basis import RISK_ORDER
-    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows, ocr_partial
+    from .loose13 import Loose13
+    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows, ocr_partial, settle_loose
+    from .settings import GRADE_ORDER
 
     def done(r):
         r["elapsed"] = round(elapsed, 3)
@@ -278,12 +280,14 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     segs = scanned = 0
     report, findings, sens, rows, ocr_failed, timeouts, off = [], [], set(), {}, None, 0, 0
     old_ver, fails, where, codes = "", 0, [], []
+    loose = Loose13(GRADE_ORDER["suspect"] >= GRADE_ORDER[settings.get("min_grade", "suspect")])      # 표지·붙임표 없는 13자리 (D-241)
     for r in parts:
         info = r["_part"]
         segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
         scanned += info["scanned"]
         report.extend(info["report"])
         findings.extend(r["findings"])
+        loose.merge(info.get("loose"))
         for t, c in (info.get("rows") or {}).items():
             rows[t] = rows.get(t, 0) + c
         timeouts += int(info.get("ocr_timeouts") or 0)
@@ -338,6 +342,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         if kind == "zip":
             res["cut_total"] = True
     res["findings"] = findings
+    settle_loose(res, loose, rows)
     need = int(settings.get("pii_file_min_rows", 10))
     hit = [t for t, n in rows.items() if n >= need]
     if hit:
