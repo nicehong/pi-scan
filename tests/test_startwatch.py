@@ -259,6 +259,7 @@ class BrowserFallback(unittest.TestCase):
         api = mock.Mock()
         api._scanner.running = False
         api._enc_running.return_value = False
+        api._tidy.running = False
         srv = mock.Mock()
         app._SEEN[0] = time.monotonic() - 10
         with self.assertLogs("pi-scan", "INFO"):
@@ -280,6 +281,7 @@ class BrowserFallback(unittest.TestCase):
         srv.shutdown.assert_not_called()
         api._scanner.running = False          # 끝나면 정리되게
         api._enc_running.return_value = False
+        api._tidy.running = False
         t.join(1)
 
     def test_ui_pings_in_browser_mode(self):

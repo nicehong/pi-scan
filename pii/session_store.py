@@ -32,7 +32,8 @@ NAME = "last_result.json.gz"
 
 # 파일 하나의 검사 결과에 영향을 주지 않는 설정 — 바뀌어도 지난 결과를 다시 쓸 수 있다
 NO_EFFECT = {"theme", "list_width", "col_widths", "allow_reveal", "workers", "keep_last_result", "reuse_unchanged",
-             "include_subfolders", "exclude_dirs"}
+             "include_subfolders", "exclude_dirs", "progress_files_open", "update_check", "update_skip",
+             "shortcuts", "open_last", "last_view"}
 
 
 def path() -> str:
@@ -169,6 +170,7 @@ def save(snapshot: dict) -> bool:
     """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79).
     이번 실행에서만 계정 잠금을 쓸 수 없으면 잠가 둔 지난 결과를 잠그지 않은 것으로 덮어쓰지 않는다 (D-250)."""
     from .compact import rows_file
+    from .review import place
     if winlock.off_for_now() and _is_locked():
         winlock.warn_once("이번 실행에서는 Windows 계정으로 잠글 수 없어 결과를 보관하지 않음 — 잠가 둔 지난 결과는 그대로 둠")
         return False
@@ -181,6 +183,8 @@ def save(snapshot: dict) -> bool:
             files = json.loads(files)
         data["files_total"] = len(files)
         data["files_found"] = sum(1 for f in files if f.get("status") in ("detected", "need_check"))
+        at = [place(f) for f in files]                         # 시작 화면에서 남은 일을 바로 알릴 수 있게 (D-258)
+        data["left"] = {"todo": at.count("todo"), "unread": at.count("unread"), "planned": sum(1 for f in files if f.get("plan"))}
         with open(_tmp(), "wb") as raw, winlock.writer(raw) as out, gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as gz:
             gz.write((_dumps(data) + "\n").encode("utf-8"))
             for i in range(0, len(files), _BATCH):
@@ -262,7 +266,7 @@ def info() -> dict:
         return {"exists": False, "locked": bool(d), "no_lock": bool(d) and winlock.off_for_now()}
     return {"exists": True, "saved_at": d.get("saved_at", 0), "targets": d.get("targets", []),
             "state": d.get("state", "done"), "app_version": d.get("app_version", ""),
-            "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0),
+            "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0), "left": d.get("left"),
             "partials": len(d.get("partials") or {})}     # 읽다 멈춘 큰 파일 수 (그 자리부터 이어서, D-109)
 
 

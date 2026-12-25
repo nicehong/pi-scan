@@ -7,6 +7,7 @@ import random
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -15,7 +16,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from pii import actions as A, locs, review as R, session_store, settings as ST, tidy as T          # noqa: E402
+from pii import actions as A, locs, review as R, scanner as SC, session_store, settings as ST, tidy as T          # noqa: E402
 from pii.scanner import Scanner                                                                    # noqa: E402
 
 NAMES = ("박서연", "최지훈", "김도윤", "이하은", "정민재", "강서준", "조예린", "윤지호", "장수아", "임건우")
@@ -579,6 +580,115 @@ class TableTest(Base):
         self.assertEqual([x["n"] for x in r["rows"]], [2, 1])
         self.ok(t.answer_row(self.at("같은값.txt"), r["rows"][0]["s"], "no", "one", True))
         self.assertEqual(self.said("같은값.txt"), "xx-")
+
+
+class ApiTest(Base):
+    """화면이 부르는 창구(app.Api)와 이어지는 곳: 이름으로 부르기, 보관, 창 닫을 때 알림, 겹치지 않게 막기."""
+
+    def setUp(self):
+        super().setUp()
+        import app
+        self.w("명단.csv", "성명,연락처\n박서연,010-2345-6789\n최지훈,010-4567-8901\n")
+        self.w("메일.txt", "문의는 abcd12@example.kr 로 보내 주세요.\n")
+        self.api = app.Api("browser")
+        self.addCleanup(self.api._shutdown)
+        self.scan()
+
+    def scan(self, **opts):
+        self.assertEqual(self.api.start_scan([self.dir], dict(ST.load(), workers=1, **opts)), {"ok": True})
+        self.api._scanner.wait()
+        self.api._flush_save()
+
+    def index(self, name):
+        return next(r["i"] for r in self.api.tidy("files")["rows"] if r["name"] == name)
+
+    def test_call_by_name(self):
+        for bad in ("_run", "reset", "sc", "changed", "__class__", None, 3):
+            self.assertIn("error", self.api.tidy(bad))
+        self.assertEqual(self.api.tidy("counts")["todo"], 2)
+        for call in (("file", 99), ("answer_file", 0, None, "ok"), ("answer_row", 0, 999, "ok", "one"), ("row", "x", 0)):      # 목록이 바뀐 뒤의 요청
+            r = self.api.tidy(*call)
+            self.assertTrue(r.get("gone"), (call, r))
+
+    def test_plan_is_saved_and_told_when_closing(self):
+        import app
+        self.assertEqual(self.api.close_warning(), "")
+        self.assertEqual(self.api.last_result_info()["left"], {"todo": 2, "unread": 0, "planned": 0})
+        self.api.tidy("decide", [self.index("명단.csv")], "del")
+        self.assertIn("실행하지 않은 파일이 1개", self.api.close_warning())
+        self.assertIn("이어서 할 수 있습니다", self.api.close_warning())
+        self.api._flush_save()
+        again = app.Api("browser")                                           # 껐다 켬
+        self.assertEqual(again.last_result_info()["left"], {"todo": 2, "unread": 0, "planned": 1})
+        self.assertTrue(again.open_last_result()["ok"])
+        self.assertEqual(again.tidy("counts")["del"], 1)
+        ST.save(dict(ST.load(), keep_last_result=False))
+        self.assertIn("닫으면 정한 것이 사라집니다", again.close_warning())
+
+    def test_nothing_starts_while_running_the_plan(self):
+        self.api.tidy("decide", [self.index("명단.csv")], "del")
+        with mock.patch.object(type(self.api._tidy), "running", True):
+            for r in (self.api.start_scan([self.dir]), self.api.resume_last(), self.api.open_last_result()):
+                self.assertIn("조치가 끝난 뒤", r["error"])
+        gate, on = threading.Event(), threading.Event()
+        real = A.wipe_file
+
+        def slow(path, **k):
+            on.set()
+            gate.wait(10)
+            return real(path, **k)
+        with mock.patch.object(A, "wipe_file", slow):
+            info = self.api.tidy("run_info")
+            self.assertTrue(self.api.tidy("run_start", info["sig"], True, True, "", "")["ok"])
+            self.assertTrue(on.wait(10))
+            self.assertIn("1개 중 0개 끝남", self.api.close_warning())
+            self.assertIn("error", self.api.act_files([0], "wipe"))
+            gate.set()
+            self.api._tidy.job["thread"].join(10)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "명단.csv")))
+        self.assertEqual(self.api.close_warning(), "")
+
+    def test_resume_keeps_the_plan(self):
+        """이어서 검사하면 정해 둔 것이 남고, 새로 검사하면 처음부터다."""
+        self.api.tidy("decide", [self.index("명단.csv")], "lock")
+        self.api._flush_save()
+        self.assertTrue(self.api.resume_last()["ok"])
+        self.api._scanner.wait()
+        self.assertEqual(self.api.tidy("counts")["lock"], 1)
+        self.scan()
+        self.assertEqual(self.api.tidy("counts")["lock"], 0)
+
+    def test_plan_made_during_a_scan_is_saved(self):
+        """검사하는 동안 끝난 파일에 정한 것도 자동 보관에 들어간다."""
+        self.api.AUTOSAVE_EVERY = .2
+        for i in range(3):
+            self.w(f"느린/{i}.txt", f"성명: 박서연, 연락처 010-2345-67{i}9\n")
+        gate = threading.Event()
+        real, sc = SC.scan_file, self.api._scanner
+
+        def slow(path, *a, **k):
+            if path.endswith("2.txt"):
+                gate.wait(20)
+            return real(path, *a, **k)
+        with mock.patch.object(SC, "scan_file", slow):
+            self.assertEqual(self.api.start_scan([self.dir], dict(ST.load(), workers=1, reuse_unchanged=False)), {"ok": True})
+            end = time.time() + 15
+            while len(sc.files) < 4 and time.time() < end:
+                time.sleep(.02)
+            time.sleep(1.5)                                                  # 파일이 끝난 것은 이미 보관함
+            self.assertTrue(self.api.tidy("decide", [self.index("명단.csv")], "del")["ok"])
+            while (self.api.last_result_info().get("left") or {}).get("planned") != 1 and time.time() < end:
+                time.sleep(.1)
+            self.assertEqual(self.api.last_result_info()["left"]["planned"], 1)
+            gate.set()
+            sc.wait()
+        self.assertEqual(self.api.tidy("counts")["del"], 1)
+
+    def test_known_places(self):
+        import app
+        os.makedirs(os.path.join(self.dir, "Desktop"))
+        with mock.patch.dict(os.environ, {"HOME": self.dir, "USERPROFILE": self.dir}), mock.patch.object(app, "_win_known_folder", lambda g: "", create=True):
+            self.assertEqual([p["name"] for p in self.api.known_places()], ["바탕 화면"])
 
 
 class BatchTest(Base):

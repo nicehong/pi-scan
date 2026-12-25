@@ -33,6 +33,7 @@ from pii.scanner import Scanner  # noqa: E402
 from pii import update as upd  # noqa: E402
 from pii import startwatch  # noqa: E402
 from pii import actions as _actions  # noqa: E402
+from pii.tidy import Tidy  # noqa: E402
 import logging  # noqa: E402
 
 log = logging.getLogger("pi-scan")
@@ -116,12 +117,32 @@ def _cleanup_temp():
         log.warning("temp cleanup failed", exc_info=True)
 
 
+KNOWN_FOLDERS = (("다운로드", "Downloads", "374DE290-123F-4565-9164-39C4925E467B"), ("바탕 화면", "Desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
+                 ("문서", "Documents", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"))
+
+
+def _win_known_folder(guid: str) -> str:
+    """Windows 가 알려 주는 폴더의 실제 위치 — OneDrive 나 다른 드라이브로 옮겨 쓰는 PC가 많다. 알 수 없으면 빈 글자."""
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+    fn, free = ctypes.windll.shell32.SHGetKnownFolderPath, ctypes.windll.ole32.CoTaskMemFree
+    fn.argtypes = [ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    free.argtypes, free.restype = [ctypes.c_void_p], None
+    p = ctypes.c_void_p()
+    try:
+        return ctypes.wstring_at(p) if fn(uuid.UUID(guid).bytes_le, 0, None, ctypes.byref(p)) == 0 else ""
+    finally:
+        free(p)
+
+
 class Api:
     """화면에서 부르는 함수 (pywebview js_api). 밑줄로 시작하는 이름은 화면에 노출되지 않는다."""
 
     def __init__(self, mode: str):
         self._mode = mode
         self._scanner = Scanner()
+        self._tidy = Tidy(self._scanner, self._persist)      # 목록·답·정하기·실행 (0.6.0 화면, D-258)
         self._undo: list = []                    # 되돌릴 검토 판단 (이번 실행 동안만, D-201)
         self._review_lock = threading.Lock()     # 검토 판단 하나를 '전 상태 보기 → 적기 → 바뀐 것 기록'까지 끊기지 않게 (D-204)
         self._acting = False                     # 조치하는 중 (D-204)
@@ -259,7 +280,7 @@ class Api:
             return {"error": "검사 중에는 지난 결과를 열 수 없습니다."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 열 수 있습니다."}
-        if self._acting:
+        if self._acting or self._tidy.running:
             return {"error": "조치가 끝난 뒤 열 수 있습니다."}
         self._flush_save()
         with self._store_lock:
@@ -267,6 +288,7 @@ class Api:
         if not data:
             return {"error": "보관해 둔 지난 결과가 없습니다."}
         self._scanner.restore(data)
+        self._tidy.reset()
         self._unsaved = False
         return {"ok": True, "summary": self._scanner.summary()}
 
@@ -280,6 +302,10 @@ class Api:
         if self._enc_running():
             return ("암호화 보관이 진행 중입니다. 지금 닫으면 만들던 압축 파일이 덜 만들어진 채 남거나, "
                     "원본 삭제 단계라면 일부 파일만 지워질 수 있습니다.\n\n그래도 닫을까요?")
+        if self._tidy.running:
+            s = self._tidy.run_status()
+            return (f"정한 대로 파일을 지우거나 보관하는 중입니다 ({s['total']:,}개 중 {s['k']:,}개 끝남). 닫으면 지금 하는 파일까지만 하고 멈춥니다. "
+                    "나머지 파일은 그대로 있습니다.\n\n그래도 닫을까요?")
         if self._scanner.running and self._scanner.state in ("done", "cancelled"):
             self._scanner.wait(5)          # 검사는 끝났고 마무리(결과 알림·보관 시작) 중 — 잠깐 기다림
         if self._scanner.running:
@@ -300,10 +326,15 @@ class Api:
                          bool(self._save_thread and self._save_thread.is_alive()))
                 return ("이번 검사 결과를 보관하지 못했습니다(보관 파일이 잠겨 있을 수 있음). 엑셀 등으로 저장하지 않았다면 "
                         "닫은 뒤 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
-        if self._unsaved:
+        c = self._tidy.counts()
+        n = c["del"] + c["lock"]
+        plan = f"지우거나 보관하기로 정해 두고 실행하지 않은 파일이 {n:,}개 있습니다. 파일은 아직 그대로입니다.\n" if n else ""
+        if plan and keep:
+            return plan + "정한 것은 보관되어, 다음에 켜서 지난 결과를 열면 이어서 할 수 있습니다.\n\n그래도 닫을까요?"
+        if self._unsaved or plan:
             log.info("close_warning: unsaved (keep off)")
-            return ("검사 결과를 보관하지 않도록 설정되어 있고 엑셀 등으로 저장하지도 않았습니다. "
-                    "닫으면 이번 결과를 다시 볼 수 없습니다.\n\n그래도 닫을까요?")
+            return (plan + "검사 결과를 보관하지 않도록 설정되어 있" + ("고 엑셀 등으로 저장하지도 않았습니다. 닫으면 이번 결과를 다시 볼 수 없습니다."
+                    if self._unsaved else "습니다. 닫으면 정한 것이 사라집니다.") + "\n\n그래도 닫을까요?")
         return ""
 
     def _shutdown(self):
@@ -315,6 +346,8 @@ class Api:
                 self._scanner.wait(15)       # 작업자를 끝내고 끝난 파일까지의 결과를 보관하도록 (이어서 검사, D-108)
             if self._enc_running():
                 self.cancel_encrypt()
+            if self._tidy.running:
+                self._tidy.run_stop(wait=20)     # 덮어쓰던 파일은 마저 지우고, 압축하던 파일은 원본을 그대로 둠
             self._flush_save(10.0)       # 하던 보관은 마치고 닫음(원자적 저장이라 멈춰도 앞 보관본은 그대로)
         except Exception:
             pass
@@ -443,6 +476,20 @@ class Api:
                    {"path": home, "name": "~", "label": "내 폴더", "kind": "폴더", "ready": True, "size": "", "system": False}]
         return out
 
+    def known_places(self):
+        """시작 화면에 늘 보이는 폴더: 다운로드·바탕 화면·문서."""
+        out = []
+        for name, sub, guid in KNOWN_FOLDERS:
+            p = os.path.join(os.path.expanduser("~"), sub)
+            if os.name == "nt":
+                try:
+                    p = _win_known_folder(guid) or p
+                except (OSError, AttributeError, ValueError):
+                    log.warning("폴더 위치를 알 수 없음: %s", sub)
+            if os.path.isdir(p):
+                out.append({"name": name, "path": p})
+        return out
+
     def describe_paths(self, paths):
         """끌어다 놓거나 고른 경로가 파일·폴더·드라이브 중 무엇인지 알려 준다."""
         import re as _re
@@ -465,7 +512,7 @@ class Api:
     def start_scan(self, paths, options=None):
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
-        if self._acting:
+        if self._acting or self._tidy.running:
             return {"error": "조치가 끝난 뒤 검사할 수 있습니다."}
         paths = [p for p in (paths or []) if p]
         if not paths:
@@ -490,6 +537,7 @@ class Api:
                 previous = lambda fp: snap(fp, "prev")      # noqa: E731
             compare_base = lambda: self._base_from(snap(None, "cmp"))   # noqa: E731
         self._events.clear()
+        self._tidy.reset()
         self._review_dirty.clear()                  # 새 검사가 검토 판단까지 다시 적용함 (D-201)
         self._scanner.start(paths, s, self._on_progress, self._on_done, self._on_error, previous=previous,
                             compare_base=compare_base)
@@ -505,7 +553,7 @@ class Api:
         self._autosave_now.clear()
 
         def loop(th=self._scanner.thread):
-            last, every, count, sig_saved = time.time(), self.AUTOSAVE_EVERY, -1, None
+            last, every, count, sig_saved, told = time.time(), self.AUTOSAVE_EVERY, -1, None, self._scanner.touched
             while th and th.is_alive():
                 now_flag = self._autosave_now.wait(1.0)
                 if not (th.is_alive() and self._scanner.state in ("scanning", "paused")):
@@ -516,18 +564,18 @@ class Api:
                 paused = sc.pause_event.is_set()
                 settled = paused and sc.progress()["pause_settling"] == 0
                 # 일시 중지: 바로, 그리고 읽던 파일이 모두 멈춘 뒤 끝난 파일이나 멈춘 자리가 바뀌었으면 한 번 더
-                # 평소: 30초(보관이 오래 걸리면 그 5배)마다, 새로 끝난 파일이나 멈춘 자리가 바뀌었을 때만
-                due = now_flag or (paused and sig != sig_saved) or (settled and n != count) or (
-                    time.time() - last >= every and (n != count or sig != sig_saved))
+                # 평소: 30초(보관이 오래 걸리면 그 5배)마다, 새로 끝난 파일이나 멈춘 자리가 바뀌었거나 사람이 답하거나 정했을 때만 (D-257)
+                due = now_flag or (paused and sig != sig_saved) or (settled and (n, sc.touched) != (count, told)) or (
+                    time.time() - last >= every and (n, sig, sc.touched) != (count, sig_saved, told))
                 if (n or sig) and due:
                     self._autosave_now.clear()
-                    t0 = time.time()
+                    t0, now = time.time(), sc.touched
                     with self._store_lock:
                         if th.is_alive() and sc.state in ("scanning", "paused"):
                             session_store.save(sc.snapshot())
                     took = time.time() - t0
                     every = max(self.AUTOSAVE_EVERY, took * 5)       # 결과가 아주 크면 덜 자주 (보관 1회가 수 초 걸림)
-                    last, count, sig_saved = time.time(), n, sig
+                    last, count, sig_saved, told = time.time(), n, sig, now
                 elif now_flag:
                     self._autosave_now.clear()
         threading.Thread(target=loop, daemon=True, name="pi-scan-autosave").start()
@@ -540,7 +588,7 @@ class Api:
             return {"error": "이미 검사가 진행 중입니다."}
         if self._enc_running():
             return {"error": "암호화 보관이 끝난 뒤 검사할 수 있습니다."}
-        if self._acting:
+        if self._acting or self._tidy.running:
             return {"error": "조치가 끝난 뒤 검사할 수 있습니다."}
         self._flush_save()
         h = session_store.header()
@@ -553,7 +601,8 @@ class Api:
         s["reuse_unchanged"] = not fresh
         previous = None if fresh else (lambda fp: session_store.load(compact=True, fingerprint=fp))   # noqa: E731
         self._events.clear()
-        self._scanner.start(targets, s, self._on_progress, self._on_done, self._on_error, previous=previous)
+        self._tidy.reset()
+        self._scanner.start(targets, s, self._on_progress, self._on_done, self._on_error, previous=previous, keep_marks=not fresh)
         self._start_autosave()
         return {"ok": True, "targets": targets, "missing": len(h["targets"]) - len(targets),
                 "include_subfolders": s.get("include_subfolders", True)}
@@ -710,6 +759,7 @@ class Api:
             return {"error": "저장할 검사 결과가 없습니다."}
         if self._review_dirty and not self._scanner.running:
             self._review_apply(list(self._review_dirty))     # 연속 검토 중이면 판단을 먼저 결과에 반영 (D-201)
+        self._tidy.refresh()
         name = time.strftime(f"PI-Scan_{'요약보고서' if fmt == 'pdf' else '검사결과'}_%Y%m%d_%H%M.{fmt}")
         if self._window is not None:
             r = self._window.create_file_dialog(_dialog_type("save"), save_filename=name, file_types=(EXPORT_TYPES[fmt],))
@@ -727,6 +777,22 @@ class Api:
             return {"error": str(e)}
         self._unsaved = False
         return {"ok": True, "path": out}
+
+    # ---------------------------------------------------------------- 정리하는 흐름 (D-258)
+    _TIDY = frozenset(("counts", "files", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "undo", "refresh", "check",
+                       "recheck", "table", "row", "run_info", "run_notes", "run_start", "run_status", "run_stop", "done"))
+
+    def tidy(self, what, *args):
+        """목록·파일·표를 보고, 답하고, 정하고, 되돌리고, 실행한다 — pii/tidy.py 의 함수를 이름으로 부른다."""
+        if what not in self._TIDY:
+            return {"error": "알 수 없는 요청입니다."}
+        if self._acting or self._enc_running():
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
+        try:
+            return getattr(self._tidy, what)(*args)
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            log.exception("정리 화면 요청 실패: %s", what)       # 화면을 연 뒤 새 검사로 목록이 바뀐 경우 등 (요청의 값은 적지 않음)
+            return {"error": "목록이 바뀌었습니다. 목록에서 다시 골라 주세요.", "gone": True}
 
     # ---------------------------------------------------------------- 조치·예외 (D-31)
     _CHANGED_MSG = "확인 창을 연 뒤 검사 결과가 바뀌어 아무 파일도 조치하지 않았습니다. 파일을 다시 골라 주세요."
@@ -748,7 +814,7 @@ class Api:
             return {"error": "알 수 없는 조치입니다."}
         if paths is not None and not self._confirmed(indices, paths):
             return {"error": self._CHANGED_MSG}
-        if self._acting:
+        if self._acting or self._tidy.running:
             return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         self._acting = True                                  # 조치하는 동안 새 검사가 목록을 바꾸지 못하게 (D-204)
         try:
@@ -878,7 +944,7 @@ class Api:
         """암호화 보관을 뒤에서 시작한다 (BACKLOG B-02). 진행은 get_encrypt_status로, 취소는 cancel_encrypt로.
         비밀번호는 작업이 끝나면 버리고 저장·기록하지 않는다."""
         from pii import actions as A
-        if self._acting:
+        if self._acting or self._tidy.running:
             return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         if paths is not None and not self._confirmed(indices, paths):
             return {"error": self._CHANGED_MSG}
@@ -1089,6 +1155,8 @@ class Api:
         if kind not in ("files", "locations", "values", "ok_files", "ok_locations", "ok_values", "file_types", "ok_file_types",
                         "file_cols", "ok_file_cols"):
             return {"error": "알 수 없는 예외 종류"}
+        if self._tidy.running:
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         with self._review_lock:
             try:
                 r = A.remove_exception(kind, ident)
@@ -1416,7 +1484,7 @@ def _browser_idle_exit(api, srv, idle: float = None, tick: float = 15.0):
     idle = BROWSER_IDLE if idle is None else idle
     while True:
         time.sleep(tick)
-        busy = api._scanner.running or api._enc_running()
+        busy = api._scanner.running or api._enc_running() or api._tidy.running
         if not busy and time.monotonic() - _SEEN[0] > idle:
             log.info("브라우저 화면: %d초 동안 요청이 없어 끝냄", int(idle))
             try:

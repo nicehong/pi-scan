@@ -120,8 +120,7 @@ class Group:
         self.doc, self.sheet, self.label, self.type_id, self.doubt = head
         self.n = sum(len(s) for _, s in items)
         self.sample = None
-        first = [rows[s[0]] for _, s in items]
-        self.at = (f"{self.sheet} · " if self.sheet else "") + (self.label or span([short(split(x["location"])[1]) for x in first]))
+        self.at = (f"{self.sheet} · " if self.sheet else "") + (self.label or span([short(split(rows[i]["location"])[1]) for i in sorted(i for _, s in items for i in s)]))
         self.where = (re.split(r"[\\/]| › ", self.doc)[-1] + " › " if self.doc else "") + self.at
         why = Counter(tuple(rows[i]["evidence"]) for _, s in items for i in s)
         self.why, self.why_n = why.most_common(1)[0]
@@ -327,6 +326,6 @@ def place(res: dict) -> str:
         return "fin"
     if st == "cannot":
         return "fin" if res.get("vault") else "empty" if "검사할 수 있는 파일이 없음" in (res.get("message") or "") else "unread"
-    if res["total"]:
+    if res.get("total"):
         return "todo"
     return "unread" if res.get("partial") else "fin" if res.get("fp_count") else "none"

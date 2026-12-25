@@ -890,7 +890,8 @@ class Tidy:
                 return {"error": msg}
         self.job = {"running": True, "stop": threading.Event(), "lock": threading.Lock(), "phase": "work", "total": len(L), "res": {}, "now": None, "stage": "",
                     "part": 0.0, "result": None, "shown": [f["index"] for w in ("del", "lock") for f in [f for f in L if f["plan"] == w][:SHOW]]}
-        threading.Thread(target=self._run, args=(self.job, dels, locks, bool(wipe), bool(each), password, reason), daemon=True, name="pi-scan-run").start()
+        th = self.job["thread"] = threading.Thread(target=self._run, args=(self.job, dels, locks, bool(wipe), bool(each), password, reason), daemon=True, name="pi-scan-run")
+        th.start()
         return {"ok": True, "total": len(L)}
 
     def _run(self, job, dels, locks, wipe, each, password, reason):
@@ -1040,13 +1041,15 @@ class Tidy:
             d["result"] = job["result"]
         return d
 
-    def run_stop(self) -> dict:
-        """지금 하는 파일까지만 하고 멈춘다. 압축하거나 확인하던 파일은 원본을 그대로 두고 만들던 압축 파일을 지운다."""
+    def run_stop(self, wait: float = 0) -> dict:
+        """지금 하는 파일까지만 하고 멈춘다. 압축하거나 확인하던 파일은 원본을 그대로 두고 만들던 압축 파일을 지운다. wait: 멈출 때까지 기다릴 초."""
         job = self.job
         if not job or not job["running"]:
             return {"ok": False}
         with job["lock"]:
             job["stop"].set()
+        if wait:
+            job["thread"].join(float(wait))
         return {"ok": True, "wiping": job["phase"] == "wipe"}
 
     # ------------------------------------------------------------ 마침과 보고서

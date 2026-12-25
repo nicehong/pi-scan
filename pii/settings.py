@@ -157,8 +157,11 @@ DEFAULTS = {
     "video_max_frames": 0,                # 영상 1개당 글자 인식 상한(장): 0 = 자동(영상 1시간당 600장, 최소 600장), -1 = 제한 없음 (D-116)
     "video_adaptive": True,               # 같은 장면은 간격을 늘리고 앞 화면과 같은 줄은 다시 검출하지 않음 (D-110)
     "update_check": None,                 # 새 버전 알림 (D-99): None = 아직 묻지 않음(처음 실행 때 물음), True 켬, False 끔
-    "update_skip": "",
-    "progress_files_open": False,         # 검사 중 파일별 진행 막대 펼침 — 기본은 접어 한 줄 요약 (D-100, 사용자 결정)                    # [이 버전 건너뛰기]로 고른 버전 — 그 버전은 켤 때 알리지 않음
+    "update_skip": "",                    # [이 버전 건너뛰기]로 고른 버전 — 그 버전은 켤 때 알리지 않음
+    "progress_files_open": False,         # 검사 중 파일별 진행 막대 펼침 — 기본은 접어 한 줄 요약 (D-100, 사용자 결정)
+    "shortcuts": True,                    # 정리하는 화면의 단축키: 답 O·X, 원래 값 V, 파일 정하기 1~5 (D-258)
+    "open_last": False,                   # 켜면 지난 결과를 바로 열기
+    "last_view": "list",                  # 정리하는 화면에서 마지막에 본 것: list 파일마다 / table 찾은 것 모두
 }
 
 
@@ -216,8 +219,10 @@ def normalize(s: dict | None) -> dict:
         out["list_width"] = 360
     cw = out.get("col_widths")
     out["col_widths"] = {k: max(60, min(1200, int(v))) for k, v in cw.items() if k in COL_KEYS and isinstance(v, (int, float))} if isinstance(cw, dict) else {}
-    for k in ("keep_last_result", "reuse_unchanged", "sniff_content"):
+    for k in ("keep_last_result", "reuse_unchanged", "sniff_content", "shortcuts", "open_last"):
         out[k] = bool(out[k])
+    if out["last_view"] not in ("list", "table"):
+        out["last_view"] = "list"
     if out["min_grade"] not in GRADES:
         out["min_grade"] = "suspect"
     out["enabled_types"] = [t for t in out["enabled_types"] if t in ALL_TYPES]

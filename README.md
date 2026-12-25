@@ -286,6 +286,10 @@ pii/links.py            연결 폴더(정션) 알아보기, 파일의 실제 위
 pii/labels.py           글자를 띄어 쓴 표지('성    명') 붙이기
 pii/power.py            검사 중 PC 자동 절전 늦추기 (Windows)
 pii/actions.py          조치(완전 삭제·암호화 보관·휴지통)·오탐·예외·검토 기록
+pii/answers.py          사람이 답한 것(맞음·아님·예외)을 검사 결과에 적용하는 규칙
+pii/locs.py             찾은 곳을 적은 글('위치')을 나누고 줄이기
+pii/review.py           찾은 것을 묶고, 다음에 물을 것과 짧은 근거를 고르기
+pii/tidy.py             정리하는 흐름: 목록, 답, 정하기, 되돌리기, 정한 대로 한 번에 실행
 pii/exporter.py         엑셀·CSV·JSON 저장
 pii/report.py           한 장 요약 보고서(PDF)
 pii/pdfmini.py          PDF 그리기(PDFium, 한글 글꼴 줄여 넣기)
