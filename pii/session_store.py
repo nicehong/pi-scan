@@ -2,6 +2,7 @@
 
 - 검사가 끝나거나 조치·오탐 처리로 결과가 바뀔 때마다 마지막 결과 하나만 덮어써 보관한다.
 - 결과에는 처음부터 원래 값이 없다(가린 값·값 지문(HMAC)·위치만). 예외 목록의 비밀키(_exceptions)는 빼고 저장한다.
+- 파일 전체를 Windows 로그인 계정으로 잠근다(D-240). 예전 판이 잠그지 않고 둔 것도 읽으며, 켤 때 잠근다(lock_old).
 - 설정 › 결과 기준 '지난 결과 보관'을 끄면 보관 파일을 지운다.
 - 바뀌지 않은 파일 다시 쓰기(D-60)는 이 결과와 검사 조건 지문(fingerprint)이 같을 때만 쓴다.
 - 형식 2 (D-79): 첫 줄은 머리(검사 정보·파일 수 요약), 다음 줄부터 파일 결과 하나씩. 한꺼번에 큰 글자열을 만들지 않고
@@ -9,16 +10,18 @@
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import gzip
 import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 
-from . import VERSION
+from . import VERSION, winlock
 from .settings import data_dir
 
 log = logging.getLogger("pi-scan")
@@ -98,6 +101,51 @@ def _dumps(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=jsonable)
 
 
+@contextlib.contextmanager
+def open_read():
+    """보관 파일을 글자로 읽는다 (잠근 것과 예전 판이 잠그지 않은 것 모두)."""
+    with open(path(), "rb") as raw, gzip.open(winlock.reader(raw), "rt", encoding="utf-8") as fh:
+        yield fh
+
+
+def _swap(tmp: str, dst: str):
+    """다 쓴 임시 파일을 보관 파일과 바꿔 끼운다. Windows: 방금 쓴 보관 파일을 백신·색인 등이 잠깐 잡고 있으면 '접근 거부'로
+    실패할 수 있음 → 잠깐씩 기다렸다 다시 (합계 약 3.6초, D-113)"""
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    for i in range(8):
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if i == 7:
+                raise
+            time.sleep(0.1 * (i + 1))
+
+
+def lock_old() -> bool:
+    """예전 판(0.5.49까지)이 잠그지 않고 둔 보관 파일을 Windows 계정으로 잠근다. 켤 때 한 번 부른다 (D-240)."""
+    if not winlock.available():
+        return False
+    dst = path()
+    try:
+        with open(dst, "rb") as raw:
+            if raw.read(len(winlock.HEAD)) == winlock.HEAD:
+                return False
+            raw.seek(0)
+            with open(dst + ".tmp", "wb") as new, winlock.writer(new) as out:
+                shutil.copyfileobj(raw, out, winlock.BLOCK)
+        _swap(dst + ".tmp", dst)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        log.exception("예전 지난 결과를 잠그지 못함")
+        return False
+
+
 def save(snapshot: dict) -> bool:
     """원자적으로 덮어쓴다(쓰다 멈춰도 앞의 보관본이 깨지지 않게). 검출은 칸 이름 없는 줄로 쓴다(D-79)."""
     from .compact import rows_file
@@ -110,25 +158,13 @@ def save(snapshot: dict) -> bool:
             files = json.loads(files)
         data["files_total"] = len(files)
         data["files_found"] = sum(1 for f in files if f.get("status") in ("detected", "need_check"))
-        tmp = path() + ".tmp"
-        with open(tmp, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=1, mtime=0) as gz:
+        dst = path()
+        tmp = dst + ".tmp"
+        with open(tmp, "wb") as raw, winlock.writer(raw) as out, gzip.GzipFile(fileobj=out, mode="wb", compresslevel=1, mtime=0) as gz:
             gz.write((_dumps(data) + "\n").encode("utf-8"))
             for i in range(0, len(files), _BATCH):
                 gz.write(("\n".join(_dumps(rows_file(f)) for f in files[i:i + _BATCH]) + "\n").encode("utf-8"))
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        # Windows: 방금 쓴 보관 파일을 백신·색인 등이 잠깐 잡고 있으면 바꿔 끼우기가 '접근 거부'로 실패할 수 있음
-        # → 잠깐씩 기다렸다 다시 (합계 약 3.6초, D-113)
-        for i in range(8):
-            try:
-                os.replace(tmp, path())
-                break
-            except PermissionError:
-                if i == 7:
-                    raise
-                time.sleep(0.1 * (i + 1))
+        _swap(tmp, dst)
         return True
     except (OSError, TypeError, ValueError):
         log.exception("지난 결과를 저장하지 못함")
@@ -138,7 +174,7 @@ def save(snapshot: dict) -> bool:
 def _read(header_only: bool, compact: bool, fingerprint_: str = None):
     from .compact import compact_file, unrows_file
     try:
-        with gzip.open(path(), "rt", encoding="utf-8") as fh:
+        with open_read() as fh:
             first = fh.readline()
             data = json.loads(first)
             if not isinstance(data, dict):
@@ -177,6 +213,9 @@ def _read(header_only: bool, compact: bool, fingerprint_: str = None):
             return data
     except FileNotFoundError:
         return None
+    except winlock.CannotUnlock:
+        log.warning("지난 결과를 이 Windows 계정으로 열 수 없음")
+        return {"locked": True} if header_only else None
     except (OSError, ValueError, EOFError):
         log.exception("지난 결과를 읽지 못함")
         return None
@@ -190,14 +229,15 @@ def load(compact: bool = False, fingerprint: str = None) -> dict | None:
 
 def header() -> dict | None:
     """보관본 머리(검사 대상·설정·상태) — 이어서 검사용 (D-108)."""
-    return _read(True, False)
+    d = _read(True, False)
+    return None if d and d.get("locked") else d
 
 
 def info() -> dict:
-    """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다."""
+    """시작 화면 안내용 요약 — 첫 줄(머리)만 읽는다. locked: 보관본이 있지만 이 Windows 계정으로 열 수 없음 (D-240)."""
     d = _read(True, False)
-    if not d:
-        return {"exists": False}
+    if not d or d.get("locked"):
+        return {"exists": False, "locked": bool(d)}
     return {"exists": True, "saved_at": d.get("saved_at", 0), "targets": d.get("targets", []),
             "state": d.get("state", "done"), "app_version": d.get("app_version", ""),
             "files_total": d.get("files_total", 0), "files_found": d.get("files_found", 0),

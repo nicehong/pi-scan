@@ -107,7 +107,7 @@ class StoreTest(unittest.TestCase):
         self.assertIsInstance(c["files"][2]["findings"][0], CFinding)
         self.assertIsNone(session_store.load(fingerprint="다른 조건"))
         self.assertEqual(len(session_store.load(fingerprint="fp1")["files"]), 4001)
-        with gzip.open(session_store.path(), "rt", encoding="utf-8") as fh:
+        with session_store.open_read() as fh:
             self.assertEqual(json.loads(fh.readline())["format"], 2)
 
     def test_reads_format_1(self):
@@ -122,7 +122,7 @@ class StoreTest(unittest.TestCase):
 
     def test_truncated_store_is_ignored(self):
         session_store.save(self.snap(10))
-        with gzip.open(session_store.path(), "rt", encoding="utf-8") as fh:
+        with session_store.open_read() as fh:
             lines = fh.read().splitlines()
         with gzip.open(session_store.path(), "wt", encoding="utf-8") as fh:
             fh.write("\n".join(lines[:5]) + "\n")

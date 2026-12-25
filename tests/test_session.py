@@ -1,7 +1,6 @@
 """지난 결과 보관(D-59)·바뀌지 않은 파일 다시 쓰기(D-60)·닫기 확인. 합성 값만."""
 from __future__ import annotations
 
-import gzip
 import os
 import shutil
 import sys
@@ -62,7 +61,7 @@ class SessionTest(unittest.TestCase):
         s = self.scan(api)
         self.assertEqual(s["files_detected"], 2)
         self.assertTrue(os.path.exists(session_store.path()))
-        with gzip.open(session_store.path(), "rt", encoding="utf-8") as fh:
+        with session_store.open_read() as fh:
             text = fh.read()
         for raw in RAW:
             self.assertNotIn(raw, text)                    # 원래 값은 넣지 않음
