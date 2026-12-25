@@ -192,15 +192,15 @@ def _detector(settings: dict):
 
 
 class _Sha:
-    """예외 대조에 필요할 때만 파일 지문(SHA-256)을 한 번 계산한다."""
+    """예외 대조에 필요할 때만 파일 지문(내용의 SHA-256 을 비밀키로 한 번 더 계산한 것, D-250)을 한 번 계산한다."""
 
-    def __init__(self, path):
-        self.path, self.value = path, None
+    def __init__(self, path, key=""):
+        self.path, self.key, self.value = path, key, None
 
     def get(self):
         if self.value is None:
-            from .actions import file_sha256
-            self.value = file_sha256(self.path)
+            from .actions import file_mac, file_sha256
+            self.value = file_mac(bytes.fromhex(self.key), file_sha256(self.path))
         return self.value
 
 
@@ -269,7 +269,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
            "masked_count": 0, "sensitive": [], "max_risk": "", "a_count": 0, "protected": False, "fp_count": 0, "ok_count": 0,
            "fp_types": {}}
     exc = settings.get("_exceptions") or {}
-    sha = _Sha(long_path(path))
+    sha = _Sha(long_path(path), exc.get("key", ""))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
     zip_report: list = []                                # 압축·메일 안에서 건너뛴 파일 [(이름, 사유)]
     spoof_dir = None

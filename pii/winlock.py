@@ -66,6 +66,18 @@ def available() -> bool:
         return False
 
 
+def off_for_now() -> bool:
+    """Windows 인데 이번 실행에서만 잠금을 쓸 수 없음(암호 없이 도는 예약 작업 등) — 잠가 둔 것은 다음에 다시 열리므로
+    못 여는 것으로 치워 두거나 덮어쓰지 않는다 (D-250)."""
+    return os.name == "nt" and not available()
+
+
+@functools.lru_cache(maxsize=None)
+def warn_once(msg: str):
+    """계정 잠금을 쓸 수 없는 실행에서 같은 경고가 로그에 되풀이되지 않게 한 번만 적는다."""
+    log.warning(msg)
+
+
 class _Locker(io.RawIOBase):
     """쓰는 내용을 토막마다 잠가 raw 에 적는다."""
 
