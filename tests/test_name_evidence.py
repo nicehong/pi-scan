@@ -76,10 +76,13 @@ class OrdinaryWords(unittest.TestCase):
         for w in d._NOT_NAME:                               # 이름일 수 없는 일상 낱말
             self.assertTrue(plain_word(w), w)
             self.assertFalse(near_name_ok(w), w)
-            # 흔한 성 + 이름 목록의 이름과 같은 말은 '~'를 붙여 '성명:' 뒤에서는 이름으로 둔다 ('공석중'·'공동명'은 빈자리·명의 표시)
-            alike = len(w) == 3 and w[0] in d._COMMON_SURNAMES and w[1:] in d._COMMON_GIVEN and w not in ("공석중", "공동명")
-            self.assertEqual(alike, w in d._WORD_NAMES, w)
-            self.assertEqual(is_korean_name(w), w in d._WORD_NAMES, w)
+            # 흔한 성 + 이름 목록의 이름과 같은 말은 '~'를 붙여 '성명:' 뒤에서는 이름으로 둔다 ('공석중'은 빈자리 표시).
+            # 덜 흔한 이름과 같거나('구소유'·'전용석') 성이 드문 말('국정원')은 읽어 보고 정한다 (D-252)
+            alike = len(w) == 3 and w[0] in d._COMMON_SURNAMES and w[1:] in d._COMMON_GIVEN and w != "공석중"
+            marked = w in d._WORD_NAMES | d._LABEL_ONLY
+            self.assertTrue(marked if alike else w not in d._WORD_NAMES or w[1:] in d._LESS_GIVEN | d._COMMON_GIVEN, w)
+            self.assertEqual(is_korean_name(w), marked, w)
+        self.assertFalse(d._WORD_NAMES & d._LABEL_ONLY)
         elsewhere = d._ADJ_STOP | d._DONG_NAMES | d._CITY_NAMES
         for w in d._COMMON_GIVEN_NOT:                       # 성 + 목록의 이름이지만 보통 낱말 — 여기서 빼면 목록의 이름이 되는 것만
             self.assertTrue(w[0] in d._COMMON_SURNAMES and w not in elsewhere and not d._known_word(w), w)
@@ -103,7 +106,7 @@ class OrdinaryWords(unittest.TestCase):
             self.assertTrue(len(w) == 2 and w[0] in d._COMMON_SURNAMES and w not in d.COMMON2 and w not in d.LAW_WORDS, w)
         for n in ("김경은", "박강호", "최경혜", "남궁경은"):
             self.assertTrue(common_name(n), n)
-            for t in (f"{n} 드림. 자세한 내용은 {T}", f"{n} 드림. 자세한 내용은 {E}"):
+            for t in (f"{n} 원아. 자세한 내용은 {T}", f"{n} 원아. 자세한 내용은 {E}"):
                 self.assertEqual([f.grade for f in Detector().scan(t) if f.type_id in ("tel", "email")], ["likely"], t)
         for w in ("유명인", "우주인", "안경은", "배경은", "신경은", "전기인", "한명은", "송나라", "손재주", "이경우"):
             self.assertFalse(common_name(w), w)
@@ -210,13 +213,14 @@ class MissedNames(unittest.TestCase):
             self.assertIsNone(grade("name", t), t)
 
     def test_word_that_is_also_a_name(self):
-        """'주문수'·'방정식'은 낱말이지만 사람 이름이기도 함 — 표지·직위가 붙었거나 번호가 바로 이어질 때만 이름"""
+        """'주문수'·'방정식'은 낱말이지만 사람 이름이기도 함 — 표지·직위가 붙었을 때 이름, 번호가 바로 이어질 뿐이면 '의심'"""
         self.assertGreater(len(d._WORD_NAMES), 50)
         for w in ("주문수", "방정식", "노숙자", "공지용"):
             for t in (f"성명: {w}", f"담당자: {w}", f"담당 {w} 과장", f"이름은 {w}입니다", f"성명 {w} {M}"):
                 self.assertEqual(grade("name", t), "likely", t)
-            for t in (f"{w} {T}", f"{w}({T})", f"{w} 과장 {T}"):
-                self.assertEqual(grade("tel", t), "likely", t)
+            self.assertEqual(grade("tel", f"{w} 과장 {T}"), "likely", w)
+            for t in (f"{w} {T}", f"{w}({T})"):                              # 번호가 바로 이어질 뿐이면 어느 쪽인지 알 수 없음 (D-252)
+                self.assertEqual(grade("tel", t), "suspect", t)
             self.assertEqual(grade("name", f"{w} {M}"), "suspect")
             for t in (f"{w} 지원 안내 {T}", f"이번 달 {w} 정리 {T}", f"{w} 10개, 문의 {T}", f"{w} 전화 상담 {T}"):
                 self.assertIsNone(grade("name", t), t)

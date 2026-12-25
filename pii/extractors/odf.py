@@ -10,7 +10,7 @@ from __future__ import annotations
 import zipfile
 import xml.etree.ElementTree as ET
 
-from .base import CannotScan, Segment, build_row, source
+from .base import CannotScan, Segment, build_row, norm_header, source
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -132,7 +132,7 @@ def extract_odt(path: str, settings: dict):
                         r += 1
                         cells = [_cell_text(c) for c in row if c.tag in (TB + "table-cell", TB + "covered-table-cell")]
                         if r == 1:
-                            headers = [c.strip() for c in cells]
+                            headers = [norm_header(c) for c in cells]
                         if not any(c.strip() for c in cells):
                             continue
                         sufs = [f"표 {tbl}의 {r}행 {i + 1}열" for i in range(len(cells))]

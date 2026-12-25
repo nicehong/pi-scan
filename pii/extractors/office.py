@@ -6,7 +6,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 from ..detectors import example_heading
-from .base import CannotScan, Segment, build_row, is_ole, source
+from .base import CannotScan, Segment, build_row, is_ole, norm_header, source
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -113,7 +113,7 @@ def extract_docx(path: str, settings: dict):
                     vals = [_w_text_pages(tc, state)[0] for tc in tr.findall(W + "tc")]
                     row_marks = est.table_row(vals) if est is not None else [(0, row_page)]
                     if rno == 1:
-                        headers = [v.strip() for v in vals]
+                        headers = [norm_header(v) for v in vals]
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
                     sufs = [f"의 {rno}행 {i + 1}열" for i in range(len(vals))]
                     text, cells = build_row(vals, sufs, hdrs)
@@ -164,7 +164,7 @@ def extract_pptx(path: str, settings: dict):
                 for rno, tr in enumerate(tbl.findall(A + "tr"), 1):
                     vals = [_a_text(tc) for tc in tr.findall(A + "tc")]
                     if rno == 1:
-                        headers = [v.strip() for v in vals]
+                        headers = [norm_header(v) for v in vals]
                     hdrs = ["" if rno == 1 else (headers[i] if i < len(headers) else "") for i in range(len(vals))]
                     text, cells = build_row(vals, [""] * len(vals), hdrs)
                     if text.strip():
