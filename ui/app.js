@@ -1464,7 +1464,8 @@ async function renderFilePane(index) {
   const head = `<div class="pane-head"><div class="ttl">
       <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
       <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div>
-      ${f.real_path ? `<div class="path" title="고른 폴더 안의 연결 폴더를 따라가 찾은 파일입니다. 조치하면 실제 위치의 파일이 바뀝니다">실제 위치: ${esc(f.real_path)}</div>` : ""}</div>
+      ${f.real_path ? `<div class="path" title="고른 폴더 안의 연결 폴더를 따라가 찾은 파일입니다. 조치하면 실제 위치의 파일이 바뀝니다">실제 위치: ${esc(f.real_path)}</div>` : ""}
+      ${f.pieces ? `<div class="path" title="같은 폴더의 나머지 조각까지 이어 읽었습니다. 조치하면 이 조각만 처리되고 나머지 조각은 남습니다">여러 조각으로 나눈 압축 — 조각 ${fmt(f.pieces)}개를 함께 검사함</div>` : ""}</div>
       ${f.total && !S.scanning ? `<button class="btn" id="btnReview" title="한 건씩 보며 글쇠로 맞음·오탐을 고릅니다 (O 맞음 · X 오탐 · ↓ 건너뛰기 · Ctrl+Z 되돌리기)">연속 검토</button>` : ""}
       <button class="btn" data-open="${esc(f.path)}">파일 열기</button>
       <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button>
@@ -1705,10 +1706,12 @@ async function pathKinds(files) {
   return kinds;
 }
 // 연결 폴더로 이어진 곳의 파일은 고른 폴더 밖에 있을 수 있다 — 어디의 파일이 처리되는지 누르기 전에 알린다 (D-247)
+// 조각으로 나눈 압축은 고른 조각만 처리된다 — 나머지 조각에도 내용이 들어 있음을 함께 알린다 (D-254)
 const DOES = { wipe: "지워집니다", recycle: "휴지통으로 갑니다", encrypt: "암호 압축 파일로 바뀝니다" };
 function linkedNote(list, what) {
-  const n = list.filter((f) => f.real_path).length;
-  return n ? `<b>파일 ${fmt(n)}개는 연결 폴더로 이어진 다른 곳에 있습니다.</b> 목록에 적은 실제 위치의 파일이 ${DOES[what]}.` : "";
+  const n = list.filter((f) => f.real_path).length, parts = list.filter((f) => f.pieces).length;
+  return [n ? `<b>파일 ${fmt(n)}개는 연결 폴더로 이어진 다른 곳에 있습니다.</b> 목록에 적은 실제 위치의 파일이 ${DOES[what]}.` : "",
+    parts ? `<b>파일 ${fmt(parts)}개는 여러 조각으로 나눈 압축입니다.</b> 고른 조각만 ${DOES[what]}. 같은 폴더의 나머지 조각에도 내용이 들어 있으니 함께 정리하세요.` : ""].filter(Boolean).join("<br>");
 }
 // 고른 이름만 없어지고 내용은 다른 파일에 남는 것을 누르기 전에 알린다 (D-239)
 function sharedNote(list, kinds) {

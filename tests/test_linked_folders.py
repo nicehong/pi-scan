@@ -161,14 +161,29 @@ class ListOnceTest(Base):
         self.assertEqual(self.sc._real[os.path.join(j, "먼", "2.txt")], os.path.join(far, "2.txt"))
 
     def test_chosen_folders_that_are_the_same(self):
-        """연결 폴더와 원래 폴더를 함께 골라도 차례와 관계없이 원래 경로로 한 번. 연결 폴더만 골랐으면 고른 이름 그대로."""
+        """연결 폴더와 원래 폴더를 함께 골라도 차례와 관계없이 원래 경로로 한 번. 연결 폴더만 골랐으면 고른 이름으로, 실제 위치를 함께 (D-254)."""
         a = self.put("a.txt", base=self.out)
         j = self.join(self.out, "연결", base=self.box)
         for order in ((j, self.out), (self.out, j)):
             with self.subTest(order=order):
                 self.assertEqual(self.lister(*order), [a])
-        self.assertEqual(self.lister(j), [os.path.join(j, "a.txt")])
-        self.assertEqual(self.sc._real, {})                             # 통째로 고른 것이라 따로 알리지 않음
+        seen = os.path.join(j, "a.txt")
+        self.assertEqual(self.lister(j), [seen])
+        self.assertEqual(self.sc._real, {seen: a})                       # 탐색기에서 보통 폴더처럼 보여 모르고 골랐을 수 있음
+
+    def test_files_and_folders_chosen_together(self):
+        """직접 고른 파일은 어느 길로 골랐든, 그리로 이어진 연결 폴더를 함께 골랐든 한 번만 나온다 (D-254)."""
+        a = self.put("명부.csv", base=self.out)
+        self.put("다른.csv", base=self.out)
+        j = self.join(self.out, "바깥")
+        seen = os.path.join(j, "명부.csv")
+        for order in ((self.t, a), (a, self.t)):
+            self.assertEqual(sorted(self.lister(*order)), sorted([a, os.path.join(j, "다른.csv")]))
+        for order in ((a, seen), (seen, a), (a, a)):
+            self.assertEqual((self.lister(*order), self.sc._real), ([a], {}))
+        self.assertEqual((self.lister(seen), self.sc._real), ([seen], {seen: a}))
+        odd = self.put("모르는형식.xyz", base=self.out)                   # 직접 골랐으면 '지원하지 않는 형식'으로라도 한 번
+        self.assertEqual(self.lister(odd, os.path.join(j, "모르는형식.xyz")), [odd])
 
     def test_folder_and_its_subfolder_chosen(self):
         self.put("a.txt")
@@ -362,6 +377,17 @@ class ResultTest(Base):
         again = Scanner()
         again.restore(json.loads(json.dumps(sc.snapshot(), default=lambda x: dict(x))))
         self.assertEqual({f["name"]: f.get("real_path") for f in again.files}, {"명부.csv": self.real, "안쪽.csv": None})
+
+    def test_place_of_a_file_known_by_content(self):
+        """확장자로 형식을 알 수 없어 내용으로 알아본 파일: 알아본 형식(.zip)이 실제 위치 자리에 적혔다 (D-254)"""
+        import zipfile
+        for d in (self.t, self.out):
+            with zipfile.ZipFile(os.path.join(d, "묶음.dat"), "w") as z:
+                z.writestr("명부.csv", "성명,휴대전화\n박서연,010-2345-6789\n")
+        self.scan()
+        got = {f["path"]: (f["status"], f.get("real_path")) for f in self.api._scanner.files if f["name"] == "묶음.dat"}
+        self.assertEqual(got, {os.path.join(self.t, "묶음.dat"): ("detected", None),
+                               os.path.join(self.j, "묶음.dat"): ("detected", os.path.join(self.out, "묶음.dat"))})
 
     def test_reused_result_gets_the_place_of_this_scan(self):
         """바뀌지 않은 파일의 지난 결과를 다시 쓸 때, 그때의 실제 위치가 아니라 이번에 알아낸 것을 적는다."""

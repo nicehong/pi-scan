@@ -124,12 +124,19 @@ class NestedSevenZipReveal(_AppData):
             self.assertEqual(others, [], f"{x['location']} 에 다른 파일의 검출이 같은 줄로 붙음: {others}")
 
     def test_owner_mark_kept_until_folder_removed(self):
-        """정리 반복문이 주인 표시(.owner)를 덮어쓰지 않음 — 7z·zip·메일 꺼내기 모두."""
-        import re
-        src = open(os.path.join(ROOT, "pii", "extractors", "sevenzip.py"), encoding="utf-8").read()
-        m = re.search(r"for dirpath, _, \w+ in walk_inside\(tmpdir\):.*\n(.*\n){1,4}", src)
-        self.assertIsNotNone(m, "7z 정리 반복문을 찾지 못함")             # zip·메일은 꺼낸 파일마다 지우고 폴더째 지움(반복문 없음)
-        self.assertIn("OWNER", m.group(0), "7z 정리 반복문이 주인 표시까지 덮어씀")
+        """지우지 못한 파일이 있어 폴더가 남으면 주인 표시(.owner)도 그대로 — 다음 실행이 주인을 보고 다시 정리하게."""
+        from unittest import mock
+        from pii import tempfiles
+        from pii.extractors import archive
+        d = tempfiles.make_dir()
+        with open(os.path.join(d, "남은것.txt"), "w") as fh:
+            fh.write("x")
+        mark = open(os.path.join(d, tempfiles.OWNER)).read()
+        with mock.patch.object(archive, "_shred", lambda p: "left"):
+            self.assertEqual(tempfiles.wipe_dir(d)["left"], 1)
+        self.assertEqual(open(os.path.join(d, tempfiles.OWNER)).read(), mark)
+        tempfiles.wipe_dir(d)
+        self.assertFalse(os.path.exists(d))
 
 
 def cli(*args, appdata):
@@ -157,8 +164,8 @@ class SevenZipSizeSpoof(_AppData):
         subprocess.run([seven, "a", "-bd", "-y", arc, os.path.join(src, "*")], check=True, capture_output=True)
         real = sz.list_members
 
-        def spoofed(path):
-            items = real(path)
+        def spoofed(path, *a):
+            items = real(path, *a)
             for it in items:
                 if not it["dir"]:
                     it["size"] = 100                            # 목록의 크기를 작게 속임
