@@ -340,13 +340,13 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
     for x in findings:
         x.pop("_o", None)
-    findings, cut = fit_rows(findings, cap_all)
+    res["findings"] = findings
+    settle_loose(res, loose, rows, cap)                   # 압축은 안의 파일마다 이미 정함
+    res["findings"], cut = fit_rows(res["findings"], cap_all)
     if cut:
         res["truncated"] = True
         if kind == "zip":
             res["cut_total"] = True
-    res["findings"] = findings
-    settle_loose(res, loose, rows)
     need = int(settings.get("pii_file_min_rows", 10))
     hit = [t for t, n in rows.items() if n >= need]
     if hit:

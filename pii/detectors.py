@@ -16,6 +16,7 @@ from datetime import date
 from typing import Callable, Optional
 
 from .legal_basis import CATEGORIES
+from .loose13 import BARE13
 from .settings import GRADE_ORDER, resource_dir
 
 # ------------------------------------------------------------------ 사전
@@ -675,7 +676,7 @@ def _surely_corp(ctx, m, d: str) -> bool:
 _STAFF = re.compile(r"(?:직원|사원|근로자|종업원|재직자|퇴직자|입사자|피보험자|수급자)(?!\s*(?:수|현황|\d[\d,]*\s*(?:명|인)|\())|재직|입사|퇴사")
 
 
-_PERSON_NO = re.compile(r"주민|외국인|생년|(?<![a-z])(?:rrn|frn|jumin)", re.I)
+_PERSON_NO = re.compile(r"주민|외국인|생년|(?<![가-힣])민번|민증\s*번호|(?<![a-z])(?:rrn|frn|jumin|ihidnum)", re.I)
 
 
 def _frn_yields_to_corp(ctx, m) -> bool:
@@ -904,19 +905,36 @@ def _note13(ctx, m, tid: str, person) -> None:
         ctx.loose[m.span()] = (tid, not raw.isdigit(), True, False, False)
 
 
-BARE13 = "붙임표·표지 없이 적은 13자리"
-_ID_TALK = re.compile(r"주\s*민\s*(?:등\s*록|번\s*호|\()|외\s*국\s*인|생\s*년\s*월\s*일|실\s*명|고\s*유\s*식\s*별|본\s*인\s*확\s*인|신\s*분|개\s*인\s*(?:식별\s*)?번\s*호|"
-                      r"jumin|resident|foreign|alien|passport|(?<![a-z])(?:rrn|frn|ssn|birth)", re.I)
+# 모든 줄에서 찾으므로 한글과 영문을 나눔 — 갈래가 모두 정해진 글자로 시작해야 빠르고(대소문자 무시는 그렇지 않음), 영문이 없는 줄은 영문을 보지 않음 (D-251)
+_ID_TALK_KO = re.compile(r"주\s*민\s*(?:등\s*록|번\s*호|\(|[nN][oO](?![A-Za-z])|#)|외\s*국\s*인|생\s*년\s*월\s*일|실\s*명|고\s*유\s*식\s*별|본\s*인\s*확\s*인|신\s*분|"
+                         r"개\s*인\s*(?:식별\s*)?번\s*호|민번|민증")
+_ID_TALK_EN = re.compile(r"jumin|resident|foreign|alien|passport|ihidnum|(?:rrn|frn|ssn)(?<![a-z]...)|birth(?<![a-z]birth)|res[ _]?no(?<![a-z]resno)(?<![a-z]res[ _]no)(?![a-z])")
+_LATIN3 = re.compile(r"[A-Za-z]{3}")
+# 주민·외국인등록번호의 이름 — '외국인 투자'·'신분 확인'·'생년월일'은 번호의 이름이 아님 (D-251)
+_ID_NO_NAME = re.compile(r"주\s*민\s*(?:등\s*록)?\s*번\s*호|주\s*민\s*등\s*록\s*(?=$|[\t|/·,)\]])|주\s*민\s*\([^()\n]{1,12}\)\s*(?:등\s*록)?\s*번\s*호|주\s*민\s*(?:no(?![a-z])|#)|"
+                         r"(?<![가-힣])민번(?![가-힣])|민증\s*번\s*호|외\s*국\s*인\s*(?:등\s*록)?\s*번\s*호|"
+                         r"(?:실\s*명|신\s*분(?:\s*증)?|고\s*유\s*식\s*별|본\s*인\s*확\s*인|개\s*인\s*식\s*별)\s*(?:확\s*인\s*)?번\s*호|jumin|ihidnum|"
+                         r"(?<![a-z])(?:rrn|frn|ssn)|(?:resident|foreign(?:er)?|alien)\s*(?:reg(?:istration|\.)?)?[ _.-]*(?:no|num|id)", re.I)
 
 
-def id_talk(text: str) -> bool:
-    """사람의 신분 번호를 다루는 글인가 — 표 머리 줄·양식 제목·JSON 이름표 (D-210)"""
-    return _ID_TALK.search(text) is not None
+_ID_FOREIGN = re.compile(r"외\s*국\s*인|foreign|alien|passport|(?<![a-z])frn", re.I)
+TALK_WIDE, TALK_NAME, TALK_FOREIGN = 1, 2, 4
+
+
+def id_talk(text: str) -> int:
+    """사람의 신분 번호를 다루는 글인가 — 표 머리 줄·양식 제목·JSON 이름표 (D-210). 0 이면 아님. 아니면 다음을 더한 값 (D-251):
+    TALK_WIDE '외국인'·'신분'·'생년월일' 같은 말이 있음 — 검증번호가 틀린 값도 바로 빼지는 않음
+    TALK_NAME '주민등록번호' 같은 번호의 이름이 있음 — 표지가 있는 것으로 보아 등급도 지킴
+    TALK_FOREIGN '외국인'이 있음 — 외국인등록번호 꼴은 빼지 않음"""
+    if _ID_TALK_KO.search(text) is None and (_LATIN3.search(text) is None or _ID_TALK_EN.search(text.lower()) is None):
+        return 0
+    return TALK_WIDE | (TALK_NAME if _ID_NO_NAME.search(text) else 0) | (TALK_FOREIGN if _ID_FOREIGN.search(text) else 0)
 
 
 # ------------------------------------------------------------------ 표의 칸·열 이름으로 거르기 (D-194, 수행사 정형데이터 결과)
 _CELL_LABEL = {
-    "rrn": re.compile(r"주민|외국인|(?<![발재학])생년|실명|고유\s*식별|본인\s*확인|개인\s*(?:식별\s*)?번호|신분|(?<![a-z])(?:frn|foreign(?:er)?|alien)(?![a-z])|jumin|rrn|ssn|resident|reg(?:ist\w*)?_?no", re.I),
+    "rrn": re.compile(r"주민|외국인|(?<![발재학])생년|실명|고유\s*식별|본인\s*확인|개인\s*(?:식별\s*)?번호|신분|(?<![가-힣])민번|민증|(?<![a-z])(?:frn|foreign(?:er)?|alien)(?![a-z])|"
+                      r"jumin|rrn|ssn|ihidnum|resident|reg(?:ist\w*)?_?no", re.I),
     "card": re.compile(r"(?<!관리)카드|결제|신용|card|credit|(?<![a-z])(?:pay|payment|pan)(?![a-z])", re.I),
     "driver": re.compile(r"면허|고유\s*식별|driver|licen[cs]e", re.I),
     "passport": re.compile(r"여권|신분|실명|고유\s*식별|본인\s*확인|passport|(?<![a-z])(?:pass|pspt)(?![a-z])", re.I),
@@ -960,6 +978,11 @@ def _labeled_hdr(tid: str, h: str) -> bool:
             or (tid in _CODE_TYPES and _BARE_NO.match(h) is not None))
 
 
+def _id_checksum(tid: str, raw: str) -> bool:
+    """주민·외국인등록번호의 검증번호가 맞는가 (다른 항목은 아니요)"""
+    return tid in ("rrn", "frn") and (frn_checksum if tid == "frn" else rrn_checksum)(digits(raw))
+
+
 def _new_scheme(d: str) -> bool:
     b = _birth_from_rrn(d)
     return b is not None and b >= RRN_NEW_SCHEME
@@ -985,17 +1008,18 @@ def _joined_why(ctx, tid: str, m, has_cells: bool, hdr: str):
         cols.append(ctx.header(at))
     split = all(not h or _SPLIT_PART.match(h) for h in cols)
     if has_cells and any(cols):
-        if (any(h and _type_label(tid, h) for h in cols)
-                and all(not h or _SPLIT_PART.match(h) or _labeled_hdr(tid, h) for h in cols)):
+        ours = all(not h or _SPLIT_PART.match(h) or _labeled_hdr(tid, h) for h in cols)
+        if ours and any(h and _type_label(tid, h) for h in cols):
             return None, None
+        if ours and any(_PLAIN_REG_NO.match(h) for h in cols if h) and _id_checksum(tid, raw):
+            return None, "여러 칸에 나뉜 숫자"               # '등록번호' 제목 하나가 두 칸에 걸친 표 (D-251)
         if not split:
             return no, None
     if _labeled_hdr(tid, ctx.text[max(0, s - 25):s] + " " + ctx.near):
         return None, None
     d, low = digits(raw), "여러 칸에 나뉜 숫자"
     person = not any(cols) and _row_person(ctx.text)          # 열 제목이 없는 행에 이름 칸이 함께 있음
-    if (tid == "mobile" and d.startswith("010")
-            or tid in ("rrn", "frn") and (frn_checksum(d) if tid == "frn" else rrn_checksum(d))):
+    if tid == "mobile" and d.startswith("010") or _id_checksum(tid, raw):
         return None, None if person else low
     if tid in ("rrn", "frn") and _new_scheme(d):
         return None, low
@@ -2138,6 +2162,11 @@ def near_name_ok(v: str) -> bool:
 def common_name(v: str) -> bool:
     """문장 속에서도 흔한 이름인가 ('박서연'은 예, '이야길'은 아니요). 이름일 근거를 더하는 데 쓴다 — 아니라고 해서 이름이 아니라고 보지 않음 (D-242)"""
     return listed_name(v) and near_name_ok(v)
+
+
+def has_common_name(text: str) -> bool:
+    """줄(행)에 흔한 이름이 적혀 있는가 — 명단의 번호를 다른 숫자와 따로 셀 때 (D-251)"""
+    return any(common_name(v) or v[-1] in "님씨" and common_name(v[:-1]) for v in _HANGUL_WORD.findall(text) if len(v) > 2)
 
 
 # ------------------------------------------------------------------ 문장 속 이름 (D-61)

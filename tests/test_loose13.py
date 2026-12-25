@@ -16,7 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pii import loose13, partscan, settings  # noqa: E402
-from pii.detectors import Detector, rrn_checksum  # noqa: E402
+from pii.detectors import Detector, frn_checksum, rrn_checksum  # noqa: E402
 from pii.scanner import scan_file  # noqa: E402
 
 NAMES = ("김서연", "이도윤", "박지호", "최수아", "정예준", "강하은", "조민준", "윤서준", "장지유", "임하준")
@@ -152,6 +152,192 @@ class RealListTest(unittest.TestCase):
         by = collections.Counter((f["location"].split(", ")[-1], f["grade"]) for f in r["findings"] if f["type_id"] in ("rrn", "frn"))
         self.assertEqual(by["3열", "sure"], 60)
         self.assertEqual({g for (c, g) in by if c == "2열"}, {"suspect"})
+
+
+def typo(rows):
+    """검증번호만 틀리게 — 한 글자를 잘못 적은 번호"""
+    return [(a, b[:-1] + str((int(b[-1]) + 3) % 10)) for a, b in rows]
+
+
+class PageWordsTest(unittest.TestCase):
+    """쪽에 적힌 말의 두 쓰임을 나눔: '외국인·신분·생년월일' 같은 넓은 말은 빼지 않는 데만, 번호의 이름은 등급을 지키는 데 (D-251)"""
+
+    WIDE = ("외국인 투자 현황", "신분 확인 절차 안내", "실명 거래 내역", "생년월일 확인 필요", "passport fee", "birthday event")
+
+    def test_wide_words_do_not_make_dates_and_amounts_certain(self):
+        """날짜와 금액 여섯 줄(하나는 검증번호가 우연히 맞음) — 제목에 무슨 말이 있어도 제목이 없을 때와 같다"""
+        rows = money(3000, 70, 99, seed=21)
+        hit = [(a, b) for a, b in rows if b[0] in "12" and rrn_checksum(a + b)][:1]
+        miss = [(a, b) for a, b in rows if b[0] in "12" and not rrn_checksum(a + b)]
+        for many in (5, 60):
+            body = "".join(f"{a} {b} 입금\n" for a, b in miss[:3] + hit + miss[3:many])
+            want = scan(body)
+            self.assertEqual(grades(want), {"suspect": 1})
+            for title in ("거래 내역",) + self.WIDE:
+                with self.subTest(title=title, many=many):
+                    r = scan(title + "\n" + body)
+                    self.assertEqual((grades(r), r["counts"], r["grade_counts"], r["dropped"], r["a_count"]),
+                                     (grades(want), want["counts"], want["grade_counts"], want["dropped"], want["a_count"]))
+                    self.assertFalse(any("_l" in f for f in r["findings"]))
+
+    def test_wide_words_still_keep_a_mistyped_number(self):
+        """넓은 말만 있는 쪽이라도 견줄 것이 없거나 명단에 섞인 오타는 '의심'으로 남긴다"""
+        bad, good = typo(person(1)), person(6, seed=9)
+        for title in ("생년월일", "외국인 명부"):
+            self.assertEqual(grades(scan(title + "\n" + "{}{}\n".format(*bad[0]))), {"suspect": 1})
+            for sep in ("", " "):
+                r = scan(title + "\n" + "".join(f"{a}{sep}{b}\n" for a, b in good + bad))
+                self.assertEqual(grades(r), {"sure": 6, "suspect": 1}, (title, sep))
+
+    def test_number_names_keep_the_grade(self):
+        """번호의 이름이 적힌 쪽은 표지가 있는 것으로 봄 — 띄어 쓴 번호 하나도 '확실'"""
+        a, b = person(1)[0]
+        x, y = typo([(a, b)])[0]
+        for name in ("주민등록번호", "주 민 등 록 번 호", "주민번호", "성명\t주민등록\t주소", "주민(외국인)등록번호", "주민No", "주민 NO.", "주민#", "민번", "민증번호",
+                     "외국인등록번호", "실명번호", "개인식별번호", "고유식별번호", "신분증번호", "본인확인번호", "RRN", "RRNO", "SSN", "JUMIN_NO", "IHIDNUM",
+                     "Resident Registration No.", "resident_no"):
+            with self.subTest(name=name):
+                self.assertEqual(grades(scan(f"{name}\n{a} {b}\n")), {"sure": 1})
+                self.assertEqual(grades(scan(f"{name}\n{x} {y}\n{x}{y}\n")), {"suspect": 2})
+        for name in ("주민등록등본 제출", "주민 여러분께", "시민번호", "외국인 투자", "주민등록 담당"):
+            self.assertEqual(grades(scan(f"{name}\n{a} {b}\n")), {"suspect": 1}, name)
+
+    def test_pages_with_wide_words_are_dropped_the_same_way_in_parts(self):
+        """명단이 아닌 것으로 드러나 끝에서 빼는 것도 나눠 검사·최소 등급·압축에서 같다"""
+        rows = money(300, 70, 99)
+        text = "외국인 투자 현황\n" + "".join(f"{a} {b} 입금\n" for a, b in rows) + "휴대전화 010-5234-5612\n"
+        csv = "외국인 투자 현황,\n" + "".join(f"입금,{a} {b}\n" for a, b in rows)
+        with tempfile.TemporaryDirectory() as d:
+            for name, t in (("a.txt", text), ("a.csv", csv)):
+                p = os.path.join(d, name)
+                with open(p, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(t)
+                for k in ({}, {"min_grade": "likely"}, {"max_findings_per_file": 15}):
+                    whole = scan_file(p, opts(**k))
+                    merged = partscan.merge([scan_file(p, opts(_seg_blocks=(i, 4, 7), **k)) for i in range(4)], opts(**k), 0.0, "blocks")
+                    self.assertEqual(SameResultTest.core(merged), SameResultTest.core(whole), (name, k))
+                    self.assertEqual(sum(whole["grade_counts"].values()), sum(whole["counts"].values()))
+                    self.assertLess(whole["counts"].get("rrn", 0), 40)
+                    if "min_grade" not in k:                 # 최소 등급이 높으면 '의심'은 처음부터 세지 않음
+                        self.assertGreater(whole["dropped"][loose13.BARE_DROP], 50)
+                    self.assertNotIn("등록번호", whole.get("pii_file_reason") or "")
+            z = os.path.join(d, "a.zip")
+            with zipfile.ZipFile(z, "w") as f:
+                f.writestr("1.txt", text)
+                f.writestr("2.txt", "주민등록번호 {} {}\n".format(*person(1)[0]))
+            one, zipped = scan_file(os.path.join(d, "a.txt"), opts()), scan_file(z, opts())
+            self.assertEqual(zipped["counts"], {**one["counts"], "rrn": one["counts"].get("rrn", 0) + 1})
+            self.assertEqual(zipped["dropped"], one["dropped"])
+
+    def test_foreigner_numbers_stay_on_pages_about_foreigners(self):
+        """'외국인'이 적힌 쪽의 외국인등록번호 꼴은 빼지 않음 — 요즘 발급하는 번호에 검증번호가 있는지 공식 자료로 확인하지 못함 (PLAN T-07)"""
+        rows = [(a, "56"[i % 2] + b[1:]) for i, (a, b) in enumerate(person(30, seed=8))]
+        rows = [x for x in rows if not frn_checksum("".join(x))][:8]
+        body = "".join(f"{a} {b} 입사\n" for a, b in rows)
+        self.assertEqual(len(rows), 8)
+        for title, n in (("외국인 근로자 현황", 8), ("foreign workers", 8), ("신분 확인 절차 안내", 0), ("근로자 현황", 0)):
+            r = scan(title + "\n" + body)
+            self.assertEqual(r["counts"].get("frn", 0), n, title)
+            self.assertEqual(grades(r), {"suspect": 8} if n else {}, title)
+
+    def test_rows_that_may_go_do_not_push_out_others(self):
+        """상세 상한: 끝에 가서 빠지는 줄이 앞쪽 칸을 차지해, 뒤에 있는 검출의 상세가 사라지지 않는다"""
+        gone = "신분 확인 절차 안내\n" + "".join(f"{a} {b} 입금\n" for a, b in typo(person(40)))
+        phones = "".join(f"휴대전화 010-5234-{5600 + i}\n" for i in range(10))
+        stay = "신분 확인 절차 안내\n" + "".join(f"{a} {b}\n" for a, b in typo(person(3)) + person(40, seed=9))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text, live, cut, risk in (("a.txt", gone + phones, 10, False, "보통"), ("b.txt", stay + phones, 53, True, "매우 높음"),
+                                                ("c.txt", gone + phones + phones.replace("5234", "5235"), 20, True, "보통")):
+                p = os.path.join(d, name)
+                with open(p, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+                k = dict(max_findings_per_file=15)
+                full, whole = scan_file(p, opts()), scan_file(p, opts(**k))
+                merged = partscan.merge([scan_file(p, opts(_seg_blocks=(i, 3, 5), **k)) for i in range(3)], opts(**k), 0.0, "blocks")
+                with zipfile.ZipFile(p + ".zip", "w") as z:
+                    z.write(p, name)
+                zipped = scan_file(p + ".zip", opts(**k))
+                self.assertFalse(full["truncated"])
+                for how, r in (("한 번에", whole), ("나눠서", merged), ("압축", zipped)):
+                    with self.subTest(name=name, how=how):
+                        self.assertEqual((sum(r["counts"].values()), r["truncated"], r["max_risk"]), (live, cut, risk))
+                        self.assertEqual([r.get(k) for k in ("counts", "grade_counts", "dropped")], [full.get(k) for k in ("counts", "grade_counts", "dropped")])
+                        rows = [(f["location"].split(" › ")[-1], f["type_id"], f["grade"]) for f in r["findings"]]
+                        self.assertEqual(rows, [(f["location"], f["type_id"], f["grade"]) for f in full["findings"]][:15])
+
+
+class ColumnNameTest(unittest.TestCase):
+    """번호의 이름이 적힌 열 제목 — 대문자로 적은 이름, 두 칸으로 나눈 번호 (D-251)"""
+
+    def cells(self, headers, rows, name="a.csv"):
+        return scan(",".join(headers) + "\n" + "".join(",".join(r) + "\n" for r in rows), name)
+
+    def test_one_column(self):
+        good, bad = person(6), typo(person(6))
+        for h in ("ihidnum", "IHIDNUM", "민번", "민증번호", "주민No", "주민등록번호"):
+            with self.subTest(header=h):
+                rows = lambda ids: [(NAMES[i], a + b) for i, (a, b) in enumerate(ids)]        # noqa: E731
+                self.assertEqual(grades(self.cells(("이름", h), rows(good))), {"sure": 6})
+                self.assertEqual(sum(grades(self.cells(("이름", h), rows(bad))).values()), 6)       # 잘못 적은 번호도 사람이 보게 남김
+
+    def test_number_split_over_two_columns(self):
+        good, bad = person(6), typo(person(6))
+        rows = lambda ids: [(NAMES[i], a, b) for i, (a, b) in enumerate(ids)]        # noqa: E731
+        for h, grade in ((("민번1", "민번2"), "sure"), (("주민번호 앞", "주민번호 뒤"), "sure"), (("등록번호", ""), "suspect")):
+            with self.subTest(header=h):
+                self.assertEqual(grades(self.cells(("이름",) + h, rows(good))), {grade: 6})
+        self.assertEqual(grades(self.cells(("이름", "등록번호", ""), rows(bad))), {})             # '등록번호'는 주민번호라는 말이 아님 — 검증번호까지 틀리면 뺌
+        for h in (("접수일", "금액"), ("문서번호", ""), ("사업자등록번호", ""), ("접수일", "")):
+            self.assertEqual(grades(self.cells(("이름",) + h, rows(good))), {}, h)
+
+
+class MixedListTest(unittest.TestCase):
+    """진짜 명단이 같은 꼴의 다른 숫자와 한 파일·한 열에 섞여도 이름이 함께 적힌 명단은 등급을 지킨다 (D-251)"""
+
+    def by_line(self, r, first):
+        c = collections.Counter(f["grade"] for f in r["findings"] if f["type_id"] == "rrn" and int(re.match(r"\d+", f["location"]).group()) <= first)
+        rest = collections.Counter(f["grade"] for f in r["findings"] if f["type_id"] == "rrn" and int(re.match(r"\d+", f["location"]).group()) > first)
+        return dict(c), dict(rest)
+
+    def test_named_list_among_many_other_numbers(self):
+        ids, other = person(12), money(400, 70, 99)
+        named = lambda line: "".join(line.format(n=NAMES[i % 10], a=a, b=b) for i, (a, b) in enumerate(ids))        # noqa: E731
+        slips = lambda line: "".join(line.format(a=a, b=b) for a, b in other)        # noqa: E731
+        for text, name in ((named("{n} {a}{b}\n") + slips("전표 {a}{b}\n"), "a.txt"), (named("{n} {a} {b}\n") + slips("{a} {b} 입금\n"), "a.txt"),
+                           (named("{n},{a}{b},총무\n") + slips("전표,{a}{b},입금\n"), "a.csv"), (named("{n},{a},{b},총무\n") + slips("전표,{a},{b},입금\n"), "a.csv")):
+            with self.subTest(text=text[:4], name=name):
+                r = scan(text, name)
+                mine, others = self.by_line(r, 12)
+                self.assertEqual(mine, {"sure": 12})
+                self.assertEqual(set(others), {"suspect"})
+                why = next(f["evidence"][-1] for f in r["findings"] if f["grade"] == "suspect" and "검증번호 일치" in f["evidence"])
+                n, k = (int(t.replace(",", "")) for t in re.findall(r"([\d,]+)개", why))
+                self.assertLess(k, 0.2 * n)                          # 명단은 빼고 센 수
+
+    def test_chance_matches_are_lowered_even_when_a_real_list_hides_them(self):
+        """명단 12줄과 전표 20줄: 전에는 섞어 세어 '명단이 아님'으로 드러나지 않아, 우연히 맞은 전표도 '확실'이었음"""
+        ids = person(12)
+        rows = [(a, b) for a, b in money(4000, 70, 99) if b[0] in "12"]
+        slips = [x for x in rows if rrn_checksum("".join(x))][:2] + [x for x in rows if not rrn_checksum("".join(x))][:18]
+        r = scan("".join(f"{NAMES[i % 10]} {a}{b}\n" for i, (a, b) in enumerate(ids)) + "".join(f"전표 {a}{b}\n" for a, b in slips))
+        self.assertEqual(self.by_line(r, 12), ({"sure": 12}, {"suspect": 2}))
+
+    def test_names_alone_do_not_make_a_list(self):
+        """이름이 함께 적힌 입금 내역: 이름이 있어도 거의 맞지 않으면 명단이 아님. 셋보다 적으면 전체와 함께 봄"""
+        pay = money(400, 70, 99)
+        r = scan("".join(f"{NAMES[i % 10]} {a}{b}\n" for i, (a, b) in enumerate(pay)) + "".join(f"전표 {a}{b}\n" for a, b in money(100, 70, 99, 5)))
+        self.assertEqual(set(grades(r)), {"suspect"})
+        two = scan("".join(f"{NAMES[i]} {a}{b}\n" for i, (a, b) in enumerate(person(2))) + "".join(f"전표 {a}{b}\n" for a, b in pay))
+        self.assertEqual(set(grades(two)), {"suspect"})
+
+    def test_list_is_still_seen_as_a_whole(self):
+        """이름이 있는 줄과 없는 줄로 나누면 셋이 안 되어도, 합쳐서 명단이면 전처럼 '확실'"""
+        ids = person(4)
+        t = "".join(f"{NAMES[i]} {a} {b}\n" if i < 2 else f"{a} {b}\n" for i, (a, b) in enumerate(ids))
+        self.assertEqual(grades(scan(t)), {"sure": 4})
+        ids = person(14)
+        t = "".join(f"{NAMES[i % 10]} {a} {b}\n" if i < 12 else f"{a} {b}\n" for i, (a, b) in enumerate(ids))
+        self.assertEqual(grades(scan(t)), {"sure": 14})
 
 
 class SingleValueTest(unittest.TestCase):

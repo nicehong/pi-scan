@@ -15,14 +15,14 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import BARE13, CASE_ADMIN, Detector, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
+from .detectors import CASE_ADMIN, Detector, TALK_NAME, TYPE_MAP, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors.base import from_extended, long_path, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .legal_basis import CATEGORIES, RISK_ORDER
-from .loose13 import Loose13
+from .loose13 import BARE13, BARE_DROP, Loose13
 from . import links, session_store, tempfiles
 from .session_store import exc_sig, fingerprint
 from .compact import CFinding, compact_file, gkey, is_fp
@@ -358,12 +358,18 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             return next((x for x in rules if x["type_id"] == f.type_id and x["location"] == f.location
                          and x["sha"] == sha.get()), None) if rules else None
         fp_rows_hi = [None]          # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점
+        maybe_n = [0]                # 아직 뺄 수 있는 줄(may_go)의 수 — 따로 cap 개까지 담아 두고 파일이 끝나면 정함 (D-251)
 
         def add_row(row, is_fp):
             """상세 상한(cap): 처리하지 않은 검출이 먼저 — 칸이 차면 오탐 줄을 뒤에서부터 빼고 넣는다 (D-127 N-1).
             빼는 것은 오탐 줄의 상세 표시뿐이고 건수(fp_count)는 그대로."""
             rows = res["findings"]
-            if len(rows) < cap:
+            if may_go(row):
+                if maybe_n[0] < cap:
+                    maybe_n[0] += 1
+                    rows.append(row)
+                return
+            if len(rows) - maybe_n[0] < cap:
                 rows.append(row)
                 return
             if is_fp:
@@ -398,7 +404,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         ctx_z = [None]                               # 앞 줄 문맥이 속한 쪽 (D-182)
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
-        id_page = [None, False, 0]                # [쪽, 그 쪽에서 신분 번호 낱말을 봤는가, 지난 단위 수] (D-210)
+        id_page = [None, 0, 0]                    # [쪽, 그 쪽에서 본 신분 번호 낱말(id_talk), 지난 단위 수] (D-210·D-251)
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
         loose = Loose13(GRADE_ORDER["suspect"] >= min_order)       # 표지·붙임표 없는 13자리를 같은 꼴끼리 셈 (D-241)
@@ -413,7 +419,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         vpart = settings.get("_video_part") is not None
         if box is None and not is_part:                            # 나눠 검사한 부분은 합칠 때, 압축·메일은 안의 파일마다 정함
             def settle():
-                settle_loose(res, loose, rows_by_type)
+                settle_loose(res, loose, rows_by_type, cap)
         if settings.get("_pdf_pages") is not None:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
@@ -447,6 +453,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             zip_stats.update(resume.get("zip_stats") or {})
             ocr_stats.update(resume.get("ocr_fail") or {})
             loose.merge(resume.get("loose"))
+            maybe_n[0] = sum(map(may_go, res["findings"]))
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
         # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
@@ -542,7 +549,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 n_all = len(found)
                 found = [f for f in found if BARE13 not in f.evidence]
                 if len(found) < n_all and det.dropped is not None:
-                    det.dropped["표지·붙임표 없는 13자리 + 검증번호 불일치"] += n_all - len(found)
+                    det.dropped[BARE_DROP] += n_all - len(found)
             if found and in_example:
                 n_ex = sum(1 for f in found if f.type_id != "masked")
                 if n_ex and det.dropped is not None:
@@ -872,6 +879,11 @@ RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_co
 ARCHIVE_ROWS = 100_000       # 압축·메일 하나의 상세 상한(안의 파일을 모두 더해) — 안의 파일마다의 상한은 설정값 (D-215)
 
 
+def may_go(row: dict) -> bool:
+    """파일을 다 읽은 뒤 결과에서 빠질 수 있는 줄 — 상세 상한을 먼저 차지해 다른 검출을 밀어내지 않게 따로 셈 (loose13 의 갈래 a·b, D-251)"""
+    return row.get("_l", "B")[0] in "ab" and not row.get("fp") and not row.get("ok")
+
+
 def fit_rows(rows: list, cap: int) -> tuple:
     """상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1). (남긴 줄, 처리하지 않은 검출이 잘렸는가).
     여러 번 나눠 불러도 한 번에 부른 것과 같다 — 압축을 나눠 검사해도 결과가 같은 근거 (D-215)."""
@@ -902,7 +914,7 @@ class _InnerRows:
 
     def _new(self):
         self.seq = self.live_n = self.plates = 0
-        self.live, self.fps, self.held = [], [], []      # [(차례, 줄)] — 저마다 앞쪽 cap 개까지
+        self.live, self.maybe, self.fps, self.held = [], [], [], []      # [(차례, 줄)] — 저마다 앞쪽 cap 개까지
         self.held_grades: dict = {}
 
     def _keep(self, box: list, row: dict):
@@ -913,7 +925,7 @@ class _InnerRows:
     def add(self, row: dict, is_fp: bool):
         if not is_fp:
             self.live_n += 1
-        self._keep(self.fps if is_fp else self.live, row)
+        self._keep(self.fps if is_fp else self.maybe if may_go(row) else self.live, row)
 
     def hold(self, row: dict) -> bool:
         """차량 표지 없는 번호판 모양: 사건번호 꼴이면 맡아 두고 True (건수도 아직 세지 않음)."""
@@ -929,13 +941,15 @@ class _InnerRows:
     def close(self):
         """안의 파일 하나가 끝남."""
         res, n = self.res, sum(self.held_grades.values())
+        was = sum(res["counts"].values())
         fix = self.loose.close(res)
         if fix is not None:                                # 표지·붙임표 없는 13자리의 등급 (D-241)
-            was = len(self.live)
-            self.live, self.fps = ([(q, y) for q, x in rows if (y := fix(x)) is not None] for rows in (self.live, self.fps))
-            if len(self.live) < was:                       # 최소 등급이 '가능성 높음' 이상 — 낮춘 것은 결과에서 빠짐
-                self.live_n -= was - len(self.live)
-                res["max_risk"] = _max_risk(res["findings"] + [x for _, x in self.live])
+            self.live, self.fps = ([(q, y) for q, x in rows if (y := fix(x)) is not None] for rows in (self.live + self.maybe, self.fps))
+            self.live = sorted(self.live, key=_first)[:self.cap]
+            gone = was - sum(res["counts"].values())       # 명단이 아니어서 뺀 것(D-251), 최소 등급보다 낮아진 것
+            if gone:
+                self.live_n -= gone
+                res["max_risk"] = _max_risk(res, res["findings"] + [x for _, x in self.live])
         if n and n >= CASE_MIN and n >= CASE_SHARE * self.plates:
             dd = res.setdefault("dropped", {})
             dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + n
@@ -970,19 +984,24 @@ def _first(x):
     return x[0]
 
 
-def settle_loose(res: dict, loose: "Loose13", rows_by_type: dict) -> None:
+def settle_loose(res: dict, loose: "Loose13", rows_by_type: dict, cap: int) -> None:
     """파일 하나를 다 읽음: 표지·붙임표 없이 적힌 13자리의 등급을 같은 꼴끼리 모아 보고 정한다 (D-241)."""
+    was = sum(res["counts"].values())
     fix = loose.close(res, rows_by_type)
     if fix is None:
         return
-    n = len(res["findings"])
-    res["findings"] = [y for x in res["findings"] if (y := fix(x)) is not None]
-    if len(res["findings"]) < n:                           # 최소 등급이 '가능성 높음' 이상 — 낮춘 것은 결과에서 빠짐
-        res["max_risk"] = _max_risk(res["findings"])
+    res["findings"], _ = fit_rows([y for x in res["findings"] if (y := fix(x)) is not None], cap)
+    live = sum(res["counts"].values())
+    if live > cap:                                         # 뺄 수 있는 줄(may_go)은 따로 담았으므로 정한 뒤에 다시 봄
+        res["truncated"] = True
+    if live < was:                                         # 명단이 아니어서 뺀 것(D-251), 최소 등급보다 낮아진 것
+        res["max_risk"] = _max_risk(res, res["findings"])
 
 
-def _max_risk(rows: list) -> str:
-    return max((x["risk"] for x in rows if not x.get("fp")), key=RISK_ORDER.get, default="")
+def _max_risk(res: dict, rows: list) -> str:
+    """남은 검출의 가장 높은 위험도 — 상세 상한에 걸려 줄이 없는 검출은 항목의 위험도로 (D-251)"""
+    risks = [x["risk"] for x in rows if not x.get("fp")] + [CATEGORIES[TYPE_MAP[t].category]["risk"] for t in res["counts"]]
+    return max(risks, key=RISK_ORDER.get, default="")
 
 
 def cut_message(res: dict, cap: int) -> None:
@@ -1032,14 +1051,14 @@ def _track_id(state: list, seg) -> None:
     한글·PDF 표에서 표기 있는 번호를 '표기 없는 번호'로 잘못 빼지 않게 (D-210)."""
     key = (seg.box, _page_key(seg))
     if key != state[0]:
-        state[0], state[1], state[2] = key, False, 0
-    if state[1] or not seg.text:
+        state[0], state[1], state[2] = key, 0, 0
+    if state[1] & TALK_NAME or not seg.text:
         return
     if seg.cells:
         state[2] += 1
         if state[2] > ID_TALK_ROWS and BARE13_SHAPE.search(seg.text) is None and all(c[-1] for c in seg.cells):
             return                                         # 열 제목이 빈 칸이 있는 표는 중간에 나오는 표 제목도 봄 (D-211)
-    state[1] = id_talk(seg.text)
+    state[1] |= id_talk(seg.text)
 
 
 BARE13_SHAPE = re.compile(r"(?<!\d)\d{6}\s{0,2}\d{7}(?!\d)")
