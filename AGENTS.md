@@ -37,6 +37,7 @@
 | `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177. 검사한 뒤 바뀐 파일에는 하지 않음: `seen=scan_mark(결과)` 를 넘김 — D-228) |
 | `pii/exporter.py` · `pii/report.py` | 결과 저장(엑셀·CSV·JSON)·한 장 요약 보고서(PDF) |
 | `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리 |
+| `pii/links.py` | 연결 폴더(정션) 알아보기와 파일의 실제 위치(D-247). `os.walk` 은 Windows 의 연결 폴더로 들어가므로, 임시 폴더를 훑어 지우는 코드는 `links.walk_inside` 를 씀 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |
 | `ui/` | 화면(`index.html`·`app.js`·`style.css`) |
 | `cli.py` | 명령줄 검사(결과 코드 0 없음·1 있음·2 오류) |
@@ -62,8 +63,8 @@
 | 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 7분 |
 ```bash
 python tests/parallel.py                              # 전체를 나눠 함께(리눅스 4코어 약 4분) — 빌드 전에는 이것, build.bat 도 같음 (D-206)
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-24 기준 842개, 건너뜀은 환경에 따라 3~5개 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-25 기준 908개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-25 기준 999개, 건너뜀은 환경에 따라 3~7개 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-25 기준 959개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```

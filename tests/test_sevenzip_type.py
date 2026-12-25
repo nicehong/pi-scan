@@ -1,4 +1,4 @@
-"""D-174: 7-Zip 에 형식을 지정해(-t7z·-trar) 다른 형식 처리기(NTFS·XZ 등, 취약점 거듭 발생)가 돌지 않게."""
+"""D-174: 7-Zip 에 형식을 지정해(-t7z·-trar·-trar5) 다른 형식 처리기(NTFS·XZ 등, 취약점 거듭 발생)가 돌지 않게."""
 import os
 import sys
 import tempfile
@@ -23,7 +23,7 @@ class ArchiveType(unittest.TestCase):
     def test_magic(self):
         self.assertEqual(sevenzip.archive_type(self._file(b"7z\xbc\xaf\x27\x1c")), "7z")
         self.assertEqual(sevenzip.archive_type(self._file(b"Rar!\x1a\x07\x00", "a.rar")), "rar")
-        self.assertEqual(sevenzip.archive_type(self._file(b"Rar!\x1a\x07\x01\x00", "a.rar")), "rar")
+        self.assertEqual(sevenzip.archive_type(self._file(b"Rar!\x1a\x07\x01\x00", "a.rar")), "rar5")     # 7-Zip 에서는 rar 와 다른 형식 (D-248)
 
     def test_other_formats_never_reach_7zip(self):
         for head in (b"\xebR\x90NTFS    ", b"\xfd7zXZ\x00", b"PK\x03\x04", b"MSCF\0\0\0\0"):     # NTFS 이미지·xz·zip·cab

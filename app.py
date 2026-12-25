@@ -1106,7 +1106,7 @@ class Api:
         같은 폴더는 한 번만 판별하고, Windows 에서는 드라이브마다 한 번만 물어본다(D-228).
         shared: 내용을 고르지 않은 파일과 함께 쓰는 파일의 번호 (D-239). 네트워크 위치는 하나씩 물어보면 오래 걸려 빼고, 끝난 뒤에 알린다."""
         from pii import actions as A
-        cache, out = {}, []
+        cache, out, memo = {}, [], {}
         known = {f["path"] for f in self._scanner.files}
         paths = (paths or [])[:5000]
         for p in paths:
@@ -1115,7 +1115,7 @@ class Api:
                 continue
             d = os.path.dirname(p)
             if d not in cache:
-                cache[d] = A.disk_kind(p)
+                cache[d] = A.disk_kind(A.real_place(p, memo) or p)      # 연결 폴더로 이어진 곳이면 그 디스크 (D-247)
             out.append(cache[d])
         near = [i for i, p in enumerate(paths) if p in known and out[i] != "network"]
         return {"kinds": out, "shared": [i for i, m in zip(near, A.shared_before([paths[i] for i in near])) if m]}

@@ -142,6 +142,20 @@ class ZipSplit(unittest.TestCase):
         whole = self.check_same(p, self.opts)
         self.assertEqual(whole["status"], "cannot")
         self.assertIn("검사할 수 있는 파일이 없음 (건너뛴 파일 3개)", whole["message"])
+        self.assertEqual(len(whole["zip_skipped"]), 3)
+
+    def test_nothing_readable_same(self):
+        """깨진 문서만 든 zip → '이상 없음'이 아니라 '검사 못함'이고, 파일마다 까닭이 남는다 (D-248)."""
+        p = os.path.join(self.d, "모두깨짐.zip")
+        doc = os.path.join(self.d, "깨짐.docx")
+        with zipfile.ZipFile(doc, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("word/document.xml", "<w:document><w:body>")
+        with zipfile.ZipFile(p, "w") as zf:
+            for i in range(4):
+                zf.write(doc, f"깨짐{i}.docx")
+        whole = self.check_same(p, self.opts)
+        self.assertEqual((whole["status"], [x["name"] for x in whole["zip_skipped"]]), ("cannot", [f"깨짐{i}.docx" for i in range(4)]))
 
     def test_ocr_images_same_result(self):
         from pii.extractors import CannotScan

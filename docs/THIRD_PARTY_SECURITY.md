@@ -8,7 +8,7 @@
 
 | 구성요소 | 판 | 하는 일 | 검사 대상 접촉 | 받는 곳·확인 방법 |
 |---|---|---|---|---|
-| **7-Zip** (7z.exe·7z.dll) | **26.06** | 7z·rar 압축 풀기 | **높음** — 형식을 7z·rar 하나로 지정해 실행(-t7z·-trar), 다른 형식 처리기는 돌지 않음 | GitHub 공식 릴리스(7-zip.org 내려받기 단추가 가리킴) — SourceForge 공식 미러와 SHA256 대조 후 빌드 스크립트에 고정 |
+| **7-Zip** (7z.exe·7z.dll) | **26.06** | 7z·rar 압축 풀기 | **높음** — 형식을 7z·rar 하나로 지정해 실행(-t7z·-trar·-trar5), 다른 형식 처리기는 돌지 않음 | GitHub 공식 릴리스(7-zip.org 내려받기 단추가 가리킴) — SourceForge 공식 미러와 SHA256 대조 후 빌드 스크립트에 고정 |
 | **Tesseract OCR** (UB Mannheim Windows 판) | 5.4.0.20240606 | 이미지·스캔 PDF 글자 인식(인식 전용, 학습 기능 쓰지 않음) | **높음** — 이미지 해석(Leptonica) | UB Mannheim GitHub 릴리스, 설치본 서명 확인(아니면 SHA256 대조 후 수동 승인) |
 | tessdata (kor·eng best, osd) | tessdata_best·tessdata main | 글자 인식 학습 데이터(읽기만) | 낮음 | tesseract-ocr 공식 저장소 — **판 고정 안 됨(과제)** |
 | Python | 3.12.10 | 실행 환경 | 중간 | python.org |

@@ -85,8 +85,9 @@ def wipe_dir(d: str) -> dict:
     """폴더 안 파일을 덮어써 지우고 폴더를 지운다. 결과 수를 돌려준다 (D-123 ③):
     {"ok": 덮어쓴 뒤 지움, "unwiped": 지웠지만 덮어쓰지 못함, "left": 지우지 못하고 남음}. 남으면 폴더도 남겨 다음 실행 때 다시 정리."""
     from .extractors.archive import _shred
+    from .links import walk_inside
     res = {"ok": 0, "unwiped": 0, "left": 0}
-    for dirpath, _, files in os.walk(d):
+    for dirpath, _, files in walk_inside(d):      # 압축 안의 연결 폴더가 풀려 있어도 이어진 바깥 파일은 건드리지 않음 (D-247)
         for f in files:
             if dirpath == d and f == OWNER:
                 continue                          # 주인 표시는 덮어쓰지 않고 맨 끝에 폴더와 함께 지움 — 정리가 덜 되면 다음 실행이 주인을 알아야 함

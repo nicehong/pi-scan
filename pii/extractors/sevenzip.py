@@ -33,6 +33,7 @@ def find_7z() -> str:
 
 DISK_CAP = 2 * 1024 ** 3        # 추출 중 임시 폴더 사용 상한 (고정 2GB — 남은 공간의 절반보다 크면 남은 공간 기준, D-139)
 WATCH_SEC = 0.5                 # 추출 중 임시 폴더 크기를 재는 간격 (시험에서만 줄임)
+TORN = "파일이 손상되어 읽을 수 있는 부분만 검사함"
 
 
 def disk_cap(folder: str, settings: dict) -> int:
@@ -47,8 +48,9 @@ def disk_cap(folder: str, settings: dict) -> int:
 
 
 def _tree_size(folder: str) -> int:
+    from ..links import walk_inside
     total = 0
-    for dirpath, _, names in os.walk(folder):
+    for dirpath, _, names in walk_inside(folder):
         for n in names:
             try:
                 total += os.path.getsize(os.path.join(dirpath, n))
@@ -82,7 +84,7 @@ def _kill_tree(proc):
 
 def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
     """7-Zip을 돌리며 watch_dir 크기를 잰다. 상한을 넘으면 프로세스를 끊는다.
-    돌려주는 값: (종료 코드, 상한 때문에 끊었는지). 제한 시간은 기존 _run과 같게 중단."""
+    돌려주는 값: (종료 코드, 상한 때문에 끊었는지, 7-Zip 이 적은 오류 글). 제한 시간은 기존 _run과 같게 중단."""
     kw = {}
     if os.name == "nt":
         kw["creationflags"] = 0x08000000          # CREATE_NO_WINDOW: 검은 창이 뜨지 않게
@@ -99,8 +101,8 @@ def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
     free0 = _free(watch_dir) if os.name == "nt" else None
     while True:
         try:
-            proc.communicate(timeout=step)
-            return proc.returncode, False
+            err = proc.communicate(timeout=step)[1]
+            return proc.returncode, False, err
         except subprocess.TimeoutExpired:
             # Windows 에서는 7-Zip 이 쓰는 중인 파일의 크기가 닫히기 전까지 0 으로 보일 수 있어(공유 없이 연 파일 —
             # 0.5.32 빌드 시험에서 발견) 남은 공간이 줄어든 만큼도 함께 본다. 다른 프로그램이 쓴 몫이 섞일 수 있으나
@@ -112,10 +114,15 @@ def _run_watched(args, timeout, watch_dir, cap, watch_sec=None):
                     used = max(used, free0 - now)
             if used > cap:
                 _kill_tree(proc)
-                return proc.returncode, True
+                return proc.returncode, True, b""
             if time.time() - start > timeout:
                 _kill_tree(proc)
                 raise CannotScan("압축을 여는 데 너무 오래 걸려 중단함")
+
+
+def _torn(err: bytes) -> set:
+    """7-Zip 이 끝까지 풀지 못했다고 알린 안의 파일들 — 'ERROR: CRC Failed : 폴더\\명단.csv' 꼴 (D-248)"""
+    return {m.group(1).strip() for m in re.finditer(r"^ERROR: .*? : (.+)$", err.decode("utf-8", errors="replace").replace("\r", ""), re.M)}
 
 
 def _run(args, timeout):
@@ -130,11 +137,12 @@ def _run(args, timeout):
         raise CannotScan(f"7-Zip을 실행하지 못함 ({type(e).__name__})")
 
 
-_MAGIC = ((b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!\x1a\x07\x01\x00", "rar"), (b"Rar!\x1a\x07\x00", "rar"))
+_MAGIC = ((b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!\x1a\x07\x01\x00", "rar5"), (b"Rar!\x1a\x07\x00", "rar"))
 
 
 def archive_type(path: str) -> str:
-    """파일 앞머리로 7z·rar 를 가려 7-Zip 의 형식 지정 값(-t7z·-trar)을 돌려준다 (D-174, 보안성 검토 2026-12-10).
+    """파일 앞머리로 7z·rar 를 가려 7-Zip 의 형식 지정 값(-t7z·-trar·-trar5)을 돌려준다 (D-174, 보안성 검토 2026-12-10).
+    7-Zip 에서 rar(4 이하)와 rar5 는 다른 형식이다 — 둘 다 rar 로 지정해 rar5 를 하나도 열지 못했다 (0.5.40~0.5.49, D-248).
     7-Zip 은 형식을 지정하지 않으면 내용을 보고 수십 가지 형식 처리기 중 하나를 고르는데, 그 처리기들(NTFS·XZ 등)에서
     원격 코드 실행 취약점이 거듭 나왔다(CVE-2026-48095·CVE-2026-14266). 확장자만 .7z·.rar 인 다른 형식 파일이
     그 처리기까지 들어가지 않게, 앞머리가 진짜 7z·rar 일 때만 그 형식 하나로 연다."""
@@ -166,7 +174,8 @@ def list_members(path: str) -> list:
                               "packed": int(cur["Packed Size"]) if (cur.get("Packed Size") or "").isdigit() else None,
                               "dir": cur.get("Attributes", "").startswith("D") or cur.get("Folder") == "+",
                               "encrypted": cur.get("Encrypted") == "+",
-                              "link": re.search(r"(?:^|\s)l[rwx-]{9}", cur.get("Attributes", "")) is not None})   # 심볼릭 링크 (D-167)
+                              # 심볼릭 링크 (D-167). rar5 에 든 Windows 링크는 속성이 아니라 이 칸으로만 알 수 있음 (D-248)
+                              "link": bool(cur.get("Symbolic Link")) or re.search(r"(?:^|\s)l[rwx-]{9}", cur.get("Attributes", "")) is not None})
             cur = {}
             continue
         k, sep, v = line.partition(" = ")
@@ -194,7 +203,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
     if zck:
         # 고를 때 미리 적은 건너뜀 기록 중 다시 시작할 파일부터의 것은 지우고(다시 고르며 적음), 그 앞까지의 크기 합계로
         if report is not None:
-            del report[int(zck.get("rep", len(report))):]
+            del report[int(zck.get("rep", len(report))):int(zck.get("rep_to", len(report)))]     # 그 뒤는 풀면서 적은 것 — 이미 지나간 파일의 기록 (D-248)
         state.update(total=int(zck["total"]), scanned=int(zck["scanned"]))
     tot_at, rep_at = {}, {}
     allow = allowed_ext(settings.get("file_groups"))
@@ -252,6 +261,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             break
         state["total"] += it["size"]
         chosen.append((it["path"], inner, ext, nested, it["size"], k, probe))
+    rep_to = len(report) if report is not None else 0
     if not chosen:
         if top and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
@@ -265,18 +275,21 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             fh.write("\n".join(p for p, *_ in chosen) + "\n")
         # 고른 파일만: -i@목록 (-- 뒤의 @목록은 파일 이름으로 읽혀 안 됨), -spd로 이름의 * ? 를 글자 그대로
         cap = disk_cap(tmpdir, settings)
-        rc, aborted = _run_watched([find_7z(), "x", f"-t{archive_type(path)}", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}",
+        rc, aborted, err = _run_watched([find_7z(), "x", f"-t{archive_type(path)}", "-y", "-bd", "-p-", "-spd", "-scsUTF-8", "-sccUTF-8", f"-o{out}",
                                     f"-i@{listfile}", "--", path], TIMEOUT_EXTRACT, tmpdir, cap,
                                    settings.get("_test_watch_sec"))
         if not aborted and rc >= 2 and not os.path.isdir(out):
             raise CannotScan("압축을 풀지 못함 (손상되었거나 지원하지 않는 방식)")
+        failed = rc >= 2 and not aborted             # 안의 파일 일부를 끝까지 풀지 못함 — 알리지 않으면 다 읽은 것처럼 보임 (D-248)
+        torn = _torn(err) if failed else set()
+        known = not failed                           # 실패한 파일이 어느 것인지 알아냈는가
         cap_txt = f"{cap / 1024 ** 3:.1f}GB" if cap >= 1024 ** 3 else f"{cap / 1024 ** 2:.0f}MB"
         out_real = os.path.realpath(out)
         used_sum = 0                                 # 지금까지 검사하려고 남긴 파일 크기 합 (상한과 비교, D-139 보완)            # 이름을 따로 — 전에는 위의 root(맨 바깥 압축인지)를 덮어써 압축 안의 7z·메일 첨부 7z의 번호가 깨졌음 (3차 검토 B-4)
         prog = settings.get("_progress")               # 파일 안 진행 정도 (D-97)
         for pos, (raw, inner, ext, nested, size, k, probe) in enumerate(chosen):
             if zres and pos > 0:
-                yield resume_marker({"kind": "zip", "next": k, "total": tot_at[k], "rep": rep_at[k],
+                yield resume_marker({"kind": "zip", "next": k, "total": tot_at[k], "rep": rep_at[k], "rep_to": rep_to,
                                      "scanned": state["scanned"]})
             inner_settings = dict(settings, **(reveal_pick(settings, depth, prefix, inner, ext) or {}))
             if prog is not None:
@@ -286,6 +299,7 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
             tmp = os.path.realpath(os.path.join(out, raw))
             if not tmp.startswith(out_real + os.sep) or not os.path.isfile(tmp):   # 밖을 가리키는 경로·풀지 못한 파일
                 note(inner, f"디스크 사용 상한({cap_txt}) 초과로 푸는 중 중단 — 꺼내지 못함" if aborted else "꺼내지 못함")
+                known = True
                 continue
             try:
                 real_size = os.path.getsize(tmp)
@@ -307,7 +321,13 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                 _shred(tmp)
                 note(inner, f"압축 안 크기 정보({size:,}바이트)보다 실제로 풀린 크기({real_size:,}바이트)가 커서 건너뜀")
                 continue
-            un0 = unread_mark(settings)
+            cut = failed and (raw in torn or real_size < size)
+            known = known or cut
+            if cut and not real_size:
+                _shred(tmp)
+                note(inner, "꺼내지 못함 (손상되었거나 지원하지 않는 압축 방식)")
+                continue
+            un0, done0, read_any = unread_mark(settings), state["scanned"], False
             try:
                 if root:
                     state["rid"] = 0                 # 안의 파일마다 번호를 새로 (zip과 같게, D-95)
@@ -330,7 +350,10 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                         seg.zidx, seg.zj, seg.box = (k if root else -1), -1, (k,) + seg.box
                         if real:
                             seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                        read_any = True
                         yield seg
+                    if cut:
+                        note(inner, TORN)
                     continue
                 if size == 0:
                     continue
@@ -344,20 +367,28 @@ def extract_7z(path: str, settings: dict, prefix: str = "", depth: int = 0, stat
                     seg.member = prefix + inner
                     if real:
                         seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                    read_any = True
                     yield relabel(seg, k, root, state, ext)
-            except CannotScan as e:
-                note(inner, str(e))
-            except (OSError, RuntimeError, EOFError, ValueError) as e:
-                note(inner, f"읽지 못함 ({type(e).__name__})")
+                if cut:
+                    note(inner, TORN)
+            except MemoryError:
+                raise
+            except Exception as e:                   # 깨진 문서는 어떤 오류든 낼 수 있음 — 그 파일만 건너뛰고 나머지는 끝까지 (D-248)
+                if not read_any:
+                    state["scanned"] = done0            # 읽지 못한 파일은 세지 않음 — 하나도 읽지 못한 압축이 '이상 없음'이 되지 않게
+                note(inner, str(e) if isinstance(e, CannotScan) else f"읽지 못함 ({type(e).__name__})")
             finally:
                 unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):
                     _shred(tmp)
+        if not known:
+            note("(이름을 알 수 없는 파일)", "압축을 푸는 프로그램이 오류를 알림 — 다 검사하지 못했을 수 있음")
         if top and state["scanned"] == 0 and only is None:
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(report)}개)" if report else ""))
     finally:
+        from ..links import walk_inside
         from ..tempfiles import OWNER
-        for dirpath, _, names in os.walk(tmpdir):      # 남은 파일도 덮어써 지움
+        for dirpath, _, names in walk_inside(tmpdir):      # 남은 파일도 덮어써 지움 (풀린 연결 폴더로는 들어가지 않음, D-247)
             for n in names:
                 if dirpath == tmpdir and n == OWNER:
                     continue                            # 주인 표시는 폴더와 함께 마지막에 — 덜 지워지면 다음 실행이 주인을 알아야 함 (B-4)

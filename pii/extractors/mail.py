@@ -142,7 +142,9 @@ def _attachments(items, settings: dict, rid_start: int):
                     yield seg
             except CannotScan as e:
                 note(name, str(e))
-            except (OSError, ValueError, RuntimeError, EOFError) as e:
+            except MemoryError:
+                raise
+            except Exception as e:                   # 깨진 첨부는 어떤 오류든 낼 수 있음 — 그 첨부만 건너뜀 (D-248)
                 note(name, f"읽지 못함 ({type(e).__name__})")
             finally:
                 unread_prefix(settings, un0, f"첨부 '{name}'")

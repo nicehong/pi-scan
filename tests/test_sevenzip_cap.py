@@ -39,7 +39,7 @@ class WatchedRun(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_run_is_stopped_when_folder_passes_cap(self):
-        rc, aborted = sevenzip._run_watched([sys.executable, "-c", WRITER, self.tmp], 60, self.tmp,
+        rc, aborted, _ = sevenzip._run_watched([sys.executable, "-c", WRITER, self.tmp], 60, self.tmp,
                                             cap=2 * 1024 * 1024, watch_sec=0.05)
         self.assertTrue(aborted)
         self.assertNotEqual(rc, 0)
@@ -49,7 +49,7 @@ class WatchedRun(unittest.TestCase):
         self.assertEqual(os.path.getsize(os.path.join(self.tmp, "big")), before)
 
     def test_run_completes_under_cap(self):
-        rc, aborted = sevenzip._run_watched([sys.executable, "-c", WRITER, self.tmp], 60, self.tmp,
+        rc, aborted, _ = sevenzip._run_watched([sys.executable, "-c", WRITER, self.tmp], 60, self.tmp,
                                             cap=1024 ** 3, watch_sec=0.05)
         self.assertFalse(aborted)
         self.assertEqual(rc, 0)

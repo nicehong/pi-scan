@@ -10,6 +10,7 @@ Windows 에서는 WebView2 원격 디버깅 포트(PISCAN_UI_TEST_PORT → pyweb
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _s in (sys.stdout, sys.stderr):
@@ -487,6 +489,30 @@ def linked_file(page, app, d):
         shutil.rmtree(out, ignore_errors=True)
 
 
+def unread_archive(page, app):
+    """안의 파일을 하나도 읽지 못한 압축 (D-248): '이상 없음'이 아니라 '검사 못함'이고, 파일마다 까닭이 보인다."""
+    d = tempfile.mkdtemp(prefix="pi_ui_zip_")
+    try:
+        doc = io.BytesIO()
+        with zipfile.ZipFile(doc, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("word/document.xml", "<w:document><w:body>")
+        with zipfile.ZipFile(os.path.join(d, "결산 자료.zip"), "w") as zf:
+            for n in ("보고서.docx", "붙임.docx"):
+                zf.writestr(n, doc.getvalue())
+        page.evaluate("(p) => { S.targets = []; window._was = S.summary; return addTargets([p]); }", d)
+        page.click("#btnRescan")
+        wait_js(page, "S.summary && S.summary !== window._was && !S.scanning && S.files.length === 1", 60)
+        page.click("#fileList .fitem >> nth=1")
+        wait_js(page, "document.querySelector('.zipskip')", 10)
+        text = page.inner_text(".zipskip")
+        check("하나도 읽지 못한 압축은 '검사 못함'이고 파일마다 까닭이 보임", page.evaluate("S.files[0].status") == "cannot"
+              and "2개" in text and "보고서.docx" in text and "붙임.docx" in text and text.count("손상") == 2, text.replace("\n", " / "))
+        app.shot("8b_unread_archive")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def other_account(app):
     """다른 PC·다른 Windows 계정에서 옮겨 온 자료 (D-240): 지난 결과를 열 수 없다고 알리고, 맞춰 볼 수 없는 '항상 제외'를 표시한다."""
     app.kill()
@@ -759,6 +785,7 @@ def run(out, exe):
 
             # 6) 0.5.27 새 화면 기능 (2차 심층 QA ⑧, D-123): 파일 130개 넘게·검출 250건 넘게의 합성 폴더로
             many_files(page, app)
+            unread_archive(page, app)
             other_account(app)
         except Exception as e:
             check("시험 진행", False, f"{type(e).__name__}: {e}")

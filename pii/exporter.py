@@ -76,6 +76,12 @@ def unread_rows(scanner):
                 yield [f["path"], w, "일부만 검사", why]
 
 
+def _note(f) -> str:
+    """비고: 상태 안내와, 연결 폴더로 이어진 곳에서 찾은 파일의 실제 위치 (D-247)"""
+    return " · ".join(x for x in (f["message"] if f["status"] != "cannot" else "",
+                                  f"연결 폴더로 이어진 곳의 파일 — 실제 위치: {f['real_path']}" if f.get("real_path") else "") if x)
+
+
 def file_rows(scanner, type_ids):
     for f in scanner.file_rows():
         g = f["grade_counts"]
@@ -84,7 +90,7 @@ def file_rows(scanner, type_ids):
                [g["sure"], g["likely"], g["suspect"], f["masked_count"], f["record_combos"],
                 ("예 (" + f.get("pii_file_reason", "") + ")") if f["is_pii_file"] else "아니오",
                 ", ".join(f["sensitive"]), f["max_risk"], f["message"] if f["status"] == "cannot" else "",
-                f["message"] if f["status"] != "cannot" else "", f["size"], f["elapsed"]])
+                _note(f), f["size"], f["elapsed"]])
 
 
 def summary_rows(scanner):
@@ -233,6 +239,9 @@ def export_csv(scanner, path: str):
     # 읽지 못한 부분은 검출 줄 뒤에 — CSV 만 받아 보면 빠진 파일을 알 수 없었음 (D-219)
     for n, (outer, inner, kind, why) in enumerate(unread_rows(scanner), len(rows) + 1):
         rows.append([n, outer, kind, "", "", "", inner, "", "", "", why] + [""] * (len(DETAIL_COLS) - 11))
+    # 연결 폴더로 이어진 곳의 파일은 실제 위치를 맨 끝에 (D-247)
+    for n, f in enumerate((f for f in scanner.files if f.get("real_path") and f["status"] in ("detected", "need_check")), len(rows) + 1):
+        rows.append([n, f["path"], "실제 위치", "", "", "", f["real_path"], "", "", "", "연결 폴더로 이어진 곳의 파일"] + [""] * (len(DETAIL_COLS) - 11))
     _write_csv_rows(path, [DETAIL_COLS] + rows)
 
 

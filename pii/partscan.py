@@ -326,7 +326,11 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
 
     report.sort(key=lambda x: x[0])                       # 안의 파일 순서 (같은 파일 안의 순서는 그대로)
     zip_report = [(n, why) for _, n, why in report]
+    if timeouts:
+        res["ocr_timeouts"] = timeouts
     if kind == "zip" and scanned == 0:
+        if zip_report:
+            res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
         return cannot("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {len(zip_report)}개)" if zip_report else ""))
     if kind == "pdf" and segs == 0 and ocr_failed:
         return cannot(f"글자 없는 PDF — {ocr_failed[1]}")
@@ -363,8 +367,6 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     if pt:                                   # 부분 어딘가에서 글자 인식 응답 없음·실패·끔, 낮은 엔진
         from .scanner import partial_message
         res["partial"] = pt
-        if timeouts:
-            res["ocr_timeouts"] = timeouts
         partial_message(res)
     return done(_finish(res, 0, cases=kind != "zip"))
 
