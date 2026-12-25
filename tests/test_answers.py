@@ -326,8 +326,12 @@ class ResultFileTest(unittest.TestCase):
                 z.write(p, os.path.basename(p))
                 t.add(p, os.path.basename(p))
         kinds = ["a.zip", "a.tar"]
+        from pii.extractors.base import CannotScan
         from pii.extractors.sevenzip import find_7z
-        exe = find_7z()
+        try:
+            exe = find_7z()
+        except CannotScan:                                      # 7-Zip 이 없는 곳(Rocky 9 시험)에서는 zip·tar 만
+            exe = None
         if exe:
             import subprocess
             subprocess.run([exe, "a", os.path.join(tmp, "a.7z"), *names], check=True, stdout=subprocess.DEVNULL)

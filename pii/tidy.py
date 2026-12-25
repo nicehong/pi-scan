@@ -246,9 +246,8 @@ class Tidy:
             s = sel[0]
             c["law"] = type_basis(c["tid"])
             here, others = self._same(f, rows[s])
-            c["same"] = (f"이 파일에 {here:,}곳" if here > 1 else "") + (" · " if here > 1 and others else "") + (
-                f"다른 파일 {len(others):,}개 ({', '.join(f'{self.sc.files[j]['name']} {n}건' for j, n in others[:3])}{' 등' if len(others) > 3 else ''})"
-                if others else "")
+            names = ", ".join(f"{self.sc.files[j]['name']} {n}건" for j, n in others[:3]) + (" 등" if len(others) > 3 else "")
+            c["same"] = " · ".join(([f"이 파일에 {here:,}곳"] if here > 1 else []) + ([f"다른 파일 {len(others):,}개 ({names})"] if others else []))
         return c
 
     def _same(self, f, x) -> tuple:
