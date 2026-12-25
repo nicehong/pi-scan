@@ -201,6 +201,9 @@ async function init() {
   const auto = Math.max(1, Math.min(8, info.cpu - 1));
   $("setWorkers").innerHTML = `<option value="auto">자동 (작업자 ${auto}개)</option>` +
     [1, 2, 4, 8].map((n) => `<option value="${n}">작업자 ${n}개${n === 1 ? " (PC 부담 최소)" : ""}</option>`).join("");
+  document.querySelectorAll(".lockhow").forEach((e) => { e.textContent = info.data_locked
+    ? "지금 로그인한 Windows 계정으로 잠가, 다른 계정이나 다른 PC에서는 열 수 없습니다. 다만 같은 계정으로 돌아가는 악성 프로그램까지 막지는 못합니다."
+    : "이 PC에서는 계정으로 잠그지 못해 파일 권한으로만 지킵니다."; });
   $("ocrNote").textContent = info.ocr_ready ? "글자 인식 프로그램 준비됨" : "글자 인식 프로그램을 찾지 못했습니다. 이미지 파일은 '검사 못함'으로 표시됩니다. 다시 설치해 주세요.";
   renderHelp();
   initUpdHelp().catch(() => {});
@@ -493,6 +496,14 @@ function fmtWhen(t) {
 }
 function renderLastBox(lr) {
   const box = $("lastBox");
+  $("btnOpenLast").hidden = !!(lr && lr.locked);
+  if (lr && lr.locked) {                 // 다른 PC·다른 Windows 계정에서 보관한 것 (D-240)
+    $("lastText").innerHTML = `<strong>지난 검사 결과를 열 수 없습니다</strong> <span class="muted">다른 PC나 다른 Windows 계정에서 보관했거나, 계정 암호를 초기화했거나, 보관 파일이 깨진 경우입니다. 다시 검사하면 새로 보관합니다.${lr.lost_rules
+      ? ` 값으로 정한 '항상 제외'와 '어디서나 맞음' ${fmt(lr.lost_rules)}개도 적용되지 않으니 필요하면 다시 정하세요(설정 › 예외·오탐).` : ""}</span>`;
+    $("btnResumeLast").hidden = $("btnRestartLast").hidden = true;
+    box.classList.remove("unfinished"); box.hidden = false;
+    return;
+  }
   if (!lr || !lr.exists) { box.hidden = true; return; }
   const where = (lr.targets || []).slice(0, 2).map(baseName).join(", ") + ((lr.targets || []).length > 2 ? ` 외 ${lr.targets.length - 2}곳` : "");
   // 끝나지 않은 검사(중지·닫기·강제 종료·PC 꺼짐)는 [이어서 검사] (사용자 결정 2026-12-02, D-108)
@@ -1079,14 +1090,14 @@ const FP_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n같은 값이 다른 줄·다른 파일에 있으면 그대로 검출합니다.\n파일 내용이 바뀌면 다시 검사합니다.\n예) 이 줄의 번호는 주문번호라 개인정보가 아님",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.\n다른 파일의 같은 값은 그대로 검출합니다.",
   file_type: "범위: 이 파일 안에서 같은 항목(예: IP 주소)으로 검출된 위치 모두.\n다른 항목·다른 파일은 그대로 검출합니다.\n기술 문서·화면 녹화의 IP 주소처럼 한 파일에 같은 종류 오탐이 많을 때 씁니다.",
-  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 지문(HMAC)만 이 PC에 저장합니다.",
+  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디에 있어도 검출하지 않습니다.\n회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.\n원문 대신 가린 값과 지문만 이 PC에 저장합니다.",
 };
 // '개인정보 맞음' 버튼 설명 (D-84)
 const OK_TIP = {
   location: "범위: 이 파일의 이 위치 한 곳만.\n사람이 보고 개인정보가 맞다고 확인한 것으로 적습니다(등급은 그대로).\n파일 내용이 바뀌면 확인이 풀립니다.",
   file_value: "범위: 이 파일 안에서 같은 값이 나온 위치 모두.",
   file_type: "범위: 이 파일 안에서 같은 항목으로 검출된 위치 모두.",
-  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디서 나와도 '개인정보 맞음'으로 적습니다.\n원문 대신 지문(HMAC)만 이 PC에 저장합니다.",
+  value: "범위: 모든 파일·앞으로의 검사 전부.\n이 값은 어디서 나와도 '개인정보 맞음'으로 적습니다.\n원문 대신 가린 값과 지문만 이 PC에 저장합니다.",
 };
 // [검출 값 보기] (D-45): 한 건만, 파일에서 다시 읽어, 15초 동안. 값은 화면 요소에만 두고 저장하지 않는다
 const REVEAL_SEC = 15;
@@ -1919,11 +1930,16 @@ function confirmFp(scope, fi, seq) {
   const body = scope === "file_type"
     ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq))}건</b>을 모두 오탐으로 처리합니다.</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다. 설정 › 예외·오탐에서 한 줄로 보이며 [해제] 한 번으로 되돌릴 수 있습니다.</p>`
     : scope === "value"
-    ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC에 저장합니다.</p>"
+    ? "<p>이 값을 허용 목록에 넣어 <b>모든 파일에서</b> 검출하지 않습니다. 회사 대표번호·공용 메일·시험용 번호처럼 개인정보가 아닌 값에만 쓰세요.</p>" + keptHow()
     : scope === "file_value"
     ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 오탐으로 처리합니다. 다른 파일의 같은 값은 그대로 검출됩니다. 파일 내용이 바뀌면 다시 검사합니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출만 오탐으로 처리합니다. 파일 내용이 바뀌면 다시 검사합니다.</p>";
   openAct(title, body, true, "오탐 처리", false, (reason) => markNow("mark_finding", scope, fi, seq, reason));
+}
+// 값으로 정한 규칙을 무엇으로 저장하는지 (D-240). 지문을 만든 비밀키가 있으면 되짚을 수 있으므로 '복원할 수 없다'고 하지 않는다
+function keptHow() {
+  return `<p class='muted small'>원문은 저장하지 않고 가린 값과 지문(같은 값인지 알아보는 표시)만 이 PC에 저장합니다. ${S.info.data_locked
+    ? "지문을 만드는 비밀키는 지금 로그인한 Windows 계정으로 잠가 둡니다." : "이 PC에서는 지문을 만드는 비밀키를 계정으로 잠그지 못해 파일 권한으로만 지킵니다."}</p>`;
 }
 function confirmOk(scope, fi, seq) {
   if (NO_ASK.includes(scope)) return markNow("confirm_finding", scope, fi, seq);
@@ -1935,7 +1951,7 @@ function confirmOk(scope, fi, seq) {
   const body = (scope === "file_type"
     ? `<p><b>이 파일 안에서</b> '${esc(tname)}'(으)로 검출된 위치 <b>${fmt(typeCount0(fi, seq, true))}건</b>을 모두 개인정보가 맞다고 적습니다(오탐 처리한 것 포함).</p><p class='muted small'>대상: ${esc(fileName0(fi))} · 다른 항목·다른 파일은 그대로입니다. 파일 내용이 바뀌면 확인이 풀립니다. 설정 › 예외·오탐에서 한 번에 취소할 수 있습니다.</p>`
     : scope === "value"
-    ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p><p class='muted small'>원문은 저장하지 않고 복원할 수 없는 지문(HMAC)만 이 PC에 저장합니다.</p>"
+    ? "<p>이 값은 <b>모든 파일에서</b> 사람이 확인한 개인정보로 적습니다.</p>" + keptHow()
     : scope === "file_value" ? "<p><b>이 파일 안에서</b> 같은 값으로 검출된 위치를 모두 개인정보가 맞다고 적습니다.</p>"
     : scope === "file" ? "<p>이 파일의 검출(오탐 처리한 것 빼고)을 <b>모두</b> 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>"
     : "<p>이 파일의 이 위치에 있는 검출을 개인정보가 맞다고 적습니다. 파일 내용이 바뀌면 확인이 풀립니다.</p>") +
@@ -1948,7 +1964,10 @@ async function loadExceptions() {
   const row = (title, sub, kind, ident) => `<div class="exrow"><div class="t"><b>${esc(title)}</b><span>${esc(sub)}</span></div>
       <button class="btn sm" data-unex="${kind}" data-ident="${esc(ident)}">해제</button></div>`;
   $("exValCount").textContent = `${fmt(ex.values.length)}개`;
-  $("exValues").innerHTML = ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`;
+  // 다른 PC·다른 Windows 계정에서 정해 이제 맞춰 볼 수 없는 값 (D-240)
+  const dead = (v) => v.dead ? "적용 안 됨 · " : "";
+  const deadHow = (list) => (list || []).some((v) => v.dead) ? `<p class="muted small">'적용 안 됨'은 다른 PC나 다른 Windows 계정에서 정해, 이 PC에서는 같은 값인지 알아볼 수 없는 것입니다. 필요하면 검사 결과에서 다시 정하세요.</p>` : "";
+  $("exValues").innerHTML = deadHow(ex.values) + (ex.values.map((v) => row(`${typeName(v.type_id)} ${v.masked}`, `${dead(v)}${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "values", v.hash)).join("") || `<p class="muted small">없음</p>`);
   // 이 파일의 이 항목 모두(D-127)는 위치 단위 오탐 목록 맨 위에 한 줄씩
   const fts = (ex.file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_types", `${v.sha}|${v.type_id}`))
     .concat((ex.file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두 — ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "file_cols", `${v.sha}|${v.type_id}|${v.col}`)));
@@ -1956,13 +1975,13 @@ async function loadExceptions() {
   $("exLocs").innerHTML = fts.concat(ex.locations.map((v) => row(`${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "locations", `${v.sha}|${v.type_id}|${v.location}`))).join("") || `<p class="muted small">없음</p>`;
   $("exFileCount").textContent = `${fmt(ex.files.length)}개`;
   const oks = [].concat(
-    (ex.ok_values || []).map((v) => row(`이 값은 어디서나: ${typeName(v.type_id)} ${v.masked}`, `${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "ok_values", v.hash)),
+    (ex.ok_values || []).map((v) => row(`이 값은 어디서나: ${typeName(v.type_id)} ${v.masked}`, `${dead(v)}${v.reason || "사유 없음"} · ${v.at} · ${v.user || ""}`, "ok_values", v.hash)),
     (ex.ok_file_types || []).map((v) => row(`이 파일의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_types", `${v.sha}|${v.type_id}`)),
     (ex.ok_file_cols || []).map((v) => row(`${colName(v.col)}의 ${typeName(v.type_id)} 모두: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_file_cols", `${v.sha}|${v.type_id}|${v.col}`)),
     (ex.ok_locations || []).map((v) => row(`이 위치: ${typeName(v.type_id)} ${v.masked} — ${v.location}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_locations", `${v.sha}|${v.type_id}|${v.location}`)),
     (ex.ok_files || []).map((v) => row(`파일 전체: ${baseName(v.path)}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "ok_files", v.sha)));
   $("exOkCount").textContent = `${fmt(oks.length)}개`;
-  $("exOks").innerHTML = oks.join("") || `<p class="muted small">없음</p>`;
+  $("exOks").innerHTML = deadHow(ex.ok_values) + (oks.join("") || `<p class="muted small">없음</p>`);
   $("exFiles").innerHTML = ex.files.map((v) => row(`${baseName(v.path)} — ${v.status === "keep" ? "보관 근거 있음" : "파일 전체 오탐"}`, `${v.path} · ${v.reason || "사유 없음"} · ${v.at}`, "files", v.sha)).join("") || `<p class="muted small">없음</p>`;
 }
 $("setBody").addEventListener("click", async (e) => {

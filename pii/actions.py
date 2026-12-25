@@ -1,16 +1,18 @@
 """조치·예외(오탐) 관리 (DECISIONS D-31).
 
 - 조치: 완전 삭제(덮어쓰기 후 삭제, 기본) / 휴지통으로 보내기 — 사용자가 직접 실행할 때만.
-- 예외: 파일 단위(보관 근거 있음·오탐), 위치 단위 오탐, 값 단위 허용 목록(원문 대신 HMAC 지문만 저장).
+- 예외: 파일 단위(보관 근거 있음·오탐), 위치 단위 오탐, 값 단위 허용 목록(원문 대신 가린 값과 HMAC 지문을 저장).
 - 이력: 누가·언제·무엇을 했는지 기록 (원문 값은 기록하지 않음).
-저장 위치: %APPDATA%\\PI-SCAN\\actions.json, 지문용 비밀키 %APPDATA%\\PI-SCAN\\local.key
+저장 위치: %APPDATA%\\PI-SCAN\\actions.json, 지문용 비밀키 %APPDATA%\\PI-SCAN\\account.key
+가린 자리가 몇 자리뿐이라 비밀키가 있으면 지문으로 원래 값을 되짚을 수 있다 — 그래서 비밀키는 Windows 계정으로 잠근다 (D-240).
 """
 from __future__ import annotations
 
+import functools
 import getpass
 import hashlib
-import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -18,9 +20,11 @@ import shutil
 import threading
 import time
 
+from . import winlock
 from .extractors.base import from_extended, long_path
 from .settings import data_dir
 
+log = logging.getLogger("pi-scan")
 _lock = threading.Lock()
 FILE_STATUS_LABEL = {"keep": "보관 근거 있음", "false_positive": "파일 전체 오탐"}
 ACTION_LABEL = {"encrypt": "암호화 보관", "wipe": "완전 삭제", "recycle": "휴지통으로 보내기", "keep": "예외: 보관 근거 있음",
@@ -61,38 +65,126 @@ def save(d: dict):
     write_private(_path(), json.dumps(d, ensure_ascii=False, indent=1).encode("utf-8"))   # 600, 원자적 (D-123 ⑤)
 
 
-def local_key() -> bytes:
-    """값 지문(HMAC)용 비밀키 — 이 PC에만 있다."""
-    p = os.path.join(data_dir(), "local.key")
+KEY_HEAD = b"PI-SCAN KEY 2\n"       # account.key: 이 뒤에 [길이 4바이트][Windows 계정으로 잠근 비밀키]
 
-    def read():
-        try:
-            with open(p, "rb") as fh:
-                return fh.read()
-        except OSError:
-            return b""
-    k = read()
-    if len(k) >= 32:
-        return k
+
+def _read_plain_key(p: str) -> bytes:
+    """잠그지 않은 비밀키(local.key: 0.5.49까지, 그리고 계정으로 잠글 수 없는 곳). 없거나 다른 쪽이 아직 쓰는 중이면 b""."""
+    try:
+        with open(p, "rb") as fh:
+            k = fh.read()
+    except OSError:
+        return b""
+    return k if len(k) >= 32 else b""
+
+
+def _read_locked_key(p: str) -> bytes:
+    """잠근 비밀키(account.key). 없거나 다른 쪽이 아직 쓰는 중이면 b"". 이 계정으로 열 수 없으면 CannotUnlock."""
+    try:
+        with open(p, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return b""
+    n = len(KEY_HEAD) + 4
+    if not raw.startswith(KEY_HEAD[:len(raw)]):
+        raise winlock.CannotUnlock("비밀키 파일이 깨짐")
+    if len(raw) < n or len(raw) - n < int.from_bytes(raw[n - 4:n], "little"):
+        return b""
+    return winlock.unprotect(raw[n:])
+
+
+def _locked_key(k: bytes) -> bytes:
+    blob = winlock.protect(k)
+    return KEY_HEAD + len(blob).to_bytes(4, "little") + blob
+
+
+def local_key() -> bytes:
+    """값 지문(HMAC)용 비밀키 — 이 PC에만 있고, Windows 에서는 지금 로그인한 계정으로만 열린다 (D-240)."""
+    locked, plain = (os.path.join(data_dir(), n) for n in ("account.key", "local.key"))
+    can = winlock.available()
+    try:
+        k = _read_locked_key(locked)
+    except winlock.CannotUnlock:
+        if not (can and _set_aside_lost_key(locked)):
+            # 이번 실행에서만 계정 잠금을 쓸 수 없는 것일 수 있어(암호 없이 도는 예약 작업) 파일은 건드리지 않는다
+            log.warning("비밀키를 열 수 없어 이번 실행에서만 쓸 비밀키를 만듦 — 값으로 정한 규칙은 적용되지 않음")
+            return _spare_key()
+        k = b""
+    if not can:
+        return _read_plain_key(plain) or _new_key(plain, False)
+    if not k:
+        k = _read_plain_key(plain)
+        if k and not os.path.exists(locked):
+            # 예전 비밀키를 이어 쓴다. 잠근 파일을 다 만든 뒤에야 예전 파일을 지우므로 그 사이에 꺼지거나 둘을 함께 켜도 키는 하나다
+            from .settings import write_private
+            try:
+                write_private(locked, _locked_key(k))
+            except OSError as e:
+                log.warning("비밀키를 Windows 계정으로 잠그지 못해 그대로 둠 (%s)", type(e).__name__)
+                return k
+            log.info("예전 비밀키를 Windows 계정으로 잠금")
+        else:
+            k = _new_key(locked, True)
+    if os.path.exists(plain):
+        from .extractors.archive import _shred
+        _shred(plain)
+    return k
+
+
+def _new_key(p: str, locked: bool) -> bytes:
     os.makedirs(data_dir(), mode=0o700, exist_ok=True)
+    read = _read_locked_key if locked else _read_plain_key
     k = secrets.token_bytes(32)
+    data = _locked_key(k) if locked else k
     # 처음 실행이 겹쳐도 키는 하나: '없을 때만 만들기'(O_EXCL) — 먼저 만든 쪽 키를 모두 씀 (D-123 ⑤). 처음부터 600
     try:
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError:
         for _ in range(250):                        # 다른 쪽이 쓰는 중 — 다 쓸 때까지 (최대 약 5초)
-            got = read()
-            if len(got) >= 32:
+            got = read(p)
+            if got:
                 return got
             time.sleep(0.02)
-        from .settings import write_private        # 쓰다 끊겨 짧은 키만 남은 경우(드묾) — 새로 만들어 바꿔 끼움
-        write_private(p, k)
-        return read()
+        from .settings import write_private        # 쓰다 끊겨 덜 적힌 키만 남은 경우(드묾) — 새로 만들어 바꿔 끼움
+        write_private(p, data)
+        return read(p)
     with os.fdopen(fd, "wb") as fh:
-        fh.write(k)
+        fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
     return k
+
+
+@functools.lru_cache(maxsize=1)
+def _spare_key() -> bytes:
+    return secrets.token_bytes(32)
+
+
+def _set_aside_lost_key(p: str) -> bool:
+    """이 계정으로 열 수 없는 비밀키(다른 PC·계정에서 옮겨 온 폴더, 관리자가 암호를 초기화한 계정)는 지우지 않고 이름만 바꿔 둔다.
+    그 열쇠로 만든 지문은 다시 맞춰 볼 수 없으므로 값으로 정한 규칙에 dead 표시를 남긴다 — 목록에서 '적용 안 됨'으로 보인다."""
+    try:
+        os.replace(p, f"{p}.{time.strftime('%Y%m%d-%H%M%S')}.lost")
+    except FileNotFoundError:
+        return True                                  # 함께 켠 다른 쪽이 먼저 바꿈
+    except OSError:
+        return False
+    with _lock:
+        d = load()
+        lost = [x for x in d["values"] + d["ok_values"] if not x.get("dead")]
+        for x in lost:
+            x["dead"] = True
+        if lost:
+            save(d)
+    log.warning("비밀키를 이 Windows 계정으로 열 수 없어 새로 만듦 — 값으로 정한 규칙 %d개는 적용되지 않음", len(lost))
+    return True
+
+
+def lost_rules() -> int:
+    """비밀키가 바뀌어 적용되지 않는 '항상 제외'·'어디서나 맞음' 수."""
+    local_key()
+    d = load()
+    return sum(1 for x in d["values"] + d["ok_values"] if x.get("dead"))
 
 
 _NON_DIGIT = re.compile(r"\D+")
@@ -179,16 +271,17 @@ def _history(d: dict, action: str, path: str = "", result: str = "완료", detai
 
 # ------------------------------------------------------------------ 검사기에 넘길 예외 묶음
 def exceptions_for_scan() -> dict:
+    key = local_key()                                # 먼저 — 비밀키가 바뀌면 값 규칙에 dead 표시가 붙는다
     d = load()
     return {
-        "key": local_key().hex(),
-        "values": {v["hash"]: v.get("reason", "") for v in d["values"]},
+        "key": key.hex(),
+        "values": {v["hash"]: v.get("reason", "") for v in d["values"] if not v.get("dead")},
         "locations": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "location": x["location"],
                        "reason": x.get("reason", "")} for x in d["locations"]],
         "files": [{"sha": x["sha"], "size": x["size"], "status": x["status"], "reason": x.get("reason", "")}
                   for x in d["files"]],
         # 사람 검토 '개인정보 맞음' (D-84): 값 지문 / 파일(크기+SHA)·항목·위치 / 파일 전체
-        "ok_values": {v["hash"]: v.get("reason", "") for v in d["ok_values"]},
+        "ok_values": {v["hash"]: v.get("reason", "") for v in d["ok_values"] if not v.get("dead")},
         "ok_locations": [{"sha": x["sha"], "size": x["size"], "type_id": x["type_id"], "location": x["location"],
                           "reason": x.get("reason", "")} for x in d["ok_locations"]],
         "ok_files": [{"sha": x["sha"], "size": x["size"], "reason": x.get("reason", "")} for x in d["ok_files"]],
@@ -503,6 +596,74 @@ def remove_exception(kind: str, ident: str) -> dict:
         return {"ok": True, "removed": before - len(d[kind])}
 
 
+# ------------------------------------------------------------------ 완전 삭제한 파일의 기록 지우기 (D-240)
+_FILE_RULES = tuple(k for k in _RULE_KINDS if k not in ("values", "ok_values"))
+_SHOWS_VALUE = {"fp_location", "ok_location", "fp_value", "ok_value", "unexcept", "unconfirm", "undo"}   # 이력에 가린 값을 적는 것
+WIPED_NOTE = "(파일을 완전 삭제할 때 가린 값과 위치를 지움)"
+
+
+SAME_SIZE_READ = 200 << 20      # 남은 파일과 내용이 같은지 볼 때 읽는 양의 한도 (넘으면 같다고 보고 기록을 둔다)
+
+
+def file_marks(paths) -> dict:
+    """{경로: (크기, 내용 지문)} — 맞음·오탐 기록이 걸린 파일만. 지우기 전에 부른다. 크기가 같은 기록이 없는 파일은 읽지 않는다."""
+    d = load()
+    rules = {(x["size"], x["sha"]) for k in _FILE_RULES for x in d[k]}
+    sizes, out = {n for n, _ in rules}, {}
+    for p in paths:
+        try:
+            n = os.path.getsize(long_path(p))
+            if n in sizes and (n, _rule_sha(p)) in rules:
+                out[p] = (n, _rule_sha(p))
+        except OSError:
+            pass                                     # 지우는 쪽에서 사유와 함께 알림
+    return out
+
+
+def _still_there(marks: set, left) -> set:
+    """marks 가운데 같은 내용의 파일이 아직 남아 있는 것. left: 남은 파일의 (경로, 크기). 크기가 같은 것만 읽어 비교한다."""
+    same, budget = set(), SAME_SIZE_READ
+    for p, n in left:
+        of_size = {m for m in marks - same if m[0] == n}
+        if not of_size:
+            continue
+        budget -= n
+        try:
+            same |= of_size if budget < 0 else of_size & {(n, _rule_sha(p))}
+        except FileNotFoundError:
+            pass
+        except OSError:
+            same |= of_size                          # 읽을 수 없으면 같을 수도 있다고 본다
+    return same
+
+
+def forget_wiped(paths, marks: dict, left=()):
+    """완전 삭제한 파일의 흔적을 지운다: 그 파일에만 걸린 맞음·오탐 기록(가린 값·위치)과 조치 이력에 적힌 가린 값.
+    같은 내용의 파일이 결과에 남아 있으면(left) 그 기록은 둔다 — 지우면 남은 파일을 다시 물어야 한다. '항상 제외'·'어디서나 맞음'은
+    파일이 아니라 값에 대한 규칙이라 두고, 조치 이력은 언제 누가 무엇을 했는지만 남긴다."""
+    paths, gone, changed = set(paths), {marks[p] for p in paths if p in marks}, False
+
+    def mine(x):
+        return (x["size"], x["sha"]) in gone or x.get("path") in paths
+
+    d = load()
+    stay = _still_there({(x["size"], x["sha"]) for k in _FILE_RULES for x in d[k] if mine(x)}, left)
+    with _lock:
+        d = load()
+        for k in _FILE_RULES:
+            keep = [x for x in d[k] if not mine(x) or (x["size"], x["sha"]) in stay]
+            changed |= len(keep) < len(d[k])
+            d[k] = keep
+        for h in d["history"]:
+            if h.get("path") in paths and h.get("action") in _SHOWS_VALUE and h.get("detail") != WIPED_NOTE:
+                h["detail"], changed = WIPED_NOTE, True
+        for x in d["values"] + d["ok_values"]:
+            if x.get("first_path") in paths:
+                x["first_path"], changed = "", True
+        if changed:
+            save(d)
+
+
 def list_exceptions() -> dict:
     d = load()
     return {"files": d["files"], "locations": d["locations"],
@@ -595,35 +756,41 @@ def shared_with(path: str, st=None) -> dict | None:
 
 def _hard_link_names(path: str) -> list:
     """같은 내용을 쓰는 다른 이름의 전체 경로. Windows 에서만 알 수 있고(네트워크 위치는 안 됨) 모르면 빈 목록."""
-    if os.name != "nt":
-        return []
     try:
-        import ctypes
-        from ctypes import wintypes as w
-        k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.FindFirstFileNameW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(w.DWORD), w.LPWSTR]
-        k.FindFirstFileNameW.restype = w.HANDLE
-        k.FindNextFileNameW.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD), w.LPWSTR]
-        k.FindNextFileNameW.restype = w.BOOL
-        k.FindClose.argtypes = [w.HANDLE]
-        me = os.path.abspath(from_extended(path))
-        drive, size = os.path.splitdrive(me)[0], 32768
-        buf, n, out = ctypes.create_unicode_buffer(size), w.DWORD(size), []
-        h = k.FindFirstFileNameW(long_path(path), 0, ctypes.byref(n), buf)
-        if h is None or h == w.HANDLE(-1).value:
-            return []
-        try:
-            while True:
-                name = drive + buf.value                         # 드라이브 글자 없이 '\\폴더\\파일' 로 알려 줌
-                if os.path.normcase(name) != os.path.normcase(me):
-                    out.append(name)
-                n = w.DWORD(size)
-                if not k.FindNextFileNameW(h, ctypes.byref(n), buf):
-                    return out
-        finally:
-            k.FindClose(h)
+        lp = long_path(path)
+        me = from_extended(os.path.realpath(lp))             # 짧은 이름(ABCDEF~1)이나 가상 드라이브로 적힌 경로여도 자기 자신을 세지 않게
+        drive = os.path.splitdrive(me)[0]
+        return [n for n in (drive + x for x in _link_names(lp))
+                if os.path.normcase(n) != os.path.normcase(me) and os.path.exists(long_path(n))]
     except Exception:
         return []
+
+
+def _link_names(lp: str) -> list:
+    """한 내용에 붙은 이름 모두 (Windows). 드라이브 글자 없이 '\\폴더\\파일' 로 알려 준다."""
+    if os.name != "nt":
+        return []
+    import ctypes
+    from ctypes import wintypes as w
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.FindFirstFileNameW.argtypes = [w.LPCWSTR, w.DWORD, ctypes.POINTER(w.DWORD), w.LPWSTR]
+    k.FindFirstFileNameW.restype = w.HANDLE
+    k.FindNextFileNameW.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD), w.LPWSTR]
+    k.FindNextFileNameW.restype = w.BOOL
+    k.FindClose.argtypes = [w.HANDLE]
+    size, out = 32768, []
+    buf, n = ctypes.create_unicode_buffer(size), w.DWORD(size)
+    h = k.FindFirstFileNameW(lp, 0, ctypes.byref(n), buf)
+    if h is None or h == w.HANDLE(-1).value:
+        return []
+    try:
+        while True:
+            out.append(buf.value)
+            n = w.DWORD(size)
+            if not k.FindNextFileNameW(h, ctypes.byref(n), buf):
+                return out
+    finally:
+        k.FindClose(h)
 
 
 def shared_text(m: dict, did: str = "지움") -> str:

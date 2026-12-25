@@ -22,14 +22,23 @@ def _can_symlink() -> bool:
     d = tempfile.mkdtemp()
     try:
         os.symlink(os.path.join(d, "a"), os.path.join(d, "b"))
-        return True
+        return os.path.islink(os.path.join(d, "b"))
     except (OSError, NotImplementedError):          # Windows 는 관리자 권한이나 개발자 모드가 있어야 만들 수 있음
         return False
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _can_list_names() -> bool:
+    """하드 링크의 다른 이름을 알려 주는 기능이 있는 곳 (Windows)"""
+    if os.name != "nt":
+        return False
+    import ctypes
+    return hasattr(ctypes.WinDLL("kernel32"), "FindFirstFileNameW")
+
+
 SYM = _can_symlink()
+NAMES = _can_list_names()
 
 
 class Base(unittest.TestCase):
@@ -91,7 +100,7 @@ class DeleteTest(Base):
                     self.assertEqual((h["action"], h["result"]), (action, "완료"))
                     self.assertIn("그대로 있음", h["detail"])
                     self.assertNotIn("덮어쓴 뒤", h["detail"])
-                    if kind == "sym" or os.name == "nt":
+                    if kind == "sym" or NAMES:
                         self.assertEqual([os.path.normcase(os.path.realpath(n)) for n in x["shared"]["names"]],
                                          [os.path.normcase(os.path.realpath(self.orig))])
 
@@ -135,6 +144,16 @@ class DeleteTest(Base):
         self._link("hard", "b.csv", a)
         r = self._act("recycle", "a.csv", "b.csv")
         self.assertEqual([v.get("shared") for v in r.values()], [None, None])
+
+    @unittest.skipIf(os.name == "nt", "Windows 에서는 test_original_outside_is_kept 가 진짜 기능으로 확인")
+    def test_own_name_is_not_another_file(self):
+        """경로를 다르게 적어도(짧은 이름·가상 드라이브처럼 실제 이름과 다른 경로) 자기 자신을 '다른 파일'로 세지 않는다."""
+        from unittest import mock
+        p = self._link("hard")
+        alias = os.path.join(self.out, "다른경로")
+        os.symlink(self.tmp, alias)
+        with mock.patch.object(A, "_link_names", lambda lp: [os.path.realpath(p), self.orig, "/없는/이름.csv"]):
+            self.assertEqual(A._hard_link_names(os.path.join(alias, "명부.csv")), [self.orig])
 
     def test_told_before_pressing(self):
         """누르기 전 안내: 고르지 않은 파일과 내용을 함께 쓰는 것만 센다 — 함께 쓰는 이름을 모두 골랐으면 내용까지 지워진다."""
@@ -195,7 +214,7 @@ class EncryptTest(Base):
         import pyzipper
         with pyzipper.AESZipFile(os.path.join(self.tmp, name)) as z:
             z.setpassword(PW.encode())
-            return z.read(arc).decode("utf-8")
+            return z.read(arc).decode("utf-8").replace("\r\n", "\n")          # 시험 자료를 적을 때 Windows 는 줄바꿈을 \r\n 으로 씀
 
     def test_original_outside_is_kept(self):
         for kind in self._kinds():

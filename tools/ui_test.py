@@ -487,6 +487,35 @@ def linked_file(page, app, d):
         shutil.rmtree(out, ignore_errors=True)
 
 
+def other_account(app):
+    """다른 PC·다른 Windows 계정에서 옮겨 온 자료 (D-240): 지난 결과를 열 수 없다고 알리고, 맞춰 볼 수 없는 '항상 제외'를 표시한다."""
+    app.kill()
+    d = os.path.join(app.appdata, "PI-SCAN")
+    kept = os.path.join(d, "last_result.json.gz")
+    with open(kept, "wb") as fh:
+        fh.write(b"PI-SCAN LOCKED 1\n" + (64).to_bytes(4, "little") + os.urandom(64))
+    with open(os.path.join(d, "actions.json"), encoding="utf-8") as fh:
+        a = json.load(fh)
+    a["values"].append({"hash": "0" * 40, "type_id": "mobile", "masked": "010-****-0000", "reason": "합성", "at": "2026-01-01 00:00",
+                        "user": "", "first_path": "", "dead": True})
+    with open(os.path.join(d, "actions.json"), "w", encoding="utf-8") as fh:
+        json.dump(a, fh, ensure_ascii=False)
+    page = app.start()
+    text = page.text_content("#lastText") or ""
+    check("다른 계정에서 보관한 지난 결과는 열 수 없다고 알림", "열 수 없습니다" in text and "1개도 적용되지 않" in text
+          and [page.is_visible("#" + b) for b in ("btnOpenLast", "btnResumeLast", "btnRestartLast", "btnForgetLast")] == [False, False, False, True], text)
+    app.shot("9_other_account")
+    page.click("#btnSettings")
+    page.click("#setTabs [data-tab=except]")
+    wait_js(page, "document.querySelector('#exValues').textContent.includes('010-****-0000')", 10)
+    check("맞춰 볼 수 없는 값은 '적용 안 됨'으로 보임", (page.text_content("#exValues") or "").count("적용 안 됨") == 2)
+    app.shot("9_other_account_rules")
+    page.keyboard.press("Escape")
+    page.click("#btnForgetLast")
+    wait_js(page, "document.querySelector('#lastBox').hidden", 10)
+    check("[지우기]로 열 수 없는 결과를 지움", not os.path.exists(kept))
+
+
 def run(out, exe):
     from playwright.sync_api import sync_playwright
     os.makedirs(out, exist_ok=True)
@@ -730,6 +759,7 @@ def run(out, exe):
 
             # 6) 0.5.27 새 화면 기능 (2차 심층 QA ⑧, D-123): 파일 130개 넘게·검출 250건 넘게의 합성 폴더로
             many_files(page, app)
+            other_account(app)
         except Exception as e:
             check("시험 진행", False, f"{type(e).__name__}: {e}")
             app.shot("error")

@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E40
 from urllib.parse import parse_qs, urlparse  # noqa: E402
 
 from pii import APP_NAME, APP_TITLE, VERSION  # noqa: E402
-from pii import session_store  # noqa: E402
+from pii import session_store, winlock  # noqa: E402
 from pii.compact import jsonable  # noqa: E402
 from pii import settings as cfg  # noqa: E402
 from pii.applog import setup_logging  # noqa: E402
@@ -148,6 +148,9 @@ class Api:
         if not getattr(self, "_init_logged", False):
             self._init_logged = True
             startwatch.mark("화면이 시작 정보를 요청함")
+            t = threading.Timer(1.0, self._lock_old_data)          # 화면이 지난 결과의 머리를 읽은 뒤에
+            t.daemon = True
+            t.start()
         return {
             "app": APP_NAME, "title": APP_TITLE, "version": VERSION, "mode": self._mode, "os": platform.system(),
             "catalog": catalog(), "categories": CATEGORIES, "law_table": LAW_TABLE, "type_basis": TYPE_BASIS,
@@ -157,6 +160,7 @@ class Api:
             "file_groups": [{"id": g, "name": n, "exts": e, "note": t} for g, n, e, t in FILE_GROUPS],
             "ocr_ready": self._ocr_ready(), "licenses": self._licenses(),
             "last_result": self.last_result_info(),
+            "data_locked": winlock.available(),             # 지난 결과와 비밀키를 Windows 계정으로 잠그는가 (D-240)
             "encrypt": _actions.encrypt_enabled(),          # 암호화 보관 메뉴 (D-177, 기본 켜짐 — 기관이 끌 수 있음)
         }
 
@@ -229,10 +233,24 @@ class Api:
         if t and t.is_alive():
             t.join(timeout)
 
+    def _lock_old_data(self):
+        """예전 판(0.5.49까지)이 잠그지 않고 둔 비밀키와 지난 결과를 Windows 계정으로 잠근다 (D-240)."""
+        try:
+            if winlock.available():
+                _actions.local_key()
+                with self._store_lock:
+                    if session_store.lock_old():
+                        log.info("예전 지난 결과를 Windows 계정으로 잠금")
+        except Exception:
+            log.warning("data lock failed", exc_info=True)
+
     def last_result_info(self):
         if not cfg.load().get("keep_last_result", True):
             return {"exists": False}
-        return session_store.info()
+        info = session_store.info()
+        if info.get("locked"):
+            info["lost_rules"] = _actions.lost_rules()      # 같은 까닭으로 적용되지 않는 값 규칙 수
+        return info
 
     def open_last_result(self):
         if self._scanner.running:
@@ -242,7 +260,8 @@ class Api:
         if self._acting:
             return {"error": "조치가 끝난 뒤 열 수 있습니다."}
         self._flush_save()
-        data = session_store.load(compact=True)
+        with self._store_lock:
+            data = session_store.load(compact=True)
         if not data:
             return {"error": "보관해 둔 지난 결과가 없습니다."}
         self._scanner.restore(data)
@@ -752,6 +771,7 @@ class Api:
         if fresh:
             self._review_apply(list(fresh))                  # (D-201)
         results, rescan = [], []
+        marks = A.file_marks([p for _, p in items]) if action == "wipe" else {}
         gone = {"wipe": "완전 삭제함 ({t})", "recycle": "휴지통으로 보냄 ({t}) — 휴지통을 비워야 파기됩니다"}.get(action, "")
         for i, path in A.links_first(items, key=lambda x: x[1]) if gone else items:
             done = {}
@@ -783,10 +803,21 @@ class Api:
         for r in A.settle_shared(results, moved=action == "recycle"):
             if r.get("shared"):
                 self._mark_shared(r["index"], r["path"], r["shared"], {"wipe": "지움", "recycle": "휴지통으로 보냄"}[action])
+        if action == "wipe":
+            where = dict(items)
+            self._forget_wiped({where[r["index"]] for r in results if r["ok"] and not r.get("shared")}, marks)
         if rescan:
             self._scanner.rescan(rescan)
         self._persist()
         return {"ok": True, "results": results, "summary": self._scanner.summary()}
+
+    def _forget_wiped(self, paths, marks):
+        """완전 삭제한 파일의 맞음·오탐 기록과 되돌리기 목록을 지운다 (D-240)."""
+        if not paths:
+            return
+        with self._review_lock:
+            self._undo = [u for u in self._undo if u["path"] not in paths]
+            _actions.forget_wiped(paths, marks, [(f["path"], f.get("size")) for f in self._scanner.files if f["status"] != "removed"])
 
     def _mark_shared(self, i, path, shared, did):
         """고른 이름만 처리하고 내용은 다른 파일에 남은 것 (D-239) — '완전 삭제함'이라고 적지 않는다."""
