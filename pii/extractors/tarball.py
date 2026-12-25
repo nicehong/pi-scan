@@ -217,7 +217,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     note(inner, "압축을 푼 크기 합계 상한(4GB)을 넘어 나머지는 검사하지 않음")
                     break
                 tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
-                un0 = unread_mark(settings)
+                un0, done0, read_any = unread_mark(settings), state["scanned"], False
                 try:
                     if size is None:                     # 단일 gz: 풀린 크기를 미리 알 수 없어 상한까지만 풂
                         cap = min(limit, bomb_cap, MAX_TOTAL - state["total"])
@@ -253,6 +253,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                         for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                             if real:
                                 seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                            read_any = True
                             yield mark(seg, k)
                         continue
                     if size == 0:
@@ -267,11 +268,14 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                         seg.member = prefix + inner
                         if real:
                             seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                        read_any = True
                         yield relabel(seg, k, root, state, ext)
-                except CannotScan as e:
-                    note(inner, str(e))
-                except (tarfile.TarError, OSError, RuntimeError, EOFError, zlib.error) as e:
-                    note(inner, f"꺼내지 못함 ({type(e).__name__})")
+                except MemoryError:
+                    raise
+                except Exception as e:               # 깨진 문서는 어떤 오류든 낼 수 있음 — 그 파일만 건너뛰고 나머지는 끝까지 (D-248)
+                    if not read_any:
+                        state["scanned"] = done0   # 읽지 못한 파일은 세지 않음 — 하나도 읽지 못한 압축이 '이상 없음'이 되지 않게
+                    note(inner, str(e) if isinstance(e, CannotScan) else f"꺼내지 못함 ({type(e).__name__})")
                 finally:
                     unread_prefix(settings, un0, inner)
                     if os.path.exists(tmp):

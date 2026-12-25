@@ -23,7 +23,7 @@ from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .legal_basis import CATEGORIES, RISK_ORDER
 from .loose13 import Loose13
-from . import session_store, tempfiles
+from . import links, session_store, tempfiles
 from .session_store import exc_sig, fingerprint
 from .compact import CFinding, compact_file, gkey, is_fp
 from .settings import GRADE_ORDER, normalize, resolve_workers
@@ -271,6 +271,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
     exc = settings.get("_exceptions") or {}
     sha = _Sha(long_path(path))
     ocr_stats: dict = {}                                 # 글자 인식 응답 없음·끔 수 (D-119 B1·D-121)
+    zip_report: list = []                                # 압축·메일 안에서 건너뛴 파일 [(이름, 사유)]
     spoof_dir = None
     settle = None                                        # 표지·붙임표 없는 13자리의 등급 정하기 (D-241)
     drop0 = None
@@ -398,7 +399,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         lot_hdr = ["", 0]                        # 위쪽 로트 표 머리 줄과 그 뒤 줄 수 (D-159)
         lot_hdr_z = [None]
         id_page = [None, False, 0]                # [쪽, 그 쪽에서 신분 번호 낱말을 봤는가, 지난 단위 수] (D-210)
-        zip_report: list = []
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
         loose = Loose13(GRADE_ORDER["suspect"] >= min_order)       # 표지·붙임표 없는 13자리를 같은 꼴끼리 셈 (D-241)
@@ -698,6 +698,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["status"] = "cannot"
         res["message"] = str(e)
         res["findings"] = []
+        if zip_report:                                    # 안의 파일을 하나도 읽지 못함 — 파일마다 까닭을 보여 줌 (D-248)
+            res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
         from .extractors.base import EncryptedArchive
         if isinstance(e, EncryptedArchive):
             # 통째로 암호 걸린 압축: 손상·오류가 아니라 'DRM·암호'. PI-Scan이 만든 보관본이면 따로 표시 (3차 검토 U-1)
@@ -1239,6 +1241,7 @@ class Scanner:
         self.pause_started = 0.0
         self.unreadable_dirs: list[dict] = []    # 열지 못한 폴더 (권한 없음 등)
         self.skipped_by_type: dict[str, int] = {}  # 설정 › 파일 형식에서 끈 묶음별 건너뛴 파일 수 (D-48)
+        self._real: dict = {}         # 연결 폴더로 이어진 곳에서 찾은 파일의 실제 위치 {경로: 실제 경로} (D-247)
         # 글자 인식 응답 없음이 여러 파일에서 이어지면 알림 (D-121) — 검사는 멈추지 않음(기본 동작이 '응답 없는 파일만
         # 건너뛰고 계속'이라 멈춰 기다릴 이유가 없음, 사용자 결정 2026-12-02). 처음엔 창, 그 뒤엔 경고 줄에 수만 갱신(화면)
         self.ocr_stall_files = 0      # 응답 없음이 한 번이라도 있었던 파일 수
@@ -1394,7 +1397,8 @@ class Scanner:
     # 리눅스 가상 파일 시스템(실제 파일이 아님) — '/' 전체 검사 때 들어가면 느려지거나 멈출 수 있다 (D-40)
     LINUX_PSEUDO = ("/proc", "/sys", "/dev", "/run")
 
-    def _excluded(self, name: str, full: str) -> bool:
+    def _excluded(self, name: str, full: str, attrs: Optional[int] = None) -> bool:
+        """들어가지 않는 폴더인지. attrs: 이미 알아낸 폴더 속성(없으면 물어봄) — 연결 폴더는 그 폴더 자신의 속성 (D-247)."""
         if os.name != "nt" and os.path.abspath(full) in self.LINUX_PSEUDO:
             return True
         low = name.lower()
@@ -1404,28 +1408,35 @@ class Scanner:
             return True
         if tempfiles.is_own(full):
             return True          # 검사하면서 압축 등을 풀어 둔 우리 임시 폴더 — 목록을 만들면서 검사하므로 끼어들 수 있음 (D-198)
-        try:
-            attrs = getattr(os.stat(full), "st_file_attributes", 0)
-            if attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
-                return True
-        except (OSError, AttributeError):
-            pass
-        return False
+        if attrs is None:
+            attrs = links.folder_info(full)[0]
+        return bool(attrs & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM))
 
     def _list(self, emit=None, stop=lambda: False) -> list[str]:
-        """검사할 파일 목록. emit 을 주면 찾는 대로 하나씩 넘긴다 — 목록을 만들면서 바로 검사 (D-198)."""
+        """검사할 파일 목록. emit 을 주면 찾는 대로 하나씩 넘긴다 — 목록을 만들면서 바로 검사 (D-198).
+        실제로 같은 폴더에는 한 번만 들어간다 (D-247). 연결 폴더는 고른 폴더를 모두 훑은 뒤에 보고, 이미 훑은 곳으로 이어져 있으면 들어가지
+        않는다 — 원래 폴더와 함께 있어도, 위 폴더로 되돌아가는 연결이 있어도 파일은 원래 경로로 한 번만 나온다."""
         out, seen = [], set()
         allow = allowed_ext(self.options.get("file_groups"))
         sniff = bool(self.options.get("sniff_content", True))
+        sub = self.options["include_subfolders"]
+        tops = set()                  # 들어간 곳의 실제 위치 (고른 폴더, 연결 폴더로 이어진 곳)
+        pending = deque()             # 나중에 볼 연결 폴더: (보이는 경로, 그 자리의 실제 경로)
+        ids = set()                   # 어디로 이어졌는지 모르는 채 들어간 연결 폴더의 폴더 번호
 
-        def push(p):
+        def halted():
+            return self.cancel_event.is_set() or stop()
+
+        def push(p, real=""):
             seen.add(p)
             out.append(p)
             self.listed = len(out)
+            if real:
+                self._real[p] = real
             if emit:
                 emit(p)
 
-        def add(p, explicit=False):
+        def add(p, explicit=False, real=""):
             ext = os.path.splitext(p)[1].lower()
             base = os.path.basename(p)
             if ext in SUPPORTED_EXT and ext not in allow and not explicit:
@@ -1443,10 +1454,51 @@ class Scanner:
                 if not real or real not in SUPPORTED_EXT or real not in allow:
                     return
             if not base.startswith("~$") and p not in seen:
-                push(p)
+                push(p, real)
 
+        def walked(real):
+            """실제 위치가 real 인 폴더를 이미 훑었는지. 위로 올라가며 들어간 곳을 찾되, 사이에 들어가지 않는 폴더가 있으면 훑지 않은 것."""
+            while tops:
+                if links.key(real) in tops:
+                    return True
+                up = os.path.dirname(real)
+                attrs, link = links.folder_info(real)
+                if not sub or up == real or link or self._excluded(os.path.basename(real), real, attrs):
+                    break
+                real = up
+            return False
+
+        def walk(top, real, linked=False):
+            """top 아래를 훑는다. real: top 의 실제 위치. linked: 고른 폴더 안의 연결 폴더를 따라온 것 — 파일마다 실제 위치를 남긴다."""
+            def at(p):                       # top 아래의 보이는 경로 → 실제 경로
+                return os.path.join(real, p[len(top):].lstrip(os.sep))
+            tops.add(links.key(real))
+            for root, dirs, files in os.walk(to_extended(top), onerror=self._dir_error):
+                root = from_extended(root)   # 화면·결과에는 일반 경로 (읽을 때 다시 long_path 적용)
+                while self.pause_event.is_set() and not halted():
+                    time.sleep(0.1)          # 목록 스레드의 기다림은 '읽던 자리에서 멈춤'(_held)과 따로
+                if halted():
+                    return
+                if self.state == "listing":
+                    self.current = root
+                keep = []
+                for d in sorted(dirs) if sub else ():
+                    full = os.path.join(root, d)
+                    attrs, link = links.folder_info(full)
+                    if self._excluded(d, full, attrs):
+                        continue
+                    if link:
+                        pending.append((full, at(full)))
+                    elif len(tops) == 1 or links.key(at(full)) not in tops:      # 이미 들어간 곳(따로 고른 폴더 등)은 건너뜀
+                        keep.append(d)
+                dirs[:] = keep
+                for f in sorted(files):
+                    p = os.path.join(root, f)
+                    add(p, real=at(p) if linked else "")
+
+        later = []                    # 실제 위치가 다른 이름(연결 폴더·네트워크 드라이브 등)으로 고른 폴더 — 원래 이름으로도 골랐으면 그쪽을 먼저
         for target in self.targets:
-            if self.cancel_event.is_set() or stop():
+            if halted():
                 break
             t = os.path.abspath(target)
             if os.path.isfile(t):
@@ -1456,20 +1508,31 @@ class Scanner:
                 else:
                     push(t)        # 직접 고른 파일은 '지원하지 않는 형식'으로라도 결과에 남긴다
             elif os.path.isdir(t):
-                for root, dirs, files in os.walk(to_extended(t), onerror=self._dir_error):
-                    root = from_extended(root)   # 화면·결과에는 일반 경로 (읽을 때 다시 long_path 적용)
-                    while self.pause_event.is_set() and not self.cancel_event.is_set() and not stop():
-                        time.sleep(0.1)          # 목록 스레드의 기다림은 '읽던 자리에서 멈춤'(_held)과 따로
-                    if self.cancel_event.is_set() or stop():
-                        break
-                    if self.state == "listing":
-                        self.current = root
-                    if self.options["include_subfolders"]:
-                        dirs[:] = sorted(d for d in dirs if not self._excluded(d, os.path.join(root, d)))
-                    else:
-                        dirs[:] = []
-                    for f in sorted(files):
-                        add(os.path.join(root, f))
+                real = links.real_dir(t)
+                if links.key(real) != links.key(t):
+                    later.append((t, real))
+                elif not walked(real):
+                    walk(t, real)
+        for t, real in later:
+            if not halted() and not walked(real):
+                walk(t, real)
+        while pending and not halted():
+            link, spot = pending.popleft()
+            real = links.real_dir(link)
+            known = links.key(real) not in (links.key(spot), links.key(link))      # 어디로 이어졌는지 아는지 (파일 서버 안의 연결 폴더 등은 모름)
+            again = walked(real)
+            if not known and not again:
+                try:
+                    me = links.folder_id(link)
+                except OSError as e:             # 열 수 없거나, 되돌아가는지 알 수 없는 곳 — 조용히 빠뜨리지 않고 '열지 못한 폴더'로
+                    self._dir_error(e)
+                    continue
+                again = me in ids or me in links.ids_above(link)
+                ids.add(me)
+            if again:
+                log.info("link_skip path=%s real=%s", link, real)
+            else:
+                walk(link, real, linked=known)
         return out
 
     # ---- 바뀌지 않은 파일 (D-60)
@@ -1929,6 +1992,9 @@ class Scanner:
                     log.warning("scan: 글자 인식 응답 없음이 파일 %d개에서 이어짐 — 알림", self.ocr_stall_files)
                 self.ocr_alert = {"files": self.ocr_stall_files}
         compact_file(res)                      # 검출을 작게 보관 (D-79)
+        res.pop("real_path", None)             # 지난 결과를 다시 쓴 것이면 그때의 값
+        if res["path"] in self._real:          # 연결 폴더로 이어진 곳에서 찾은 파일 (D-247)
+            res["real_path"] = self._real[res["path"]]
         with self.lock:
             res["index"] = len(self.files)
             self.files.append(res)
@@ -2061,6 +2127,7 @@ class Scanner:
             "slept": round(self.slept_total),
             "files_reused": sum(1 for f in files if f.get("reused")),
             "files_partial": sum(1 for f in files if f.get("partial")),      # 일부만 검사한 파일 (동영상 글자 인식 상한, D-116)
+            "files_linked": sum(1 for f in files if f.get("real_path")),     # 연결 폴더로 이어진 곳에서 찾은 파일 (D-247)
             "restored_at": self.restored_at,
             "compare": self.compare(files) if isinstance(getattr(self, "compare_base", None), dict) else None,   # 지난 검사와 비교 (3차 검토 ②)
         }
@@ -2160,6 +2227,9 @@ class Scanner:
             res = scan_file(old["path"], opts)
             res["index"] = i
             res["rescanned"] = time.strftime("%H:%M:%S")
+            real = links.real_place(old["path"]) if old.get("real_path") else ""       # 그사이 연결이 바뀌었을 수 있어 다시 알아봄 (D-247)
+            if real:
+                res["real_path"] = real
             compact_file(res)
             with self.lock:
                 self.files[i] = res

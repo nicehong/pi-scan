@@ -127,7 +127,7 @@ class NestedSevenZipReveal(_AppData):
         """정리 반복문이 주인 표시(.owner)를 덮어쓰지 않음 — 7z·zip·메일 꺼내기 모두."""
         import re
         src = open(os.path.join(ROOT, "pii", "extractors", "sevenzip.py"), encoding="utf-8").read()
-        m = re.search(r"for dirpath, _, \w+ in os\.walk\(tmpdir\):.*\n(.*\n){1,4}", src)
+        m = re.search(r"for dirpath, _, \w+ in walk_inside\(tmpdir\):.*\n(.*\n){1,4}", src)
         self.assertIsNotNone(m, "7z 정리 반복문을 찾지 못함")             # zip·메일은 꺼낸 파일마다 지우고 폴더째 지움(반복문 없음)
         self.assertIn("OWNER", m.group(0), "7z 정리 반복문이 주인 표시까지 덮어씀")
 

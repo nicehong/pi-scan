@@ -50,12 +50,26 @@ def member_name(info: zipfile.ZipInfo) -> str:
         return info.filename
 
 
+def _names(path: str) -> int:
+    """같은 내용을 가리키는 파일 이름의 수 (하드 링크)"""
+    try:
+        return os.stat(path).st_nlink
+    except OSError:
+        return 1
+
+
 def _shred(path: str) -> str:
     """꺼낸 임시 파일을 무작위 값으로 덮어쓰고(디스크 반영 fsync) 지운다. 결과를 구분해 돌려준다 (D-123 ③):
     'ok' 덮어쓴 뒤 지움 · 'deleted_unwiped' 지웠지만 덮어쓰기가 실패하거나 일부만 됨 · 'left' 지우지 못하고 남음.
     덮어쓰기를 다 못 한 파일을 '안전하게 지웠다'고 하지 않는다. SSD·일부 파일 시스템은 덮어쓰기만으로 물리적 완전 삭제가
-    보장되지 않는다(내부 재배치·저널·스냅숏). 링크는 그 이름만 지운다 — 가리키는 바깥 파일을 덮어쓰지 않게 (D-239)."""
-    if os.path.islink(path):
+    보장되지 않는다(내부 재배치·저널·스냅숏). 링크는 그 이름만 지운다 — 가리키는 바깥 파일을 덮어쓰지 않게 (D-239).
+    내용을 함께 쓰는 이름이 더 있으면(rar5 의 하드 링크) 이름만 지우고, 마지막 이름을 지울 때 덮어쓴다 — 아직 읽지 않은 파일이 깨지지 않게 (D-248)."""
+    if not os.path.islink(path):
+        try:
+            os.chmod(path, 0o600)      # 압축 안에서 '읽기 전용'이던 파일은 Windows 에서 덮어쓰지도 지우지도 못해 원본이 임시 폴더에 남았음 (D-248)
+        except OSError:
+            pass
+    if os.path.islink(path) or _names(path) > 1:
         try:
             os.remove(path)
         except OSError:
@@ -286,7 +300,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 note(inner, f"압축 안의 압축은 {MAX_DEPTH}단계까지만 검사")
                 continue
             tmp = os.path.join(tmpdir, f"m{secrets.token_hex(6)}{ext}")
-            un0 = unread_mark(settings)
+            un0, done0, read_any = unread_mark(settings), state["scanned"], False
             try:
                 if in_memory(ext, info.file_size):
                     tmp = MemPath(tmp, _read_member(zf, info))       # 디스크에 풀지 않음 (D-219)
@@ -310,6 +324,7 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     for seg in extract_archive(tmp, inner_settings, prefix + inner + SEP, depth + 1, state):
                         if real:
                             seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                        read_any = True
                         yield mark(seg, k)
                     continue
                 if info.file_size == 0:
@@ -324,11 +339,14 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                     seg.member = prefix + inner
                     if real:
                         seg.notes.append((0, max(1, len(seg.text)), member_note(real)))
+                    read_any = True
                     yield relabel(seg, k, root, state, ext)
-            except CannotScan as e:
-                note(inner, str(e))
-            except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as e:
-                note(inner, f"꺼내지 못함 ({type(e).__name__})")
+            except MemoryError:
+                raise
+            except Exception as e:                   # 깨진 문서는 어떤 오류든 낼 수 있음 — 그 파일만 건너뛰고 나머지는 끝까지 (D-248)
+                if not read_any:
+                    state["scanned"] = done0            # 읽지 못한 파일은 세지 않음 — 하나도 읽지 못한 압축이 '이상 없음'이 되지 않게
+                note(inner, str(e) if isinstance(e, CannotScan) else f"꺼내지 못함 ({type(e).__name__})")
             finally:
                 unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):

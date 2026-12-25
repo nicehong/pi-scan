@@ -21,6 +21,7 @@
 | Python | **3.11 이상** (3.12 권장 — 설계서 기준) | Pillow 13.0.0이 3.11 이상만 지원해 3.9(RHEL 9 기본 python3)로는 설치되지 않음 (확인됨). RHEL에서 제공하는 python3.11/python3.12 패키지 사용 여부는 수행사가 확인 |
 | 파이썬 패키지 | `requirements.txt` (버전 고정) | 엔진만 쓸 때는 `pyinstaller`·`pywebview`를 빼고 설치해도 됨 (리눅스 시험 작업이 이렇게 설치) |
 | 글자 인식 | Tesseract 5 권장 + 한국어(kor)·영어(eng) 학습 데이터 | RHEL 9 계열은 AppStream에 `tesseract` **4.1.1**과 `tesseract-langpack-kor`·`-eng` 4.1.0이 있음 (Rocky Linux 9 자동 시험에서 확인, 2026-11-30). 아래 3-2 참고. 묶음 실행 파일이 없으면 `PATH`의 `tesseract`를 씀 (`pii/extractors/binary.py` `tesseract_cmd`) |
+| 7z·rar 압축 | `7z`(또는 `7zz`) 명령 | 없으면 7z·rar 는 '검사 못함'. 배포판 꾸러미에 rar 를 푸는 부품이 빠져 있을 수 있음 — Ubuntu 24.04 의 `7zip` 은 압축된 rar 를 풀지 못하고 `7zip-rar` 를 따로 설치해야 함(확인됨, 2026-12-25). 부품이 없으면 그 rar 는 '검사 못함'으로 나옴(D-248). RHEL 은 확인 필요 |
 | 시험용 한글 글꼴 | 나눔고딕 또는 Noto Sans CJK | 합성 샘플(PDF·이미지)을 만들 때만 필요 (`tests/make_samples.py`의 `FONT` 목록). Noto CJK(.ttc)는 reportlab이 못 읽어 PDF 샘플은 내장 CID 글꼴로 자동 대체 |
 | 데스크톱 창 (선택) | pywebview 6.2.1 + GTK(WebKit2GTK, PyGObject) 또는 Qt(PyQt/QtWebEngine) | 없으면 자동으로 브라우저 모드로 엶 (`app.py` `main`) |
 

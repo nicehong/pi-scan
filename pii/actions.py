@@ -20,7 +20,7 @@ import shutil
 import threading
 import time
 
-from . import winlock
+from . import links, winlock
 from .extractors.base import from_extended, long_path
 from .settings import data_dir
 
@@ -679,6 +679,9 @@ def history() -> list:
 
 
 def log_action(action: str, path: str, result: str, detail: str = ""):
+    if action in ("wipe", "recycle", "encrypt"):             # 연결 폴더로 이어진 곳의 파일이면 어디의 파일을 처리했는지 남긴다 (D-247)
+        real = real_place(path)
+        detail += (" · " if detail and real else "") + (f"실제 위치: {real}" if real else "")
     with _lock:
         d = load()
         _history(d, action, path, result, detail)
@@ -891,7 +894,7 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
     if os.path.exists(lp):
         raise ActionError("삭제 후에도 파일이 남아 있습니다")
     log_action("wipe", path, "완료", shared_text(shared) if shared else f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제"
-               + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(os.path.dirname(path) or path) else ""))
+               + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(real_place(path) or path) else ""))
     return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
 
 
@@ -944,11 +947,17 @@ def is_network_path(path: str) -> bool:
     return _linux_mount_fs(path) in NET_FS
 
 
+def real_place(path: str, memo: dict = None) -> str:
+    """연결 폴더로 이어진 곳의 파일이면 실제 위치, 아니면 '' (D-247). 네트워크 위치는 묻지 않는다 — 폴더마다 물어보면 오래 걸리고(D-228),
+    파일 서버 안의 연결 폴더는 서버가 따라가서 어디로 이어졌는지 알 수도 없다."""
+    return "" if is_network_path(path) else links.real_place(path, memo)
+
+
 def recycle_file(path: str, seen: dict = None) -> dict:
     """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
     네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen·돌려주는 값: wipe_file 과 같음."""
     _check_target(path)
-    if is_network_path(path):
+    if is_network_path(real_place(path) or path):
         raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows는 네트워크 파일을 바로 영구 삭제함). "
                           "완전 삭제나 암호화 보관을 쓰세요")
     st = os.stat(long_path(path))

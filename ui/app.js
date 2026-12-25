@@ -756,6 +756,8 @@ async function refreshFiles(force) {
 const STATUS_TABS = [["all", "전체"], ["detected", "검출"], ["need_check", "확인 필요"], ["cannot", "검사 못함"], ["done", "조치·예외"]];
 const inTab = (f, tab) => tab === "all" || f.status === tab || (tab === "done" && (f.status === "excepted" || f.status === "removed"));
 S.picked = new Set();
+// 연결 폴더로 이어진 곳에서 찾은 파일은 보이는 경로와 실제 위치가 다르다 (D-247)
+const pathTip = (f) => f.path + (f.real_path ? `\n실제 위치: ${f.real_path}` : "");
 function renderFileList() {
   const cnt = { all: S.files.length };
   for (const f of S.files) { cnt[f.status] = (cnt[f.status] || 0) + 1; if (f.status === "excepted" || f.status === "removed") cnt.done = (cnt.done || 0) + 1; }
@@ -796,7 +798,7 @@ function renderFileList() {
     const canPick = !S.scanning && f.status !== "removed";
     return `<div class="frow${S.picked.has(f.index) ? " picked" : ""}">
       ${canPick ? `<label class="pick"><input type="checkbox" data-pick="${f.index}" ${S.picked.has(f.index) ? "checked" : ""} aria-label="${esc(f.name)} 선택"></label>` : ""}
-      <button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(f.path)}">
+      <button class="fitem" data-sel="${f.index}" aria-current="${S.sel === f.index}" title="${esc(pathTip(f))}">
       <span class="t"><span class="n">${esc(f.name)}${f.partial ? ` <span class="tag warn" title="${esc(partialShort(f.partial))}">⚠ 일부만 검사</span>` : ""}</span><span class="s">${esc(sub2)}${f.fp_count ? ` · 오탐 처리 ${fmt(f.fp_count)}` : ""}</span></span>
       <span class="badge b-${f.status}">${esc(badge)}</span></button></div>`;
   }).join("") + (!list.length && S.files.length ? `<p class="muted" style="padding:16px">조건에 맞는 파일이 없습니다.</p>` : "");
@@ -907,6 +909,7 @@ function nextSteps(s) {
   // DRM·암호화는 위험 항목이 아니라 '읽지 못함' 안내 — 회색 표지, 등록 요청 문구는 파일 상세에만 (D-118 ④)
   if (s.files_protected) out.push(`<li><span class="lab info">DRM·암호화</span><span>DRM(Fasoo 등)이나 암호화로 내용을 읽지 못한 파일 ${fmt(s.files_protected)}개${s.files_vault ? ` (그중 PI-Scan 암호화 보관본 ${fmt(s.files_vault)}개 — 정상)` : ""}${nsBtns([["목록 보기", "list:protected"]])}</span></li>`);
   if (s.unreadable_dirs_total) out.push(`<li><span class="lab">열지 못한 폴더</span><span>접근 권한 등으로 열지 못한 폴더 ${fmt(s.unreadable_dirs_total)}개는 검사하지 않았습니다. 예: ${esc(s.unreadable_dirs.slice(0, 3).map((d) => d.path).join(", "))}</span></li>`);
+  if (s.files_linked) out.push(`<li><span class="lab info">연결 폴더</span><span>고른 폴더 안에 다른 곳으로 이어진 폴더가 있어 그곳의 파일 ${fmt(s.files_linked)}개도 검사했습니다. 파일마다 실제 위치를 함께 보여 줍니다.${nsBtns([["파일 보기", "list:linked"]])}</span></li>`);
   if (s.findings_total) out.push(`<li><span class="lab info">조치</span><span>업무에 필요 없는 파일은 지우고, 보관해야 하면 가리거나 암호를 걸고 접근 권한을 줄이세요. 조치 뒤 [다시 검사]로 확인하세요.${nsBtns([[`검출 파일 ${fmt(s.files_detected + s.files_need_check)}개 선택 → 조치`, "pick:found"]])}</span></li>`);
   if (s.pii_files) out.push(`<li><span class="lab info">개인정보파일</span><span>같은 항목이 여러 행에 반복되는 표 파일 ${fmt(s.pii_files)}개는 개인정보파일일 수 있습니다. <span class="law">(개인정보 보호법 제2조제4호)</span>${nsBtns([["파일 보기", "list:pii"]])}</span></li>`);
   if (s.skipped_by_type_total) out.push(`<li><span class="lab info">형식 제외</span><span>설정 › 파일 형식에서 끈 형식의 파일 ${fmt(s.skipped_by_type_total)}개는 검사하지 않았습니다 (${esc(s.skipped_by_type.map((x) => `${x.name} ${fmt(x.count)}`).join(", "))}).</span></li>`);
@@ -936,9 +939,9 @@ function runNextStep(act) {
   const [kind, a, b] = act.split(":");
   const sets = { rrn: () => filesWhere((f) => (f.counts || {}).rrn), ab: () => filesWhere((f) => hasCat(f, ["A", "B"])),
     found: () => filesWhere((f) => f.status === "detected" || f.status === "need_check"), sensitive: () => filesWhere((f) => (f.sensitive || []).length),
-    partial: () => filesWhere((f) => f.partial),
+    partial: () => filesWhere((f) => f.partial), linked: () => filesWhere((f) => f.real_path),
     newpii: () => { const set = new Set((S.summary.compare || {}).new_files || []); return filesWhere((f) => set.has(f.path)); }, protected: () => filesWhere((f) => f.status === "cannot" && f.protected), pii: () => filesWhere((f) => f.is_pii_file) };
-  const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", newpii: "지난 검사 뒤 새로 생긴 개인정보 파일", protected: "DRM·암호화", pii: "개인정보파일" };
+  const labels = { rrn: "주민등록번호", ab: "암호화 대상", found: "검출", sensitive: "민감정보", partial: "일부만 검사", linked: "연결 폴더로 이어진", newpii: "지난 검사 뒤 새로 생긴 개인정보 파일", protected: "DRM·암호화", pii: "개인정보파일" };
   if (kind === "loc") {                       // 전체 발견 위치를 그 조건으로
     S.sel = "all";
     S.pane = { type: a === "type" ? b : "", grade: a === "grade" ? b : "", text: "", offset: 0, total: 0, group: groupOn(), risk: a === "risk" ? b : "", review: "" };
@@ -1458,7 +1461,8 @@ async function renderFilePane(index) {
     (f.sensitive.length ? `<span class="tag danger">민감정보 동반: ${f.sensitive.map((c) => f.total ? `<button class="link" data-sens="${esc(c)}" title="이 표시가 붙은 검출만 아래 목록에 보여 줍니다">${esc(c)}</button>` : esc(c)).join(", ")}</span>` : "");
   const head = `<div class="pane-head"><div class="ttl">
       <div class="row wrap"><strong>${esc(f.name)}</strong><span class="badge b-${f.status}">${st}${f.total ? ` ${fmt(f.total)}건` : ""}</span>${tags}</div>
-      <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div></div>
+      <div class="path">${esc(f.path)} · ${esc(f.format || "")} · ${fmt(Math.ceil((f.size || 0) / 1024))}KB</div>
+      ${f.real_path ? `<div class="path" title="고른 폴더 안의 연결 폴더를 따라가 찾은 파일입니다. 조치하면 실제 위치의 파일이 바뀝니다">실제 위치: ${esc(f.real_path)}</div>` : ""}</div>
       ${f.total && !S.scanning ? `<button class="btn" id="btnReview" title="한 건씩 보며 글쇠로 맞음·오탐을 고릅니다 (O 맞음 · X 오탐 · ↓ 건너뛰기 · Ctrl+Z 되돌리기)">연속 검토</button>` : ""}
       <button class="btn" data-open="${esc(f.path)}">파일 열기</button>
       <button class="btn loc" data-folder="${esc(f.path)}">파일 위치</button>
@@ -1471,19 +1475,19 @@ async function renderFilePane(index) {
     bindPane();
     return;
   }
+  // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50). 보여 줄 검출이 없으면 펼쳐 둔다 — 하나도 읽지 못한 압축에서도 (D-248)
+  const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"${f.total ? "" : " open"}><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
+      <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${msgHtml(z.reason)}</li>`).join("")}</ul></details>` : "";
   if (f.status === "cannot" || f.status === "clean") {
     const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";
     const note = f.status === "clean" ? esc(f.message || "이 파일에서는 개인정보가 발견되지 않았습니다.")
       : `<strong>검사하지 못했습니다</strong><br>${msgHtml(f.message)}${f.protected ? drm : ""}`;
-    $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>`;
+    $("pane").innerHTML = head + `<div class="notice ${f.status === "cannot" ? "info" : ""}">${note}</div>` + zipNote;
     bindPane();
     return;
   }
   const byType = (S.summary ? S.summary.by_type : S.info.catalog.map((t) => ({ id: t.id, name: t.name, category: t.category, count: 0 })));
   const list = byType.filter((t) => f.counts[t.id]).map((t) => ({ id: t.id, name: t.name, category: t.category, count: f.counts[t.id] }));
-  // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50)
-  const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
-      <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${msgHtml(z.reason)}</li>`).join("")}</ul></details>` : "";
   const partNote = f.partial ? `<div class="notice warnbox"><b>⚠ 일부만 검사했습니다</b> — ${esc(partialLong(f.partial))}</div>` : "";
   const vidNote = partNote + (f.video_report && f.video_report.length ? `<div class="notice info small"><b>동영상 검사</b> — ${f.video_report.map(esc).join(" · ")}</div>` : "");
   $("pane").innerHTML = head + `<div class="rvbar" id="rvBar" hidden></div>` + zipNote + vidNote + typeChips(list, S.pane.type, f.counts, true) +
@@ -1649,7 +1653,7 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
   const on = new Set((mixed ? pii : usable).map((f) => f.index));
   let q = "", page = 1;
   const chosen = () => files.filter((f) => on.has(f.index));
-  const shown = () => q ? order.filter((f) => f.path.toLowerCase().includes(q)) : order;
+  const shown = () => q ? order.filter((f) => pathTip(f).toLowerCase().includes(q)) : order;
   const html = `<div class="tgbox"><div class="tghead"><b id="tgCount" aria-live="polite"></b><span class="grow"></span>
       ${files.length > 12 ? `<input type="search" id="tgFind" placeholder="파일 이름·경로 찾기" aria-label="대상 파일 찾기">` : ""}
       ${files.length > 1 ? `<button type="button" class="btn sm" id="tgAll">모두 고르기</button><button type="button" class="btn sm" id="tgNone">모두 빼기</button>` : ""}</div>
@@ -1666,8 +1670,8 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
   };
   const draw = () => {
     const l = shown(), last = Math.max(1, Math.ceil(l.length / TG_PER)); page = Math.min(page, last);
-    $("tgList").innerHTML = l.slice((page - 1) * TG_PER, page * TG_PER).map((f) => `<label class="tg${can(f) ? "" : " off"}" title="${esc(f.path)}"><input type="checkbox" data-tg="${f.index}" ${on.has(f.index) ? "checked" : ""} ${can(f) ? "" : "disabled"}>
-        <span class="tgname">${esc(f.name)}</span><span class="tgpath">${esc(f.path.slice(0, Math.max(0, f.path.length - f.name.length)))}</span>
+    $("tgList").innerHTML = l.slice((page - 1) * TG_PER, page * TG_PER).map((f) => `<label class="tg${can(f) ? "" : " off"}" title="${esc(pathTip(f))}"><input type="checkbox" data-tg="${f.index}" ${on.has(f.index) ? "checked" : ""} ${can(f) ? "" : "disabled"}>
+        <span class="tgname">${esc(f.name)}</span><span class="tgpath">${f.real_path ? "실제 위치: " : ""}${esc((f.real_path || f.path).slice(0, -f.name.length))}</span>
         ${weakBox && ONLY_SUSPECT(f) ? `<span class="tgweak">'의심'만</span>` : ""}<span class="tgn">${can(f) ? (HAS_PII(f) ? esc(topTypes(f).slice(0, 2).map(([k, v]) => `${typeName(k)} ${fmt(v)}`).join(" · ")) : esc(f.status_label || "")) : "네트워크 위치 — 건너뜀"}</span></label>`).join("") || `<div class="muted small" style="padding:8px">찾는 파일이 없습니다</div>`;
     $("tgPage").innerHTML = last > 1 ? `<button type="button" class="btn sm" data-tgp="-1" ${page <= 1 ? "disabled" : ""}>이전</button><span>${fmt(page)} / ${fmt(last)}쪽 (${fmt(l.length)}개)</span><button type="button" class="btn sm" data-tgp="1" ${page >= last ? "disabled" : ""}>다음</button>` : "";
   };
@@ -1686,7 +1690,7 @@ function targetPicker(files, { onlyPii = false, skip = null, onChange = null } =
 // 덮어써도 내용이 남을 수 있는 곳 안내. kinds: 파일 번호 → ssd·hdd·network (암호화 보관도 원본을 덮어써 지우므로 짧은 안내를 둠, D-228)
 function wipeNote(list, kinds) {
   const nNet = list.filter((f) => kinds.get(f.index) === "network").length, hasSsd = list.some((f) => kinds.get(f.index) === "ssd");
-  return `<div class="warnbox">${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+  return `<div class="warnbox">${linkedNote(list, "wipe") && `${linkedNote(list, "wipe")}<br>`}${hasSsd ? "<b>SSD에 있는 파일이 있습니다.</b> SSD는 저장 위치를 내부에서 옮겨 쓰기 때문에 덮어쓰기만으로 이전 내용이 완전히 지워진다고 보장할 수 없습니다. " : "SSD에 있는 파일은 덮어쓰기만으로 완전 삭제가 보장되지 않습니다. "}장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
     + (nNet ? `<br><b>네트워크 위치의 파일 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전(스냅숏)에 내용이 남아 있을 수 있습니다. 서버 관리자에게 백업 보존 정책을 확인하세요.` : "")
     + (sharedNote(list, kinds) && `<br>${sharedNote(list, kinds)}`)
     + `<br>근거: 개인정보 보호법 시행령 제16조, 안전성 확보조치 기준 제13조</div>`;
@@ -1697,6 +1701,12 @@ async function pathKinds(files) {
   const kinds = new Map(files.map((f, i) => [f.index, (r.kinds || [])[i] || ""]));
   kinds.shared = new Set((r.shared || []).map((i) => files[i].index));
   return kinds;
+}
+// 연결 폴더로 이어진 곳의 파일은 고른 폴더 밖에 있을 수 있다 — 어디의 파일이 처리되는지 누르기 전에 알린다 (D-247)
+const DOES = { wipe: "지워집니다", recycle: "휴지통으로 갑니다", encrypt: "암호 압축 파일로 바뀝니다" };
+function linkedNote(list, what) {
+  const n = list.filter((f) => f.real_path).length;
+  return n ? `<b>파일 ${fmt(n)}개는 연결 폴더로 이어진 다른 곳에 있습니다.</b> 목록에 적은 실제 위치의 파일이 ${DOES[what]}.` : "";
 }
 // 고른 이름만 없어지고 내용은 다른 파일에 남는 것을 누르기 전에 알린다 (D-239)
 function sharedNote(list, kinds) {
@@ -1745,7 +1755,7 @@ async function confirmAction(action, indices) {
       warn = (list) => wipeNote(list, kinds);
     } else {
       const net = netIdx.size ? `<b>네트워크 위치의 파일 ${fmt(netIdx.size)}개는 휴지통으로 보내지 않고 건너뜁니다.</b> Windows는 네트워크 드라이브·공유 폴더의 파일을 휴지통에 넣지 않고 바로 영구 삭제합니다. 이 파일들은 [완전 삭제]나 [암호화 보관]을 쓰세요.` : "";
-      warn = (list) => { const t = [net, sharedNote(list, kinds)].filter(Boolean).join("<br>"); return t && `<div class="warnbox">${t}</div>`; };
+      warn = (list) => { const t = [linkedNote(list, "recycle"), net, sharedNote(list, kinds)].filter(Boolean).join("<br>"); return t && `<div class="warnbox">${t}</div>`; };
     }
   }
   if (scanNo !== S.scanNo) return toast("그사이 새 검사를 시작해 조치를 멈췄습니다. 파일을 다시 골라 주세요", 5000);
@@ -1788,7 +1798,7 @@ function confirmEncrypt(files) {
   let kinds = new Map();
   const note = () => {
     const w = $("encWipe"), c = pick.chosen(), nNet = c.filter((f) => kinds.get(f.index) === "network").length; if (!w) return;
-    w.innerHTML = `${c.some((f) => kinds.get(f.index) === "ssd") ? "<b>SSD에 있는 파일이 있습니다.</b> 원본을 덮어써 지워도 SSD에는" : "원본을 덮어써 지워도 SSD에 있던 파일이면"} 이전 내용이 남을 수 있습니다. 장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
+    w.innerHTML = `${linkedNote(c, "encrypt") && `${linkedNote(c, "encrypt")}<br>`}${c.some((f) => kinds.get(f.index) === "ssd") ? "<b>SSD에 있는 파일이 있습니다.</b> 원본을 덮어써 지워도 SSD에는" : "원본을 덮어써 지워도 SSD에 있던 파일이면"} 이전 내용이 남을 수 있습니다. 장비를 폐기·반납할 때는 전체 디스크 암호화(BitLocker 등)나 전용 파기 절차를 함께 쓰세요.`
       + (nNet ? ` <b>네트워크 위치의 원본 ${fmt(nNet)}개</b>는 파일 서버의 백업·이전 버전에 내용이 남아 있을 수 있습니다.` : "") + " " + sharedNote(c, kinds);
   };
   const pick = targetPicker(files, { onlyPii: true, onChange: (c) => {
