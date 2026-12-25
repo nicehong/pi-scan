@@ -54,7 +54,13 @@ def _shred(path: str) -> str:
     """꺼낸 임시 파일을 무작위 값으로 덮어쓰고(디스크 반영 fsync) 지운다. 결과를 구분해 돌려준다 (D-123 ③):
     'ok' 덮어쓴 뒤 지움 · 'deleted_unwiped' 지웠지만 덮어쓰기가 실패하거나 일부만 됨 · 'left' 지우지 못하고 남음.
     덮어쓰기를 다 못 한 파일을 '안전하게 지웠다'고 하지 않는다. SSD·일부 파일 시스템은 덮어쓰기만으로 물리적 완전 삭제가
-    보장되지 않는다(내부 재배치·저널·스냅숏)."""
+    보장되지 않는다(내부 재배치·저널·스냅숏). 링크는 그 이름만 지운다 — 가리키는 바깥 파일을 덮어쓰지 않게 (D-239)."""
+    if os.path.islink(path):
+        try:
+            os.remove(path)
+        except OSError:
+            return "left"
+        return "ok"
     wiped = False
     try:
         size = os.path.getsize(path)
