@@ -20,8 +20,8 @@
 | `PROGRESS.md` 맨 위 '현재 상태' | 지금 판, 시험 상태, 최근 반영, 사용자 확인이 필요한 것, 다음 작업 |
 | `docs/DECISIONS.md` | 사용자가 정한 결정(D-번호). **이미 정한 동작을 임의로 바꾸지 마세요.** 예: 암호화 보관은 검증 뒤 원본 삭제만(원본 유지 선택지 없음), '같은 값 묶어 보기'는 기본 켬, 리눅스는 Tesseract 5.0 이상 지원 |
 | `docs/PLAN.md` · `docs/BACKLOG.md` | 남은 일과 결정 대기 항목 |
-| `docs/UI_0.6.0_PLAN.md` | 0.6.0 화면 개편 단계와 올리는 조건 (별도 갈래 `ui-0.6.0` 에서 작업) |
-| `docs/DESIGN.md` | 처음 설계(6.3a 는 지금의 결과 화면) |
+| `docs/UI_0.6.0_PLAN.md` | 0.6.0 화면 개편의 단계·기능 표·지킬 규칙과 올리는 조건 (별도 갈래 `ui-0.6.0` 에서 작업) |
+| `docs/DESIGN.md` | 처음 설계(6.3a 는 0.5.x 의 결과 화면, 6.3b 는 0.6.0 의 화면) |
 | `README.md` | 사용법·개인정보 처리 방식·알려진 한계 |
 | `docs/PORTING_LINUX.md` | 리눅스·RHEL 차이와 한계 |
 | `docs/EXTERNAL_BENCHMARK.md` · `docs/RESEARCH_PII_ENGINES.md` | 외부 공개 시료(KDPII 등)·다른 엔진과의 비교 측정, 다른 엔진에서 배운 점 |
@@ -40,7 +40,8 @@
 | `pii/links.py` | 연결 폴더(정션) 알아보기와 파일의 실제 위치(D-247). `os.walk` 은 Windows 의 연결 폴더로 들어가므로, 임시 폴더를 훑어 지우는 코드는 `links.walk_inside` 를 씀 |
 | `pii/labels.py` | 글자를 띄어 쓴 표지('성    명'·'담 당 자') 붙이기(D-252). 탐지 규칙에서 표지의 글자 사이 빈칸을 따로 허락하지 말고, 새 표지를 띄어 쓸 수 있으면 여기 목록에 더함. 글자 수와 값의 위치는 바뀌지 않음 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |
-| `ui/` | 화면(`index.html`·`app.js`·`style.css`) |
+| `pii/tidy.py` · `pii/review.py` · `pii/answers.py` · `pii/locs.py` | 새 화면(0.6.0)의 일을 맡는 곳: 목록·답·정하기·되돌리기·정한 대로 실행(`tidy.py`), 묶음·물음·짧은 근거(`review.py`), 답을 파일을 다시 읽지 않고 결과에 맞추기(`answers.py`), 위치 글 나누기(`locs.py`). 화면은 `app.py` 의 `tidy(이름, …)` 하나로 부름. 규칙은 화면이 아니라 여기에 둠(D-237) |
+| `ui/` | 화면. 틀은 `index.html`, 색과 배치는 `style.css`, 그리는 코드는 `runtime.js`(틀에 `{{이름}}`·`<sc-if>`·`<sc-for>` 로 값을 끼워 넣음, 외부 구성요소 없음), 화면별 코드는 `app.js`(흐름·검사할 곳·검사 중)·`list.js`·`file.js`·`table.js`·`run.js`·`settings.js`. 화면들이 상태 하나를 함께 쓰므로 이름이 겹치지 않게 함(화면 시험이 확인) |
 | `cli.py` | 명령줄 검사(결과 코드 0 없음·1 있음·2 오류) |
 | `installer/pi-scan.iss` · `build.bat` · `.github/workflows/` | 설치 파일·빌드·자동 시험 |
 | `tests/` · `tools/ui_test.py` | 단위·통합 시험, 화면 자동 시험 |
@@ -64,8 +65,8 @@
 | 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 7분 |
 ```bash
 python tests/parallel.py                              # 전체를 나눠 함께(리눅스 4코어 약 4분) — 빌드 전에는 이것, build.bat 도 같음 (D-206)
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-26 기준 1,116개, 건너뜀은 환경에 따라 3~8개, 7-Zip 이 없는 Rocky 9 는 45개 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-26 기준 1,076개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-26 기준 1,203개, 건너뜀은 환경에 따라 3~8개, 7-Zip 이 없는 Rocky 9 는 45개 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-26 기준 1,163개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
@@ -78,15 +79,16 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
   python tools/ui_test.py 출력폴더                 # 개발용 브라우저 모드(Chromium). 다른 Chromium 을 쓰려면 PW_CHROMIUM_PATH
   PISCAN_UI_SIZE=1028x753 python tools/ui_test.py 출력폴더   # 빌드 서버(1024x768)와 같은 작은 창. 빌드 전에는 두 크기 모두 돌린다
   ```
+  한 번에 약 90초이고 64가지를 확인합니다. 화면마다 글이 넘치거나 잘리거나 겹친 곳도 찾으므로, 글자를 늘렸다면 작은 창으로 꼭 돌립니다. 실패하면 출력폴더의 `error.png` 에 그 순간의 화면이 남습니다.
   Windows 빌드는 빌드한 프로그램의 실제 창으로 같은 시험을 돌리고, **실패하면 설치 파일을 올리지 않습니다.**
 - 리눅스 CI 의 Rocky 9 작업은 참고용이라 실패해도 전체 결과는 성공으로 나옵니다. **전체 결과만 보고 '통과'라고 적지 말고** 실행 요약의 'Rocky Linux 9 시험' 칸이나 경고를 확인하세요.
-- `ui/app.js` 를 고친 뒤 `node --check ui/app.js` 로 문법을 확인합니다.
+- `ui/` 의 코드를 고친 뒤 `for f in ui/*.js; do node --check $f; done` 으로 문법을 확인합니다. 틀(`index.html`)의 `{{이름}}` 은 계산하지 않으므로 계산은 화면별 코드에서 합니다.
 - 화면 확인용 실행: `python app.py --browser --port 8800 --no-open` (설정·결과는 `APPDATA` 를 임시 폴더로 바꿔서 실행하세요).
 
 ## 6. 기록
 - **진행**: `PROGRESS.md` 에 무엇을 고쳤는지, 재현 시험과 고치기 전·후 결과, 아직 확인하지 못한 환경을 적습니다. 맨 위 '현재 상태' 표도 최신으로 맞춥니다.
 - **결정**: 사용자가 정한 것과 설계에 영향을 주는 변경은 `docs/DECISIONS.md` 맨 아래에 다음 번호(맨 아래 번호 + 1, 2026-12-05 기준 D-168부터)로 한 줄 표를 추가합니다.
-- 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
+- 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/settings.js`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기
 - 같은 변경을 **`main` 과 `release-0.5.0` 두 브랜치에 모두** 올립니다. 한쪽에만 올리면 두 브랜치 내용이 갈라집니다.

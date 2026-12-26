@@ -69,7 +69,7 @@ Object.assign(Main.prototype, {
       this.tick("allow_reveal", "원래 값 보기 허용", "값을 누르면 파일에서 다시 읽어 15초 동안 보여 줍니다. 저장하거나 기록하지 않습니다. 끄면 가린 값만 보입니다. 근거: 안전성 확보조치 기준 제12조(출력 항목 최소화)"),
       this.tick("keep_last_result", "마지막 검사 결과 보관", `프로그램을 다시 켜도 이어서 정리할 수 있습니다. 가린 값·위치·값 지문을 이 PC(%APPDATA%\\PI-SCAN)에 보관하며 원래 값은 넣지 않습니다. ${lockHow()} 끄면 보관한 결과도 지웁니다.`),
       this.tick("open_last", "켤 때 지난 결과 바로 열기", "검사할 곳을 고르는 화면을 거치지 않고, 마지막에 보던 [파일 정리]나 [찾은 것 모두]를 엽니다.", { off: !d.keep_last_result, on: !!d.open_last && !!d.keep_last_result }),
-      this.tick("reuse_unchanged", "바뀌지 않은 파일은 다시 읽지 않기", "크기와 고친 시각이 같고 프로그램·검사 설정·답이 그대로면 지난 결과를 다시 씁니다. 모두 새로 읽으려면 끄세요."),
+      this.tick("reuse_unchanged", "바뀌지 않은 파일은 다시 읽지 않기", "크기와 고친 시각이 같고 프로그램과 검사 설정이 그대로면 지난 결과를 다시 씁니다. 그 뒤에 한 답은 반영됩니다. 모두 새로 읽으려면 끄세요."),
       { k: "area", name: "이 낱말이 앞에 있는 번호는 찾지 않기", sub: "번호 바로 앞(20자 안)이나 표의 열 이름에 이 낱말이 있으면 찾지 않습니다. 한 줄에 하나씩, 예: 접수번호", rows: 4, value: d.neg_keywords, set: (e) => this.put("neg_keywords", e.target.value) }];
   },
   set_folders(s, d) { return [{ k: "p", text: "숨김 폴더와 시스템 폴더, 아래에 적은 이름의 폴더는 검사하지 않습니다. 한 줄에 하나씩 적어 주세요." }, { k: "area", name: "검사하지 않을 폴더 이름", rows: 16, value: d.exclude_dirs, set: (e) => this.put("exclude_dirs", e.target.value) }]; },
