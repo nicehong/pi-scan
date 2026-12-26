@@ -114,6 +114,12 @@ def _cleanup_temp():
             log.info("temp cleanup: removed %d leftover folder(s)", n)
     except Exception:
         log.warning("temp cleanup failed", exc_info=True)
+    try:
+        n = _actions.finish_wipes()              # 지우는 도중에 꺼져 남은 파일을 마저 지운다 (D-262)
+        if n:
+            log.info("finished %d interrupted wipe(s)", n)
+    except Exception:
+        log.warning("finishing wipes failed", exc_info=True)
 
 
 class Api:
@@ -796,7 +802,7 @@ class Api:
                 A.log_action(action, path, "보류", str(e))
                 results.append({"index": i, "ok": False, "changed": True, "error": str(e), "name": os.path.basename(path)})
             except A.ActionError as e:
-                A.log_action(action, path, "실패", str(e))
+                A.log_action(action, path, e.result, str(e))
                 results.append({"index": i, "ok": False, "error": str(e), "name": os.path.basename(path)})
             except OSError as e:
                 A.log_action(action, path, "실패", type(e).__name__)

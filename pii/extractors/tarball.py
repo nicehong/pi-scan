@@ -206,7 +206,7 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 done_path = on_path
                 inner_settings = dict(settings, **pick) if pick else settings
                 piece = pieces.key(inner)
-                if piece:                                # 여러 조각으로 나눈 압축: 뒤의 이름을 미리 알 수 없어 처음 나온 조각에서 한 번만 알림 (D-254)
+                if piece and (piece[1] < 1000 or piece[0] in told):      # 여러 조각으로 나눈 압축: 뒤의 이름을 미리 알 수 없어 처음 나온 조각에서 한 번만 알림 (D-254)
                     again = piece[0] in told
                     told.add(piece[0])
                     if again or piece[1] > 1:

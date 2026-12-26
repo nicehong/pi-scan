@@ -1,6 +1,7 @@
 """여러 조각으로 나눈 압축 (D-254): 결과에 나오지 않거나 '확장자 변조'·'손상'·'DRM' 으로 잘못 적히던 것. 값은 합성."""
 from __future__ import annotations
 
+import gzip
 import os
 import struct
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 import zlib
 from email.message import EmailMessage
+from unittest import mock
 
 sys.path[:0] = [os.path.dirname(os.path.dirname(os.path.abspath(__file__))), os.path.dirname(os.path.abspath(__file__))]
 os.environ.setdefault("APPDATA", tempfile.mkdtemp())
@@ -17,7 +19,7 @@ from pii.extractors import pieces, sevenzip  # noqa: E402
 from pii.scanner import Scanner  # noqa: E402
 from test_archive_notes import notes, tarred, zipped  # noqa: E402
 from test_broken_inner import Base, rows  # noqa: E402
-from test_rar import HAVE_7Z, TXT, _v  # noqa: E402
+from test_rar import HAVE_7Z, TXT, _v, rar4, rar5  # noqa: E402
 
 BIG = rows(300, 501)
 FILES = {"가.csv": TXT, "나.csv": BIG, "다.csv": TXT}
@@ -61,6 +63,13 @@ class NamesTest(unittest.TestCase):
             self.assertEqual(pieces.key(name)[1], want, name)
         for name in ("자료.7z", "자료.csv", "자료.001", "자료.csv.001", "part1.rar.csv", "자료.r0", "자료.z1", "자료.7z.01"):
             self.assertIsNone(pieces.key(name), name)
+
+    def test_year_is_not_a_piece(self):
+        """이름 끝에 해를 붙인 압축(백업.zip.2026)은 조각이 아니다. 네 자리 차례는 앞 조각이 함께 있을 때만 (D-262)"""
+        self.assertEqual([pieces.is_piece(n) for n in ("백업.zip.2026", "백업.zip.202", "백업.zip.0001", "백업.zip.000")], [False, True, True, True])
+        self.assertEqual(pieces.find(["백업.zip.2025", "백업.zip.2026", "나.part2026.rar"]), {})
+        self.assertEqual(set(pieces.find(["백업.zip.998", "백업.zip.999", "백업.zip.1000"]).values()), {("백업.zip.998", 3)})
+        self.assertEqual(pieces.why("백업.zip.000", 2), pieces.why("백업.zip.001", 2))       # split 은 000 부터 매긴다
 
     def test_groups(self):
         def got(*names):
@@ -109,7 +118,7 @@ class PlainPiecesTest(Scans):
         self.cut(data, ["라.z01", "라.z02"], room)
         self.write({"명부.csv": TXT, "보통.zip": zipped({"a.csv": TXT})})
         got = self.go()
-        want = {"가.zip.001": "조각 3개", "나.7z.001": "조각 3개", "다.zip": "조각 3개", "라.z01": "조각 2개, .zip 없음"}
+        want = {"가.zip.001": "조각 3개", "나.7z.001": "조각 3개", "다.zip": "조각 3개", "라.z01": "조각 2개, 맞는 .zip 없음"}
         self.assertEqual(set(got), {*want, "명부.csv", "보통.zip"})
         for name, n in want.items():
             self.assertEqual((got[name]["status"], got[name]["message"], got[name].get("spoof"), got[name].get("protected")),
@@ -144,8 +153,89 @@ class PlainPiecesTest(Scans):
         self.assertEqual((got["다.zip.001"]["status"], got["다.zip.001"]["message"]), ("cannot", pieces.LONE))
 
 
+class WholeTest(Scans):
+    """이름만 조각 같은 온전한 압축: 나눈 것이 아니라고 압축의 머리와 끝에 적혀 있으면 하나씩 검사한다 (D-262)"""
+    def each(self, files, **others):
+        """files 는 모두 4건, others 는 적은 까닭으로"""
+        self.write({n: x for n, x in files.items() if x})
+        got = self.go()
+        self.assertEqual({n: (f["total"], f.get("pieces"), notes(f)) for n, f in got.items() if n in files}, dict.fromkeys(files, (4, None, [])))
+        self.assertEqual({n: f["message"] for n, f in got.items() if n not in files}, others.get("others", {}))
+        return got
+
+    def test_beside_other_pieces(self):
+        """자료.zip 옆의 자료.z01 이 다른 파일이면 자료.zip 을 검사하지 않고, 자료.z01 은 결과에 나오지도 않았다"""
+        one = zipped({"명부.csv": TXT})
+        self.write({"가.z01": "회의 메모".encode(), "라.z01": b"PK\x07\x08" + bytes(50), "라.z02": bytes(50)})
+        got = self.each({"가.zip": one, "나.zip.001": one, "나.zip.002": one, "다.zip.002": one, "라.zip": one[:-2] + b"\x03\x00abc"},
+                        others={"가.z01": pieces.why("가.z01", 1), "라.z01": pieces.why("라.z01", 2)})
+        self.assertIsNone(got["나.zip.002"].get("spoof"))
+
+    def test_other_kinds(self):
+        tar, gz = tarred({"명부.csv": TXT}), gzip.compress(tarred({"명부.csv": TXT}))
+        self.each({"가.tar.001": tar, "가.tar.002": tar, "나.tgz.001": gz, "나.tgz.002": gz, "나.tgz.003": gz, "다.zip.2026": zipped({"명부.csv": TXT})})
+
+    @unittest.skipUnless(HAVE_7Z, "7-Zip 없음")
+    def test_rar_and_7z(self):
+        """자료.part1.rar·자료.part2.rar 가 저마다 온전하면 앞의 것만 검사하고 '조각 2개를 함께 검사함' 이라고 했다"""
+        names = ["가.part1.rar", "가.part2.rar", "나.rar", "나.r00", "다.7z.001", "다.7z.002"]
+        for n in names[:2]:
+            rar5(self.path(n), [("명부.csv", TXT, 0, "", 0x20)])
+        rar4(self.path("나.rar"), [("a.csv", TXT)])
+        self.write({"나.r00": b"memo"})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(self, "d", d), open(self.seven("x.7z", {"명부.csv": TXT}), "rb") as fh:
+            seven = fh.read()
+        self.write(dict.fromkeys(names[4:], seven))
+        self.each(dict.fromkeys(n for n in names if n != "나.r00"), others={"나.r00": pieces.why("나.r00", 1)})
+
+    def test_chosen_one_by_one(self):
+        data = zipped({"명부.csv": TXT})
+        self.write({"가.zip.001": data, "가.zip.002": data})
+        self.assertEqual({n: f["total"] for n, f in self.go("가.zip.002", "가.zip.001").items()}, {"가.zip.001": 4, "가.zip.002": 4})
+
+    def test_marks(self):
+        """압축의 머리와 끝에 적힌 것"""
+        data, cut = zipped(FILES), len(zipped(FILES)) // 2
+        end = data.rfind(b"PK\x05\x06")
+        far = data[:end] + b"PK\x06\x06" + bytes(52) + b"PK\x06\x07" + bytes(12) + struct.pack("<L", 1) + data[end:end + 8] + b"\xff" * 12 + b"\0\0"
+        rar = struct.pack("<HBHH", 0, 0x73, 0, 13) + bytes(6)
+        for name, x, want in (
+                ("온전한 zip", data, True), ("설명이 붙은 zip", data[:-2] + b"\x05\x00hello", True), ("뒤가 잘린 zip", data[:cut], False), ("앞이 잘린 zip", data[cut:], False),
+                ("다른 압축의 끝", b"PK\x03\x04" + data[cut:], False), ("나눈 zip 의 마지막", data[:end + 4] + b"\x01\x00\x01\x00" + data[end + 8:], False),
+                ("큰 zip", far, True), ("나눈 큰 zip", far.replace(struct.pack("<L", 1) + b"PK\x05\x06", struct.pack("<L", 3) + b"PK\x05\x06"), False),
+                ("온전한 rar4", b"Rar!\x1a\x07\x00" + rar, True), ("나눈 rar4", b"Rar!\x1a\x07\x00" + rar.replace(b"\x73\x00", b"\x73\x01"), False),
+                ("온전한 rar5", b"Rar!\x1a\x07\x01\x00" + bytes(4) + bytes([3, 1, 0, 0]), True), ("나눈 rar5", b"Rar!\x1a\x07\x01\x00" + bytes(4) + bytes([3, 1, 0, 1]), False),
+                ("덧붙은 것이 있는 rar5", b"Rar!\x1a\x07\x01\x00" + bytes(4) + bytes([5, 1, 1, 0x81, 1, 4]), True),
+                ("이름까지 잠근 rar5", b"Rar!\x1a\x07\x01\x00" + bytes(4) + bytes([3, 4, 0, 0]), False), ("잘린 rar5", b"Rar!\x1a\x07\x01\x00", False),
+                ("짧은 7z", b"7z\xbc\xaf\x27\x1c", False), ("빈 파일", b"", False), ("앞이 잘린 tar", tarred(FILES)[512:], False), ("뒤가 잘린 tar", tarred(FILES)[:1024], False)):
+            with self.subTest(name):
+                self.write({"x": x})
+                self.assertIs(pieces.whole(self.path("x")), want)
+        self.assertIs(pieces.whole(self.path("없는 파일")), False)
+
+    def test_real_sets_are_not_read_through(self):
+        """진짜로 나눈 압축은 앞의 두 조각만 열어 본다 — 조각이 수백 개일 수 있다. 조각이 없는 폴더에서는 아무것도 열지 않는다"""
+        seen = []
+        with mock.patch.object(pieces, "whole", lambda p, n=1: seen.append(os.path.basename(p))):
+            got = pieces.find([f"가.7z.{i:03d}" for i in range(1, 400)] + ["나.zip", "다.rar", "라.7z.001", "마.csv", "바.r00"], self.d)
+            self.assertEqual((len(got), seen), (400, ["가.7z.001", "가.7z.002", "바.r00"]))
+
+
 class InsideTest(Scans):
     """압축·메일 안에 든 조각"""
+    def test_year_in_the_name(self):
+        """압축·메일 안에서도 해를 붙인 이름은 보통 압축으로"""
+        files = {"백업.zip.2025": zipped({"가.csv": TXT}), "백업.zip.2026": zipped({"가.csv": TXT})}
+        msg = EmailMessage()
+        msg.set_content("붙임")
+        for n, x in files.items():
+            msg.add_attachment(x, maintype="application", subtype="octet-stream", filename=n)
+        self.write({"a.zip": zipped(files), "a.tar": tarred(files), "a.eml": msg.as_bytes()})
+        if HAVE_7Z:
+            self.seven("a.7z", files)
+        got = self.go()
+        self.assertEqual({n: f["counts"].get("mobile") for n, f in got.items() if n[:2] == "a."}, dict.fromkeys(["a.zip", "a.tar", "a.eml"] + ["a.7z"] * HAVE_7Z, 4))
+
     def test_boxes(self):
         data = zipped(FILES)
         half = len(data) // 2 + 1

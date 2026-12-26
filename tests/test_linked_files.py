@@ -260,7 +260,7 @@ class DeleteTest(Base):
     def test_link_replaced_just_before_removing(self):
         """링크만 지우려는데 그 이름이 보통 파일로 바뀌었으면 돌려놓는다 — 돌려놓을 이름이 또 생겼으면 덮어쓰지 않는다."""
         p = self._link("sym")
-        real = os.replace
+        real = os.rename
 
         def swap(a, b):
             if os.path.basename(b).startswith("~pis"):
@@ -269,7 +269,7 @@ class DeleteTest(Base):
                 self._swap_in(p, "또 생김\n")
             else:
                 real(a, b)
-        with mock.patch.object(A.os, "replace", swap), self.assertRaises(A.ScannedChanged):
+        with mock.patch.object(A.os, "rename", swap), self.assertRaises(A.ScannedChanged):
             A.wipe_file(p)
         self.assertEqual(self._read(self.orig), TXT)
         self.assertEqual({n: self._read(os.path.join(self.tmp, n)) for n in os.listdir(self.tmp)},
