@@ -177,6 +177,16 @@ class SessionTest(unittest.TestCase):
         s = self.scan(api)
         self.assertEqual((s["files_reused"], s["fp_total"]), (3, 2))
 
+    def test_settings_that_do_not_change_results_keep_the_reuse(self):
+        """새 버전 알림이나 진행 막대 설정만 바꾸면 다음 검사에서 파일을 다시 읽지 않는다 (D-261)."""
+        from pii import settings as cfg
+        from pii.session_store import fingerprint
+        s = cfg.defaults()
+        base = fingerprint(s)
+        for k, v in (("update_check", True), ("update_skip", "0.5.51"), ("progress_files_open", True)):
+            self.assertEqual(fingerprint(dict(s, **{k: v})), base, k)
+        self.assertNotEqual(fingerprint(dict(s, min_grade="sure")), base)
+
     def test_background_save_coalesces(self):
         api = app.Api("browser")
         self.scan(api)
