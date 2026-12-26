@@ -234,13 +234,13 @@ class Main extends View {
     const has = (p) => s.targets.some((t) => normPath(t.path) === normPath(p)), flip = (p) => () => (has(p) ? this.drop(p) : this.add([p]));
     const places = s.known.map((p) => ({ key: p.path, name: p.name, at: p.path, on: has(p.path), off: false, pick: flip(p.path) }))
       .concat((s.drives || []).map((d) => ({ key: d.path, name: d.kind === "폴더" ? d.label : `${d.name} 드라이브 전체`, on: has(d.path), off: !d.ready && !has(d.path), pick: flip(d.path),
-        at: !d.ready ? (d.kind === "응답 없음" ? "대답하지 않는 드라이브입니다. 연결을 확인해 주세요" : "준비되지 않았습니다") : d.system ? "Windows와 프로그램 폴더는 빼고 검사합니다" : [d.label, d.kind, d.size].filter(Boolean).join(" · ") })));
+        at: !d.ready ? (d.kind === "응답 없음" ? "대답하지 않는 드라이브입니다. 연결을 확인해 주세요" : "준비되지 않았습니다") : d.system ? "Windows와 프로그램 폴더는 빼고 검사합니다" : d.kind === "폴더" ? d.path : [d.label, d.kind, d.size].filter(Boolean).join(" · ") })));
     const shown = places.map((p) => normPath(p.key)), mine = s.targets.filter((t) => !shown.includes(normPath(t.path))), n = s.targets.length, set = S.settings, all = (S.info.file_groups || []).length;
     return {
       same: s.same && n ? "지난번에 검사한 곳은 미리 골라 두었습니다. " : "", news: this.vNews ? this.vNews(s) : null, left: this.vLeft(s), places, wait: s.drives === null,
       drop: s.drag, dropText: s.drag ? "여기에 놓으면 넣습니다" : "여기에 끌어다 놓거나", addTitle: mine.length ? `직접 고른 곳 ${N(mine.length)}개` : "직접 고른 곳", any: mine.length > 0, empty: !mine.length,
       none: () => this.setState({ targets: s.targets.filter((t) => !mine.includes(t)) }), addFile: () => this.pickPaths("pick_files"), addDir: () => this.pickPaths("pick_folder"),
-      added: mine.map((t) => ({ key: t.path, name: t.path, at: { 파일: "파일", 드라이브: "드라이브" }[t.kind] || "폴더 · 압축 파일 안까지", label: `${t.path} 빼기`, fresh: !!(s.fresh && s.fresh.has(normPath(t.path))), drop: () => this.drop(t.path) })),
+      added: mine.map((t) => ({ key: t.path, name: t.kind === "드라이브" ? t.path : baseName(t.path), dir: t.kind === "드라이브" ? "드라이브 전체" : dirName(t.path), at: { 파일: "파일", 드라이브: "" }[t.kind] ?? "폴더 · 압축 파일 안까지", label: `${t.path} 빼기`, fresh: !!(s.fresh && s.fresh.has(normPath(t.path))), drop: () => this.drop(t.path) })),
       sum: s.on ? "지금 검사하고 있습니다" : n ? `${N(n)}곳을 검사합니다` : "검사할 곳을 골라 주세요", sub: s.sub, setSub: () => this.setState({ sub: !s.sub }),
       what: `찾는 항목 ${set.enabled_types.length}종 · 그림 속 글자${set.ocr_enabled && S.info.ocr_ready ? "도 읽습니다" : "는 읽지 않습니다"}${set.file_groups ? ` · 파일 형식 ${set.file_groups.length}/${all}종` : ""}`,
       off: !n && !s.on, main: !this.leftMain(s), goName: s.on ? "검사 보기" : this.leftMain(s) ? "새로 검사 시작" : "검사 시작", go: () => (s.on ? this.go("list") : this.wantScan())

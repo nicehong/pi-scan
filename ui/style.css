@@ -41,6 +41,10 @@ html, body { margin: 0; height: 100%; background: var(--bg) }
 .sm { font-size: 13px; line-height: 20px; color: var(--in3) }
 .s4 { font-size: 14px; line-height: 21px }
 .e { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+/* 긴 이름은 가운데를 줄여 끝(판 번호·날짜·확장자)을 남긴다 */
+[data-mid] { display: flex!important; min-width: 0; white-space: pre }
+[data-mid]>span { flex: none }
+[data-mid]>span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis }
 .f { flex: 1; min-width: 0 }
 .v .tw>* { display: block; line-height: 20px }
 .v .tw>.row { display: flex }
@@ -51,7 +55,7 @@ html, body { margin: 0; height: 100%; background: var(--bg) }
 .row { display: flex; align-items: center; gap: 8px }
 .bn { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border: 1px solid var(--ac); border-radius: 12px; background: var(--ti) }
 .bt { min-height: 60px; padding: 7px 12px 7px 20px }
-.tc { display: grid; grid-template-columns: 1fr 1fr; gap: 20px }
+.tc { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px }
 .tc>.cd { padding: 16px 24px 12px }
 .ln { display: flex; align-items: center; gap: 16px; min-height: 52px }
 label.ln { cursor: pointer }
@@ -92,7 +96,7 @@ label.ln { cursor: pointer }
 .op[data-red="true"][aria-checked="true"] { border-color: var(--dg); background: var(--dt); box-shadow: inset 0 0 0 1px var(--dg) }
 .op[data-red="true"][aria-checked="true"] b { color: var(--ink) }
 .op[data-red="true"][aria-checked="true"]>.rd { border-color: var(--dg) }
-.o2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+.o2 { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px }
 .tb { min-height: 44px; padding: 0 16px; border: 1px solid var(--bd); border-radius: 22px; background: var(--sf); white-space: nowrap }
 .tb b { margin-left: 5px }
 .tb.s { min-height: 34px; padding: 0 12px; font-size: 14px }
@@ -116,7 +120,7 @@ label.ln { cursor: pointer }
 .l [data-c="r"] { width: 12% }
 .l [data-c="mod"] { width: 12.5% }
 .l [data-c="go"] { width: 46px }
-.l [data-c="rn"] { width: 31% }
+.l [data-c="rn"], .l [data-c="rw"] { width: 31% }
 .l [data-c="rd"] { width: 27.5% }
 .l [data-c="uf"] { width: 21% }
 .l[data-multi="true"] [data-c="uf"] { width: 23.5% }
@@ -164,7 +168,7 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .d .vl { margin-left: -8px; max-width: calc(100% + 8px) }
 .v [data-eye="true"] { background: var(--ac)!important; color: var(--on)!important }
 .v [data-eye="true"], .v [data-hide="true"] { -webkit-user-select: none; user-select: none }
-.an { display: grid; grid-template-columns: 1fr 1fr; gap: 4px }
+.an { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px }
 .v .an .b { min-height: 26px; padding: 0; border-radius: 6px; font-size: 13px }
 .in { height: 44px; padding: 0 14px; border: 1px solid var(--ib); border-radius: 8px; background: var(--sf); min-width: 0 }
 .v select.in { appearance: none; padding-right: 32px; border-color: var(--bd); background: var(--sf) var(--cv) no-repeat right 12px center/12px; text-overflow: ellipsis; cursor: pointer }
@@ -434,7 +438,7 @@ span.no:hover { border-color: transparent }
   .l [data-c="r"] { width: 11% }
   .l [data-c="mod"] { width: 13.9% }
   .l [data-c="go"] { width: 32px }
-  .l [data-c="rn"] { width: 27% }
+  .l [data-c="rn"], .l [data-c="rw"] { width: 27% }
   .l[data-multi="true"] [data-c="f"] { width: 23.4% }
   .l[data-multi="true"] [data-c="has"] { width: 30% }
   .l.i tbody td, .l.i tbody th { height: 37px }
@@ -503,6 +507,7 @@ span.no:hover { border-color: transparent }
   .l [data-c="f"], .l[data-multi="true"] [data-c="f"] { width: 21% }
   .l [data-c="has"], .l[data-multi="true"] [data-c="has"] { width: auto }
   .l [data-c="r"] { width: 84px }
+  .l [data-c="rw"] { width: 46% }                          /* '실행하면' 칸이 없을 때: 지울 파일의 이름을 알아볼 수 있게 */
   .l [data-c="mod"] { width: 132px }
   .l[data-multi] thead th:nth-child(5) { width: 222px }
   .fr>[role="group"] { flex: 1 0 100% }

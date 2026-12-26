@@ -237,7 +237,7 @@ LAYOUT = r"""(must) => {
   const name = (e) => (e.getAttribute('aria-label') || e.textContent || e.className || e.tagName).trim().replace(/\s+/g, ' ').slice(0, 40);
   const pane = (e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/(auto|scroll)/.test(css(p).overflowY) && p.scrollHeight > p.clientHeight + 1) return p; return null; };
   if (document.scrollingElement.scrollWidth > W + 1) out.push(`가로로 넘침 ${document.scrollingElement.scrollWidth} > ${W}`);
-  const all = [...(box || document).querySelectorAll('button,input,select,textarea,h1,h2,h3,p,b,span,td,th,li,label,dt,dd')].filter(seen);
+  const all = [...(box || document).querySelectorAll('button,input,select,textarea,h1,h2,h3,p,b,span,div[data-mid],td,th,li,label,dt,dd')].filter(seen);
   for (const e of all) {
     const s = css(e), r = at(e), ctl = /^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(e.tagName), dots = s.textOverflow === 'ellipsis';
     if (!ctl && !dots && s.overflow !== 'visible' && !/(auto|scroll)/.test(s.overflowX + s.overflowY) && e.clientWidth && e.scrollWidth > e.clientWidth + 1) out.push(`글이 잘림: ${name(e)}`);
@@ -247,6 +247,8 @@ LAYOUT = r"""(must) => {
     if (r.right > end + 1.5 || r.left < -1) out.push(`칸 밖으로 나감: ${name(e)} (${Math.round(r.right)} > ${Math.round(end)})`);
     if ((r.bottom > H + 1 || r.top < -1) && !pane(e)) out.push(`화면 아래로 나감: ${name(e)}`);
   }
+  for (const e of all.filter((x) => 'mid' in x.dataset)) if (at(e.lastElementChild).right > at(e.closest('td,th,li,.tt,.gr') || e).right + 1.5) out.push(`이름 끝이 잘림: ${name(e)}`);
+    else if (e.children.length > 1 && e.firstElementChild.scrollWidth > e.firstElementChild.clientWidth && e.firstElementChild.clientWidth < 28) out.push(`이름 앞이 보이지 않음: ${name(e)}`);
   const L = all.filter((e) => /^(BUTTON|INPUT|SELECT)$/.test(e.tagName));
   L.forEach((a, i) => L.slice(i + 1).forEach((b) => {
     if (a.contains(b) || b.contains(a) || a.closest('tr,li') !== b.closest('tr,li') || pane(a) !== pane(b)) return;
@@ -336,6 +338,7 @@ class UI:
 
 
 # ------------------------------------------------------------------ 합성 자료 (값은 모두 지어낸 것)
+LONG = "2026년도 공공서비스 이용 활성화 사업 참여자 명단과 비상 연락처 정리(최종)_수정본_v"
 NAMES = ["김서연", "이민준", "박도윤", "최하은", "정지훈", "강수아", "조예준", "윤지우", "장현우", "임서윤"]
 
 
@@ -361,6 +364,8 @@ def make_small(d):
         w(f"총무/{n}.txt", f"담당 {NAMES[i]} {mobile(200 + i)}\n")
     for i in (1, 2):
         w(f"보관/명부 {i}.csv", "성명,휴대전화\n" + "".join(f"{NAMES[k]},{mobile(300 + 10 * i + k)}\n" for k in range(5)))
+    for i in (3, 4):                                           # 끝의 판 번호만 다른 긴 이름
+        w(f"총무/{LONG}{i}.csv", f"성명,휴대전화\n{NAMES[i]},{mobile(400 + i)}\n")
     doc, z = io.BytesIO(), io.BytesIO()                        # 안의 문서를 하나도 읽을 수 없는 압축 (D-248)
     with zipfile.ZipFile(doc, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
@@ -392,6 +397,12 @@ def make_big(d):
         with open(os.path.join(d, f"묵은 자료 {i + 1:02d}.txt"), "wb") as fh:
             for _ in range(16):
                 fh.write(block)
+
+
+def ends(t, sel):
+    """가운데를 줄인 이름마다, 화면에 실제로 보이는 끝부분."""
+    return sorted(t.js("""[...document.querySelectorAll(a)].filter((e) => e.children.length > 1 && e.firstElementChild.scrollWidth > e.firstElementChild.clientWidth).map((e) => {
+      const x = e.lastElementChild.getBoundingClientRect(), c = e.closest('td,th,li,.tt').getBoundingClientRect(); return x.width && x.right <= c.right + 1 ? e.lastElementChild.textContent : '(잘림)'; })""", sel))
 
 
 # ------------------------------------------------------------------ 화면마다 하는 시험
@@ -428,6 +439,11 @@ def first_start(t, work):
     text = p.inner_text("main")
     p.click("button:has-text('빼기') >> nth=-1")
     check("끌어다 놓은 폴더가 검사할 곳에 들어가고 [빼기]로 빠짐", "직접 고른 곳 1개" in text and t.js("app.state.targets.length") == 0)
+    t.js("App.onDropPaths(a)", [os.path.join(work, "총무", f"{LONG}{i}.csv") for i in (3, 4)])          # 긴 경로의 뒤가 잘려 모두 같아 보이면 안 된다
+    t.wait("app.state.targets.length === 2")
+    tail = ends(t, ".ls li b[data-mid]")
+    p.click("button:has-text('모두 빼기')")
+    check("직접 고른 곳: 이름이 길어도 끝(판 번호)이 보여 구분할 수 있음", len(tail) == 2 and tail[0].endswith("v3.csv") and tail[1].endswith("v4.csv") and t.js("app.state.targets.length") == 0, tail)
 
 
 def scan_and_list(t, work):
@@ -448,6 +464,20 @@ def scan_and_list(t, work):
     p.fill("input[aria-label='파일 이름이나 폴더 찾기']", "명부")
     t.wait("app.state.L.rows.length && app.state.L.rows.every((x) => x.name.includes('명부'))")
     found = t.js(names)
+    p.fill("input[aria-label='파일 이름이나 폴더 찾기']", "수정본")
+    t.wait("app.state.L.rows.length === 2 && app.state.L.rows.every((x) => x.name.includes('수정본'))")
+    tail = ends(t, ".l .nm")
+    check("목록: 이름이 길어도 끝(판 번호)이 보여 구분할 수 있음", len(tail) == 2 and tail[0].endswith("v3.csv") and tail[1].endswith("v4.csv"), tail)
+    p.click(".l .nm[title$='v3.csv']")                          # 파일 하나만 표로: 이름이 길어도 건수와 찾기 칸이 그대로 보인다
+    t.wait("app.state.scr === 'file' && !app.moving")
+    p.click("button:has-text('표로 보기')")
+    t.wait("app.state.scr === 'table' && app.state.T")
+    head = t.js("(() => { const h = document.querySelector('.tv h1'), r = h.lastElementChild.getBoundingClientRect(), f = document.querySelector('.tv .fd').getBoundingClientRect(); return [h.textContent, h.lastElementChild.scrollWidth <= h.lastElementChild.clientWidth + 1 && r.right < f.left, Math.round(f.width)]; })()")
+    t.shot("2c_one_table", "‹ 파일로 돌아가기", "거르기 지우기", "같은 값 묶기")
+    check("파일 하나를 표로: 이름이 길어도 찾은 수와 찾기 칸이 그대로 보임", head[0].endswith("v3.csv에서 찾은 것 2건") and head[1] and head[2] >= 200, head)
+    p.click("button:has-text('‹ 파일로 돌아가기')")
+    t.wait("app.state.scr === 'file'")
+    t.list()
     p.fill("input[aria-label='파일 이름이나 폴더 찾기']", "")
     p.select_option("select[aria-label='차례']", "name")
     t.wait(f"app.state.L.total === {c['todo']} && app.state.L.rows[0].name.startsWith('01_')")
@@ -681,9 +711,22 @@ def table(t):
     p.click("button:has-text('같은 값 묶기')")
     t.wait("app.state.group && app.state.T.total < app.state.T.base")
     same = p.inner_text("h1")
+    p.click("[aria-label='항목으로 거르기'] button:has-text('성명')")
+    t.wait("app.state.t.type === 'name' && app.state.T.hits < app.state.T.base")
+    n = t.js("[app.state.T.total, app.state.T.hits, app.state.T.yet, document.querySelector('.tv h1').textContent, document.querySelector('.tv').innerText]")
+    t.shot("4c_group", "거르기 지우기", "모두 맞음", "모두 아님")
+    j = t.js("app.state.T.rows.findIndex((x) => x.n > 1)")                     # 묶은 줄에 답하면 묶은 것 모두에 답한다: 아래 칸에도 그렇게 적혀야 한다
+    p.click(f".tv tbody tr >> nth={j}")
+    t.wait(f"app.state.cur && app.state.cur[1] === app.state.T.rows[{j}].s && app.state.RW.s === app.state.cur[1]")
+    many = t.js(f"[app.state.T.rows[{j}].n, document.querySelector(\"select[aria-label='어디까지 똑같이 답할까요']\").options[0].text]")
+    check("같은 값 묶기 — 묶은 줄의 답이 어디까지 걸리는지 적혀 있음", many[0] > 1 and many[1] == f"묶은 {many[0]:,}건 모두", many)
     p.click("button:has-text('같은 값 묶기')")
-    t.wait("!app.state.group")
-    check("같은 값 묶기", "같은 값끼리 묶어" in same, same)
+    t.wait("!app.state.group && app.state.T.total === app.state.T.hits")
+    ungrouped = t.js("app.state.T.yet")
+    p.click("button:has-text('거르기 지우기')")
+    t.wait(f"app.state.T.total === {total}")
+    check("같은 값 묶기 — 묶어 보아도 한꺼번에 답할 건수는 실제로 답하는 건수", "같은 값끼리 묶어" in same and n[0] < n[1] and n[2] == ungrouped and f"{n[1]:,}건을 {n[0]:,}줄로 묶음" in n[3]
+          and f"아직 답하지 않은 {n[2]:,}건" in n[4], (same, n[:4], ungrouped))
     # 표에서 파일로, 파일에서 표로 오가기
     p.fill("input[aria-label='파일·위치·값 찾기']", "상담 기록")
     t.wait("app.state.T.total > 0 && app.state.T.rows.every((x) => x.file === '상담 기록.txt')")

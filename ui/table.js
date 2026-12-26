@@ -11,7 +11,7 @@ Object.assign(Main.prototype, {
     const r = await this.late("T", "tidy", "table", { ...s.t, file: s.t.file === "" ? null : s.t.file, group: s.group, sort: s.order }, s.page, s.cur && s.cur[1] >= 0 ? s.cur : null);
     if (!r) return null;
     if (r.error) { toast(r.error); return null; }
-    const at = r.rows.find((x) => s.cur && x.i === s.cur[0] && x.s === s.cur[1]) || r.rows[0], row = at ? await this.late("R", "tidy", "row", at.i, at.s) : {};
+    const at = r.rows.find((x) => s.cur && x.i === s.cur[0] && x.s === s.cur[1]) || r.rows[0], row = at ? await this.late("R", "tidy", "row", at.i, at.s, s.group) : {};
     if (!row || row.error) return null;
     return { T: r, RW: at ? row : null, cur: at ? [at.i, at.s] : null, page: r.offset, scope: at && row.scopes.some((x) => x.v === s.scope) ? s.scope : "one" };
   },
@@ -21,7 +21,7 @@ Object.assign(Main.prototype, {
   async choose(x, eye) {
     this.hide();
     if (eye && x.open) this.reveal(x.i, x.s);
-    const r = await this.late("R", "tidy", "row", x.i, x.s); if (r && !r.error) this.setState({ RW: r, cur: [x.i, x.s], scope: "one" });
+    const r = await this.late("R", "tidy", "row", x.i, x.s, this.state.group); if (r && !r.error) this.setState({ RW: r, cur: [x.i, x.s], scope: "one" });
   },
   // 이 줄의 파일을 연다. 표를 연 바로 그 파일이면 목록에서 온 것으로 친다 ([‹ 표]가 되풀이되지 않게)
   look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, pin: x.s, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
@@ -91,9 +91,11 @@ Object.assign(Main.prototype, {
     const files = r.files.map((f) => [f.i, `${f.name} (${N(f.n)})`]); if (one && !r.files.some((f) => f.i === t.file)) files.unshift([t.file, name]);
     const w = this.widths(), W = {}; Object.keys(COLS).forEach((k) => { W[k] = w[k] ? `width: ${w[k]}px` : ""; });
     const at = R ? R.at.replace(/ \(열 '[^']*'\)$/, "") : "", col = R ? (R.at.match(/ \(열 '[^']*'\)$/) || [""])[0] : "";
+    const more = r.found > r.base, kept = more ? "적어 둔 것" : "찾은 것";          // 많이 나온 파일은 앞쪽만 적어 둔다: 찾은 수와 표의 수를 함께 말한다
     return {
       eye, one, all: !one, back: !!s.back, goBack: () => this.leave(), on, clear: () => this.sieve(NOF), W, down: (e) => this.gripDown(e), fit: (e) => this.gripFit(e), keys: (e) => this.gripKey(e), hold: (e) => e.stopPropagation(),
-      title: only ? `${name}에서 찾은 것 ${N(r.total)}건` : on ? `찾은 것 ${N(r.base)}건 가운데 ${N(r.total)}건을 보고 있습니다` : s.group ? `찾은 것 ${N(r.base)}건을 같은 값끼리 묶어 ${N(r.total)}줄로 봅니다` : `찾은 것 ${N(r.base)}건`,
+      who: only ? name : "", title: only && s.group ? `에서 ${r.one > r.hits ? "적어 둔 것" : "찾은 것"} ${N(r.hits)}건을 ${N(r.total)}줄로 묶음` : only ? `에서 찾은 것 ${N(r.one)}건${r.one > r.hits ? ` 가운데 앞쪽 ${N(r.hits)}건` : ""}` : on ? `${kept} ${N(r.base)}건 가운데 ${N(r.hits)}건을 ${s.group ? `${N(r.total)}줄로 묶음` : "보고 있습니다"}` : s.group ? `${kept} ${N(r.base)}건을 같은 값끼리 묶어 ${N(r.total)}줄로 봅니다` : `찾은 것 ${N(r.found)}건${more ? ` 가운데 ${N(r.base)}건` : ""}`,
+      front: more && !on && !s.group ? `많이 나온 파일 ${N(r.cut)}개는 앞쪽만 적었습니다` : "",
       q: this.tq === undefined ? t.text : this.tq, setQ: (e) => { this.tq = e.target.value; this.setState({}); clearTimeout(this.typing); this.typing = setTimeout(() => { const q = this.tq; this.sieve({ text: q }).then(() => { if (this.tq === q) this.tq = undefined; }); }, 250); },
       types: [{ key: "all", name: "모두", n: N(r.all_types), on: !t.type && !t.sens, go: () => this.sieve({ type: "", sens: "" }) }].concat(r.types.map((x) => ({ key: x.id, name: x.name, n: N(x.n), on: t.type === x.id, go: () => this.sieve({ type: t.type === x.id ? "" : x.id }) })), r.tags.map((x) => ({ key: "s" + x.id, name: `민감정보(${x.id})`, n: N(x.n), on: t.sens === x.id, go: () => this.sieve({ sens: t.sens === x.id ? "" : x.id }) }))),
       sures: r.grades.map((x) => ({ key: x.g, g: GR[x.g], name: x.name, n: N(x.n), on: t.grade === x.g, go: () => this.sieve({ grade: t.grade === x.g ? "" : x.g }) })),

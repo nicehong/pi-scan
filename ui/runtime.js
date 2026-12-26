@@ -8,11 +8,13 @@
      <sc-for list="{{목록}}" as="r">  목록만큼 되풀이. 항목에 key 가 있으면 그것으로, 없으면 차례로 같은 줄인지 알아본다
      onClick="{{함수}}" · onChange    onChange 는 글자를 적는 칸에서는 적을 때마다
      ref="{{함수}}"                   만들어진 요소를 받아 둔다
+     mid="{{이름}}"                   긴 이름의 가운데를 줄인다(앞부분…끝부분). data-tail 은 남길 끝부분의 길이(한글 글자 수)
    속성의 값이 없거나 false 이면 속성을 뺀다(aria-*·data-* 의 false 는 적는다). */
 "use strict";
 (function () {
   const SVG = "http://www.w3.org/2000/svg", VOID = new Set(["input", "br", "hr", "img"]);
   const NAME = /(?<![\w\\/])PI-Scan(?![\w\\/])/g;        // 프로그램 이름이 붙임표에서 줄이 바뀌지 않게 (경로 안의 것은 그대로 둔다)
+  const small = matchMedia("(max-width: 999px)");         // 작은 창에서는 긴 이름의 끝부분을 짧게 남긴다
   let uid = 0;
 
   function parse(src) {
@@ -41,9 +43,21 @@
   const whole = /^\{\{([^{}]*)\}\}$/;
   const fill = (s, ctx) => s.replace(/\{\{([^{}]*)\}\}/g, (_, p) => { const v = look(ctx, p); return v == null || v === false ? "" : v; });
 
+  // 긴 파일 이름의 끝에는 판 번호·날짜·확장자가 있다. 거기가 잘리면 비슷한 이름의 파일을 구분할 수 없어 잘못 지울 수 있다
+  function halves(s, room) {
+    const c = [...s];
+    let i = c.length;
+    for (let w = 0; i > 0 && (w += c[i - 1] < "\u1100" ? 0.56 : 1) <= room;) i--;
+    while (i > 0 && /[\u0300-\u036f\u1160-\u11ff\u200d\ufe00-\ufe0f]/.test(c[i])) i--;         // 나뉘어 적힌 글자의 가운데에서 끊지 않게
+    i = Math.max(i, c.lastIndexOf("›"));                                                      // 압축 안 문서의 위치는 통째로: '…› 3번째 줄'
+    while (c[i] === " ") i++;                                                                 // 줄임표 뒤가 벌어지지 않게
+    return i < 4 || i >= c.length ? [s] : [c.slice(0, i).join(""), c.slice(i).join("")];
+  }
+
   function attr(v, k, raw, ctx) {
     const m = raw.match(whole), x = m ? look(ctx, m[1]) : fill(raw, ctx);
     if (k === "ref") v.ref = x;
+    else if (k === "mid") v.mid = x == null ? "" : String(x);
     else if (/^on[A-Z]/.test(k)) v.on[k.slice(2).toLowerCase()] = x;
     else if (k === "checked" || k === "disabled" || k === "indeterminate") v.prop[k] = !!x;
     else if (k === "value") v.prop.value = x == null ? "" : String(x);
@@ -68,6 +82,10 @@
       const v = { key: key + n.id, tag: n.tag, svg: svg || n.tag === "svg", at: {}, on: {}, prop: {}, kids: [] };
       n.at.forEach(([k, raw]) => attr(v, k, raw, ctx));
       build(n.kids, ctx, key, v.svg, v.kids);
+      if (v.mid !== undefined) {
+        v.at["data-mid"] = "";
+        v.kids = halves(v.mid, +v.at["data-tail"] || (small.matches ? 5.5 : 7.5)).map((t, i) => ({ key: `${v.key}m${i}`, tag: "span", at: {}, on: {}, prop: {}, kids: [{ key: `${v.key}t${i}`, text: t }] }));
+      }
       return out.push(v);
     });
     return out;
@@ -123,6 +141,7 @@
     live = view;
     host.textContent = "";
     draw();
+    small.addEventListener("change", () => live.setState({}));
     if (live.componentDidMount) live.componentDidMount();
     // 초점이 화면 밖(body)에 있을 때 누른 글쇠도 받는다. 화면 안에서 누른 것은 화면이 스스로 받는다.
     // 그 글쇠로 창이 닫히면 누른 자리가 이미 없어졌으므로, 지금 어디에 있는지가 아니라 지나온 길을 본다

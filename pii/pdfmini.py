@@ -259,12 +259,18 @@ class Canvas:
             lines.append(cur)
         return lines
 
-    def ellipsis(self, s, max_w, size, bold=False) -> str:
+    def ellipsis(self, s, max_w, size, bold=False, middle=False) -> str:
+        """칸보다 길면 뒤를 줄인다. middle 이면 가운데를 줄여 끝(판 번호·날짜·확장자)을 남긴다."""
         if self.width(s, size, bold) <= max_w:
             return s
-        while s and self.width(s + "…", size, bold) > max_w:
+        n = 0
+        while middle and self.width(s[-n - 1:], size, bold) <= max_w * 0.45:
+            n += 1
+        end = s[len(s) - n:].lstrip()
+        s = s[:len(s) - n]
+        while s and self.width(s + "…" + end, size, bold) > max_w:
             s = s[:-1]
-        return s + "…"
+        return s + "…" + end
 
     def save(self, path: str):
         import pypdfium2 as pdfium

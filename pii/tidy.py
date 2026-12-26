@@ -120,12 +120,17 @@ class Tidy:
         e = f.get("end") or {}
         return bool(e.get("unread")) and e.get("what") in ("keep", "seen")           # 지우거나 보관한 것은 끝난 일이라 더는 바꿀 수 없다
 
+    @staticmethod
+    def _found(f) -> int:
+        """찾은 것의 수. 많이 나온 파일은 앞쪽만 적어 두므로(상세 상한) 적어 둔 줄보다 많을 수 있다."""
+        return f["total"] + f.get("fp_count", 0) if f.get("truncated") else len(f["findings"])
+
     def counts(self) -> dict:
         files, at = self._places()
         c, plan = Counter(at), Counter(f["plan"] for f in files if f.get("plan"))
         planned = sum(1 for f, p in zip(files, at) if p == "todo" and f.get("plan"))
         un = [f for f, p in zip(files, at) if p == "unread" or self._decided(f)]
-        return {"files": len(files), "found": sum(len(f["findings"]) for f in files), "todo": c["todo"], "planned": planned, "unread": len(un), "fin": c["fin"], "none": c["none"], "empty": c["empty"],
+        return {"files": len(files), "found": sum(map(self._found, files)), "todo": c["todo"], "planned": planned, "unread": len(un), "fin": c["fin"], "none": c["none"], "empty": c["empty"],
                 "unread_set": sum(1 for f in un if f.get("plan") or f.get("end")), "del": plan["del"], "lock": plan["lock"],
                 "stale": len(self.sc.stale), "undo": self._last()}
 
@@ -867,7 +872,8 @@ class Tidy:
 
     # ------------------------------------------------------------ 찾은 것 모두 (표)
     def _table(self, q: dict) -> dict:
-        """거른 것의 번호(파일 번호 << 32 | 검출 번호)와 거르기 줄에 적을 수. 조건과 결과가 그대로면 다시 세지 않는다."""
+        """거른 것의 번호(파일 번호 << 32 | 검출 번호)와 거르기 줄에 적을 수. 조건과 결과가 그대로면 다시 세지 않는다.
+        refs 는 표의 줄(묶어 보면 같은 값에서 첫째 것), hits 는 거르기에 맞는 것 모두 — 묶지 않으면 둘이 같다."""
         ty, g, sens, ans = (q.get(k) or "" for k in ("type", "grade", "sens", "answer"))
         only = "" if q.get("file") in (None, "") else int(q["file"])
         text, group, sort = (q.get("text") or "").strip().lower(), bool(q.get("group")), q.get("sort") or "file"
@@ -876,17 +882,21 @@ class Tidy:
             return self._cells[1]
         with self.sc.lock:
             files = list(self.sc.files)
-        types, grades, tags, base, per_file = Counter(), Counter(), Counter(), 0, []
+        types, grades, tags, base, found, cut, one, per_file = Counter(), Counter(), Counter(), 0, 0, 0, 0, []
         ends: dict = {}
         refs: list = []
+        hits: list = []
         for f in files:
             rows = self.sc._compact_findings(f)
             if not rows:
                 continue
             base += len(rows)
+            found += self._found(f)
+            cut += bool(f.get("truncated"))
             per_file.append((f["index"], f["name"], len(rows)))
             if only != "" and f["index"] != only:
                 continue
+            one = self._found(f)
             seen, tagged = set(), set()
             for i, x in enumerate(rows):
                 if ans and (R.said(x) or "yet") != ans:
@@ -902,6 +912,8 @@ class Tidy:
                 if sens and sens not in mine:
                     continue
                 if group:
+                    if t_ok and g_ok:
+                        hits.append(f["index"] << 32 | i)
                     if k in seen:
                         continue
                     seen.add(k)
@@ -919,7 +931,7 @@ class Tidy:
             refs.extend(ends[k])
         types.update({ty: 0} if ty else {})                 # 고른 것은 0건이어도 단추를 남겨 풀 수 있게 한다
         tags.update({sens: 0} if sens else {})
-        d = {"refs": refs, "types": types, "grades": grades, "tags": tags, "base": base, "files": per_file}
+        d = {"refs": refs, "hits": hits if group else refs, "types": types, "grades": grades, "tags": tags, "base": base, "found": found, "cut": cut, "one": one, "files": per_file}       # one: 파일 하나만 볼 때 그 파일에서 찾은 수
         self._cells = key, d
         return d
 
@@ -937,13 +949,13 @@ class Tidy:
         yet = Counter()
         sure = 0
         filtered = any(q.get(k) not in (None, "") for k in ("type", "grade", "sens", "answer", "file", "text"))
-        if filtered:
-            for r in refs:
+        if filtered:                                       # 한꺼번에 답할 건수: 묶어 보아도 답은 거른 것 모두에 한다
+            for r in d["hits"]:
                 x = self.sc.files[r >> 32]["findings"][r & 0xFFFFFFFF]
                 if not R.said(x):
                     yet[r >> 32] += 1
                     sure += x.grade == "sure"
-        return {"total": len(refs), "base": d["base"], "offset": offset, "size": TABLE, "rows": page, "filtered": filtered,
+        return {"total": len(refs), "hits": len(d["hits"]), "base": d["base"], "found": d["found"], "cut": d["cut"], "one": d["one"], "offset": offset, "size": TABLE, "rows": page, "filtered": filtered,
                 "types": [{"id": t, "name": TYPE_NAMES.get(t, t), "n": n} for t, n in R.kinds(d["types"])], "all_types": sum(d["types"].values()),
                 "grades": [{"g": g, "name": R.SURE[g], "n": d["grades"][g]} for g in ("sure", "likely", "suspect")],
                 "tags": [{"id": t, "n": n} for t, n in d["tags"].most_common()], "n_files": len(d["files"]),
@@ -964,8 +976,9 @@ class Tidy:
                 "near": " · ".join(near[:R.NEAR]), "few": " · ".join(near[:2]) + (f" 외 {len(near) - 2}" if len(near) > 2 else ""), "main": R.main_reason(x["evidence"]),
                 "why": " · ".join(x["evidence"]), "a": R.said(x), "n": n, "open": R.place(f) in ("todo", "unread", "fin") and f["status"] != "removed"}
 
-    def row(self, i: int, s: int) -> dict:
-        """표에서 고른 줄의 자세한 것: 위치, 근거, 관련 법, 같은 값, 한꺼번에 답할 수 있는 범위와 건수."""
+    def row(self, i: int, s: int, grouped: bool = False) -> dict:
+        """표에서 고른 줄의 자세한 것: 위치, 근거, 관련 법, 같은 값, 한꺼번에 답할 수 있는 범위와 건수.
+        grouped: 같은 값을 묶어 보는 중 — 한 줄의 답이 묶은 것 모두에 걸리므로(answer_row) 그렇게 적는다."""
         f = self.sc.files[int(i)]
         x = f["findings"][int(s)]
         here, others = self._same(f, x)
@@ -973,6 +986,8 @@ class Tidy:
         scopes = [("one", "이 한 건에만", 1), ("col", "이 문서의 같은 열" if col else "이 문서의 같은 항목", len(self._reach(f, int(s), "col"))),
                   ("doc", "이 파일의 같은 값", len(here)), ("every", "모든 파일의 같은 값", len(here) + sum(n for _, n, _ in others)),
                   ("kind", "이 파일의 같은 항목", len(self._reach(f, int(s), "kind")))]
+        if grouped and len(here) > 1:
+            scopes = [("one", f"묶은 {len(here):,}건 모두", 1)] + [x for x in scopes if x[0] not in ("one", "doc")]
         return {"i": f["index"], "s": int(s), "file": f["name"], "at": x["location"], "t": x["masked"], "type": x["type_name"], "why": " · ".join(x["evidence"]),
                 "law": type_basis(x["type_id"]), "a": R.said(x), "scopes": [{"v": v, "name": n if not k else f"{n} {c:,}건"} for k, (v, n, c) in enumerate(scopes) if not k or c > 1]}
 

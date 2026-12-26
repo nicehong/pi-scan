@@ -825,6 +825,46 @@ class TableTest(Base):
         self.assertEqual(self.said("같은값.txt"), "xx-")
 
 
+class ManyTest(Base):
+    def test_table_says_how_many_were_found_in_all(self):
+        """많이 나온 파일은 앞쪽만 적어 두므로, 표의 수와 찾은 수가 다르면 둘 다 알려 준다."""
+        self.w("큰 명단.csv", "성명,휴대전화\n" + "".join(f"{NAMES[i % 10]},010-{2345 + i}-{1000 + i * 7}\n" for i in range(90)))
+        self.w("메모.txt", "담당 박서연 010-5274-3618\n")
+        t = self.start(max_findings_per_file=100)
+        big, memo = self.f("큰 명단.csv"), self.f("메모.txt")
+        self.assertTrue(big["truncated"])
+        self.assertEqual((big["total"], len(big["findings"]), memo["total"]), (180, 100, 2))
+        r = t.table({}, 0)
+        self.assertEqual((r["found"], r["base"], r["cut"], t.counts()["found"]), (182, 102, 1, 182))
+        one = t.table({"file": big["index"]}, 0)
+        self.assertEqual((one["one"], one["total"]), (180, 100))
+        one = t.table({"file": memo["index"]}, 0)
+        self.assertEqual((one["one"], one["total"]), (2, 2))
+
+    def test_number_to_answer_at_once_is_the_number_answered(self):
+        """같은 값을 묶어 보아도, 한꺼번에 답하는 수는 묶은 줄이 아니라 실제로 답하는 건수다."""
+        self.w("명단.csv", "성명,휴대전화\n" + "".join(f"{NAMES[i % 3]},010-{2345 + i}-{1000 + i * 7}\n" for i in range(12)))
+        t = self.start()
+        q = {"file": self.at("명단.csv"), "group": True}
+        r = t.table(q, 0)
+        self.assertEqual((r["total"], r["hits"], r["yet"], r["one"]), (15, 24, 24, 24))
+        self.assertEqual(t.table(dict(q, group=False), 0)["hits"], 24)
+        q["type"] = "name"
+        r = t.table(q, 0)
+        self.assertEqual((r["total"], r["hits"], r["yet"], r["yet_list"][0]["n"]), (3, 12, 12, 12))
+        x = r["rows"][0]                                    # 묶은 한 줄에 답하면 묶은 것 모두에 답하므로 그렇게 적는다
+        self.assertEqual([(s["v"], s["name"]) for s in t.row(x["i"], x["s"], True)["scopes"]][0], ("one", "묶은 4건 모두"))
+        self.assertNotIn("doc", [s["v"] for s in t.row(x["i"], x["s"], True)["scopes"]])
+        self.assertEqual([(s["v"], s["name"]) for s in t.row(x["i"], x["s"])["scopes"]][0], ("one", "이 한 건에만"))
+        self.assertEqual(self.ok(t.answer_row(x["i"], x["s"], "ok", "one", True))["n"], 4)
+        self.assertEqual(t.table(q, 0)["yet"], 8)
+        self.assertEqual(self.ok(t.answer_table(q, "no"))["n"], 8)
+        r = t.table(q, 0)
+        self.assertEqual((r["hits"], r["yet"]), (12, 0))
+        phone = t.table(dict(q, type="mobile"), 0)["rows"][0]
+        self.assertEqual(t.row(phone["i"], phone["s"], True)["scopes"][0]["name"], "이 한 건에만")
+
+
 class UnsayTest(Base):
     """설정 › 답한 기록의 [취소] (D-259): 파일을 다시 읽지 않고 바로 다시 묻고, 되돌릴 수 있다."""
 
