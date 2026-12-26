@@ -89,7 +89,9 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 - 사용자 화면에 보이는 동작을 바꿨으면 `README.md` 와 앱 도움말(`ui/index.html`)도 맞춥니다.
 
 ## 7. 브랜치와 올리기
-- 같은 변경을 **`main` 과 `release-0.5.0` 두 브랜치에 모두** 올립니다. 한쪽에만 올리면 두 브랜치 내용이 갈라집니다.
+- **0.5.50 이 마지막 0.5.x 이고, 앞으로는 0.6.x 만 고칩니다**(사용자 결정 2026-12-26, D-266). 고친 것은 갈래 `ui-0.6.0` 에만 올립니다.
+  - `main` 과 `release-0.5.0` 은 0.5.50 을 게시할 때까지 그대로 둡니다. 게시하면 `main` 에서 다시 빌드되기 때문입니다. 0.5.50 의 빌드와 게시에 꼭 필요한 것만 두 브랜치에 모두 올립니다.
+  - 사용자가 0.5.50 을 게시하면 `main` 을 0.6.x 로 옮깁니다. 그 뒤에는 `main` 에서 작업합니다.
 - **다른 에이전트·사람과 동시에 작업할 수 있습니다.**
   - 강제로 덮어쓰기(`push --force`)는 하지 않습니다.
   - 올리기가 거절되면 최신 내용을 받아 합친 뒤 다시 올립니다.
@@ -101,6 +103,6 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
 - 판 번호는 세 곳을 함께 올립니다: `pii/__init__.py`(VERSION), `build.bat`(set VERSION), `installer/pi-scan.iss`(AppVersion).
 - 빌드 전 점검(D-166): 리눅스 자동 시험의 '무작위 글자 견고성 점검'(`tools/qa/robust.py`)과 '외부 공개 시료 회귀 점검'(`tools/qa/external_bench.py`, 기준 `tools/qa/external_baseline.json`)이 통과한 커밋만 빌드합니다. 탐지가 일부러 좋아졌으면 `python tools/qa/external_bench.py --update` 로 기준을 올리고 이유를 DECISIONS 에 적습니다(기준을 낮추는 것은 사용자 승인).
 - 출시 안내는 `docs/RELEASE_NOTES_<판>.md` 에 씁니다. '주요 변경' 아래 첫 다섯 줄(`- ` 로 시작)이 새 버전 알림(latest.json)에 나옵니다. 바뀐 점은 마지막 공개 릴리스(2026-12-24 기준 v0.5.49) 이후를 모두 담습니다. 0.5.47 은 `docs/RELEASE_NOTES_0.5.47.md`(공개됨, 게시하지 않은 0.5.46 내용 포함), 0.5.48 은 `docs/RELEASE_NOTES_0.5.48.md`(공개됨), 0.5.49 는 `docs/RELEASE_NOTES_0.5.49.md`(공개됨), 0.5.50 은 `docs/RELEASE_NOTES_0.5.50.md`(빌드, 게시 전), 그 다음 판은 0.6.0(갈래 `ui-0.6.0`). 함께 배포하는 구성요소의 판·취약점은 `docs/THIRD_PARTY_SECURITY.md` 에서 관리합니다 — 판을 바꾸면 그 문서도 같이 고치고, 매달 첫 주에 취약점을 확인합니다(D-174).
-- Windows 빌드: `gh workflow run build-windows.yml --repo nicehong/pi-scan --ref main`. 결과는 실행의 Artifacts(`build-report`의 `ui_test`·`perf_windows.md`·`build_report.txt`)에서 확인합니다.
+- Windows 빌드: `gh workflow run build-windows.yml --repo nicehong/pi-scan --ref main`(0.5.50), 0.6.0 은 `--ref ui-0.6.0`. 결과는 실행의 Artifacts(`build-report`의 `ui_test`·`perf_windows.md`·`build_report.txt`)에서 확인합니다.
 - 빌드 서버마다 성능 측정이 30~45% 달라질 수 있습니다. 목표를 넘으면 같은 기계에서 이전 판과 비교해 코드 탓인지 확인합니다(`docs/PERF.md`).
-- 릴리스 게시는 사용자가 웹 화면에서 합니다.
+- 릴리스 게시는 사용자가 웹 화면에서 합니다. 태그와 코드의 판 번호가 다르면 게시할 때의 빌드가 바로 멈춥니다(D-266). 이때는 릴리스를 만들 때 고른 브랜치(Target)를 확인합니다.
