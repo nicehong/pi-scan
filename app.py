@@ -779,7 +779,7 @@ class Api:
             done = {}
             try:
                 if gone:
-                    done = (A.wipe_file if action == "wipe" else A.recycle_file)(path, seen=seen[i])
+                    done = (A.wipe_file if action == "wipe" else A.recycle_file)(path, seen=seen[i], reason=reason)
                     self._mark_removed(i, path, gone.format(t=time.strftime("%H:%M")))
                 elif action in ("keep", "false_positive"):
                     A.mark_file(path, action, reason, seen=seen[i])

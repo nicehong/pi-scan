@@ -323,5 +323,33 @@ class BoxTest(Base):
                 self.assertEqual(self.scan(p)["counts"], {"name": 1})
 
 
+class ResultFile(unittest.TestCase):
+    def test_json_has_no_value_prints(self):
+        """나눠 검사한 부분의 보관본(zparts) 안에도 값 지문이 있다 — 결과 파일로 내보내지 않는다 (D-261)."""
+        from pii.exporter import _strip
+        row = {"type_id": "mobile", "masked": "010-****-6789", "vh": "ab" * 32}
+        f = {"path": "a.zip", "findings": [row], "sha": "s", "exc_sig": "e", "zparts": [{"extra": {}, "res": {"findings": [row]}}]}
+        self.assertEqual(_strip(f), {"path": "a.zip", "findings": [{"type_id": "mobile", "masked": "010-****-6789"}]})
+
+
+class ManySkipped(unittest.TestCase):
+    def test_count_on_screen_is_not_cut_at_200(self):
+        """압축 안에서 읽지 못한 파일이 200개를 넘으면 목록은 200개까지 적지만 수는 모두 알린다 (D-261)."""
+        import re
+        from pii.scanner import scan_file
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "많음.zip")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("가.txt", "연락처 010-2345-6789")
+                for i in range(230):
+                    z.writestr(f"깨짐{i}.docx", b"PK\x03\x04" + bytes(40))
+            r = scan_file(p, defaults())
+        self.assertEqual(len(r["zip_skipped"]), 200)
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "app.js"), encoding="utf-8") as fh:
+            rx = re.search(r"const zipMissed = .*?/(.+?)/\.exec", fh.read())
+        self.assertTrue(rx, "화면이 안내 글에서 수를 읽지 않음")
+        self.assertEqual(re.search(rx[1], r["message"])[1], "230")
+
+
 if __name__ == "__main__":
     unittest.main()

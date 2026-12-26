@@ -995,13 +995,14 @@ def shared_before(paths) -> list:
     return [r.get("shared") for r in settle_shared(out, moved=True)]
 
 
-def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None) -> dict:
+def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None, reason: str = "") -> dict:
     """완전 삭제: 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제 (D-175).
     내용을 다른 파일과 함께 쓰는 이름(심볼릭 링크·하드 링크)은 덮어쓰지 않고 이 이름만 지운다 — 돌려주는 'shared' 가 남은 곳 (D-239).
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
     expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
     내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123).
-    seen: 검사 결과에서 온 조치면 scan_mark(결과) — 검사한 뒤 바뀐 파일이면 지우지 않고 ScannedChanged (D-228)."""
+    seen: 검사 결과에서 온 조치면 scan_mark(결과) — 검사한 뒤 바뀐 파일이면 지우지 않고 ScannedChanged (D-228).
+    reason: 사용자가 적은 까닭 — 조치 이력에 함께 적는다 (0.5.49까지는 화면에서 받기만 하고 적지 않았음, D-261)."""
     _check_target(path)
     lp = long_path(path)
     size, link = os.path.getsize(lp), os.path.islink(lp)
@@ -1052,8 +1053,9 @@ def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen
         raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
     if os.path.exists(lp):
         raise ActionError("삭제 후에도 파일이 남아 있습니다")
-    log_action("wipe", path, "완료", shared_text(shared) if shared else f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제"
-               + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(real_place(path) or path) else ""))
+    did = shared_text(shared) if shared else f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제" \
+        + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(real_place(path) or path) else "")
+    log_action("wipe", path, "완료", did + (f" — {reason}" if reason else ""))
     return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
 
 
@@ -1112,9 +1114,9 @@ def real_place(path: str, memo: dict = None) -> str:
     return "" if is_network_path(path) else links.real_place(path, memo)
 
 
-def recycle_file(path: str, seen: dict = None) -> dict:
+def recycle_file(path: str, seen: dict = None, reason: str = "") -> dict:
     """휴지통으로 보내기 (되살릴 수 있음 — 법령상 파기로 보기 어려우니 임시 조치로만 쓴다).
-    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen·돌려주는 값: wipe_file 과 같음."""
+    네트워크 위치는 휴지통이 없어 Windows가 바로 영구 삭제하므로 하지 않는다 (D-56). seen·reason·돌려주는 값: wipe_file 과 같음."""
     _check_target(path)
     if is_network_path(real_place(path) or path):
         raise ActionError("네트워크 위치라 휴지통이 없어 보내지 않았습니다(Windows는 네트워크 파일을 바로 영구 삭제함). "
@@ -1138,7 +1140,7 @@ def recycle_file(path: str, seen: dict = None) -> dict:
             raise ActionError(f"휴지통으로 보내지 못했습니다 (오류 코드 {rc})")
     else:
         _freedesktop_trash(path)
-    log_action("recycle", path, "완료", shared_text(shared, "옮김") if shared else "")
+    log_action("recycle", path, "완료", " — ".join(x for x in (shared_text(shared, "옮김") if shared else "", reason) if x))
     return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
 
 
