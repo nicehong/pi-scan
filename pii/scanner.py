@@ -576,7 +576,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 _track_lot(lot_hdr, seg.text)
             if not found:
                 continue
-            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True))
+            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True), seg.cells)
             if info["combo"]:
                 res["record_combos"] += 1
             sens_tags.update(info["sensitive"])
