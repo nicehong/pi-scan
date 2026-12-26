@@ -36,11 +36,23 @@ function Has-Winget { (-not $NoWinget) -and ($null -ne (Get-Command winget -Erro
 function Refresh-Path {
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 }
+# 상대 서버가 잠깐 붐벼 거절하거나(503) 연결이 끊기면 잠시 뒤에 다시 받는다. 받다 만 파일은 남기지 않는다
+function Fetch($url, $out) {
+  foreach ($try in 1..5) {
+    try { Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing; return }
+    catch {
+      Remove-Item $out -Force -ErrorAction SilentlyContinue
+      if ($try -eq 5) { throw }
+      Write-Host "  내려받지 못함 ($try/5), $($try * 10)초 뒤에 다시 받습니다: $url"
+      Start-Sleep -Seconds ($try * 10)
+    }
+  }
+}
 function Download($url, $name) {
   $out = Join-Path $Dl $name
   if (-not (Test-Path $out)) {
     Write-Host "  내려받는 중: $url"
-    Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+    Fetch $url $out
   }
   return $out
 }
@@ -134,7 +146,7 @@ foreach ($item in @(@('kor', $TD_BEST), @('eng', $TD_BEST), @('osd', $TD_STD))) 
   $out = Join-Path $td "$lang.traineddata"
   $marker = Join-Path $td "$lang.source"
   if ((Test-Path $out) -and ((Get-Item $out).Length -gt 1MB) -and ($lang -eq 'osd' -or (Test-Path $marker))) { Ok "$lang 이미 있음"; continue }
-  Invoke-WebRequest -Uri "$base/$lang.traineddata" -OutFile $out -UseBasicParsing
+  Fetch "$base/$lang.traineddata" $out
   if ((Get-Item $out).Length -lt 1MB) { throw "$lang.traineddata 내려받기가 올바르지 않습니다." }
   Set-Content $marker $base
   Ok "$lang.traineddata ($([math]::Round((Get-Item $out).Length / 1MB, 1)) MB)"
@@ -174,7 +186,7 @@ $wv = Join-Path $Root 'installer\redist\MicrosoftEdgeWebView2RuntimeInstallerX64
 if (Test-Path $wv) { Ok '이미 있습니다' }
 else {
   try {
-    Invoke-WebRequest -Uri $WV2_URL -OutFile $wv -UseBasicParsing
+    Fetch $WV2_URL $wv
     Assert-Signed $wv
     Ok "내려받음 ($([math]::Round((Get-Item $wv).Length / 1MB, 1)) MB)"
   } catch {
