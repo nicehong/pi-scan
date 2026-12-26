@@ -40,7 +40,11 @@ jobs:
           echo "태그 $TAG, 판 번호 $V"
       - name: 빌드 도구 준비 (Inno Setup·Tesseract·학습 데이터·WebView2)
         shell: pwsh
-        run: ./tools/setup_build_env.ps1 -NoWinget
+        # WebView2 설치본을 받지 못해도 준비 스크립트는 경고만 한다(개인 PC 에서 빌드할 때를 위해).
+        # 여기서 만드는 일반판에는 꼭 들어가야 하므로 없으면 멈춘다
+        run: |
+          ./tools/setup_build_env.ps1 -NoWinget
+          if (-not (Test-Path installer/redist/MicrosoftEdgeWebView2RuntimeInstallerX64.exe)) { throw 'WebView2 설치본을 받지 못했습니다. 이대로 만들면 일반판 설치 파일에 WebView2 가 빠집니다. 잠시 뒤에 다시 돌리세요.' }
       - name: 빌드·테스트·설치 파일
         shell: cmd
         run: build.bat
