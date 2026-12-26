@@ -157,7 +157,7 @@ class Main extends View {
     if (r.error) return toast(r.error, 6000);
     clearTimeout(this.hush);
     this.setState({ shown: { f, i, ...r } });
-    this.hush = setTimeout(() => this.hide(), 15000);
+    this.hush = setTimeout(() => this.hide(), (r.secs || 15) * 1000);
     return undefined;
   }
   hide() { clearTimeout(this.hush); this.no.eye = (this.no.eye || 0) + 1; if (this.state.shown) this.setState({ shown: null }); }

@@ -401,6 +401,9 @@ span.no:hover { border-color: transparent }
 .fl2 button:hover { background: var(--hd) }
 .fl2 .sub { flex: none }
 .fl2 .ar { flex: none; margin: 0 }
+.w .bh { margin-top: 16px; font-weight: 500 }
+.bh+.cd { margin-top: 6px!important }
+.w [data-both="true"] { max-height: min(200px,23vh) }
 
 @media (max-width: 1279px) {
   .xs { display: none!important }

@@ -56,13 +56,13 @@ Object.assign(Main.prototype, {
     const grp = !s.sel.length && s.ask;
     if (!v) return this.answer({ items: s.sel }, "", null, true);
     if (grp && v === "no") return this.allNo(s.ask);
-    return this.answer(grp ? { group: s.ask, left: true } : { items: s.sel }, v, grp ? { key: s.ask } : c.one && c.doubt && !c.a ? { key: s.ask, after: s.sel[0] } : null);
+    return this.answer(grp ? { group: s.ask, left: true, unseen: (s.F.groups.find((x) => x.k === s.ask) || {}).unseen } : { items: s.sel }, v, grp ? { key: s.ask } : c.one && c.doubt && !c.a ? { key: s.ask, after: s.sel[0] } : null);
   },
   // 묶음에 모두 '아님'. 아직 화면에 나오지 않은 값이 있으면 먼저 한 번 묻는다
   allNo(k, sure) {
     const g = this.state.F.groups.find((x) => x.k === k); if (!g) return undefined;
     if (!sure && g.unseen) return this.setState({ box: "unseen", hid: k });
-    return this.answer({ group: k, left: true }, "no", g.doubt ? { key: k } : null);
+    return this.answer({ group: k, left: true, unseen: g.unseen }, "no", g.doubt ? { key: k } : null);
   },
   // 모르는 값은 넘어간다. 답은 '확인 안 함'으로 남고, 아직 묻지 않은 다음 값으로 간다
   async pass() {
@@ -165,7 +165,7 @@ Object.assign(Main.prototype, {
   // 오른쪽 위 칸: 고른 값(하나·여럿)이나 묶음을 보여 주고 맞는지 묻는다
   vLook(c, s, r, eye) {
     const end = r.end, one = c.one, grp = !s.sel.length, see = one && eye === s.sel[0], gone = !!(end && end.gone) || !canSee(), asked = !!s.ask && (grp || (c.doubt && !c.a)), many = c.values > 6 ? 5 : 6, vals = one ? [] : c.vals.slice(0, many), rest = c.n - vals.reduce((a, x) => a + x.n, 0);
-    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo", c.n_others ? () => this.setState({ box: "same" }) : null]] : []), ...(asked ? [] : [["관련 법", c.law, "lo"]])] : [])];
+    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo", () => this.setState({ box: "same" }), c.spots.length ? "어디인지 보기" : "어느 파일인지 보기"]] : []), ...(asked ? [] : [["관련 법", c.law, "lo"]])] : [])];
     return {
       g: one ? GR[c.g] : grp ? "q" : "", cap: one ? (c.doubt ? `의심 ${c.of > 1 ? `${N(c.of)}개 가운데 ${N(c.nth)}번째` : "1건"}` : SURE[c.g]) : grp ? `의심 ${N(c.n)}건` : `${N(c.n)}건을 골랐습니다`, shutName: asked ? "모르겠어요, 넘어가기" : one ? "닫기" : "고른 것 풀기", shut: () => (asked ? this.pass() : this.shutLook()),
       one, calm: !c.doubt, eye: see, gone, val: see ? s.shown.value : one ? c.t : "", seeName: gone ? "볼 수 없음" : see ? "지금 가리기" : "원래 값 보기", see: () => this.toggleEye(s.sel[0]),
@@ -173,7 +173,7 @@ Object.assign(Main.prototype, {
       vals: one ? null : vals.map((x) => ({ key: x.i, t: x.t, tip: grp ? "이 값만 보기" : "고른 것에서 빼기", go: () => { if (!grp) return this.peek({ sel: s.sel.filter((i) => i !== x.i) }); this.reveal(r.i, x.i); return this.peek({ sel: [x.i], pin: x.i }); } })), cols: `grid-template-columns: repeat(${vals.every((x) => wide(x.t, 14, 9, 6) < 90) ? 3 : 2}, minmax(0, 1fr))`, over: rest > 0 ? `외 ${N(rest)}건` : "",
       ask: end ? (one ? c.type : "") : c.a ? (c.a === "ok" ? "맞다고 답했습니다" : "아니라고 답했습니다") : c.ask, btns: end ? [] : c.a ? [{ key: "", name: "답 지우기", sub: "", go: () => this.say("") }]
         : [{ key: "O", name: one ? c.yes : `${N(c.n)}건 모두 ${c.yes}`, sub: "개인정보", go: () => this.say("ok") }, { key: "X", name: one ? c.no : `${N(c.n)}건 모두 ${c.no}`, sub: "개인정보 아님", go: () => this.say("no") }, ...(grp ? [{ key: "", name: "하나씩 보고 답하기", sub: "", go: () => this.peek({ sel: [], next: { key: s.ask, after: -1 } }) }] : [])],
-      subC: !one && wide(`${N(c.n)}건 모두 ${c.no}`, 14, 8, 4) > 150 ? "sm xs" : "sm", around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : !canSee() ? "원래 값 보기를 꺼 두었습니다" : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2"), go: x[3] })),
+      subC: !one && wide(`${N(c.n)}건 모두 ${c.no}`, 14, 8, 4) > 150 ? "sm xs" : "sm", around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : !canSee() ? "원래 값 보기를 꺼 두었습니다" : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2"), go: x[3], see: x[4] })),
       note: end || !asked ? "" : r.only ? "모두 아니면 ‘개인정보가 아닌 파일’로 끝냅니다. 하나라도 맞으면 파일을 어떻게 할지 정합니다." : "모르면 넘어가도 됩니다. 보고서에는 ‘확인 안 함’으로 적습니다."
     };
   },
@@ -185,12 +185,13 @@ Object.assign(Main.prototype, {
   },
   box_none(s, no, main) {
     const r = s.F;
-    return { title: "찾은 것이 모두 개인정보가 아닌가요?", sub: `${r.name} 파일에서 찾은 ${N(r.n)}건에 모두 ‘아님’으로 답하고 끝낸 파일로 옮깁니다. 파일 내용이 바뀌기 전까지 다시 묻지 않습니다.`, warn: r.firm ? `‘확실’하거나 ‘가능성 높음’인 것이 ${N(r.firm)}건 있습니다. 하나라도 개인정보이면 [취소]를 눌러 주세요.` : r.unseen_total ? "화면에 아직 나오지 않은 것도 있습니다." : "", btns: [no, main("모두 ‘아님’으로 답하기", () => this.answer({ all: true }, "no"))] };
+    return { title: "찾은 것이 모두 개인정보가 아닌가요?", sub: `${r.name} 파일에서 찾은 ${N(r.n)}건에 모두 ‘아님’으로 답하고 끝낸 파일로 옮깁니다. 파일 내용이 바뀌기 전까지 다시 묻지 않습니다.`, warn: r.firm ? `‘확실’하거나 ‘가능성 높음’인 것이 ${N(r.firm)}건 있습니다. 하나라도 개인정보이면 [취소]를 눌러 주세요.` : r.unseen_total ? "화면에 아직 나오지 않은 것도 있습니다." : "", btns: [no, main("모두 ‘아님’으로 답하기", () => this.answer({ all: true, unseen: r.unseen_total }, "no"))] };
   },
-  // 같은 값이 있는 다른 파일: 누르면 그 파일의 같은 값이 열린다
+  // 같은 값이 있는 곳: 이 파일의 위치와 다른 파일. 파일을 누르면 그 파일의 같은 값이 열린다
   box_same(s) {
-    const c = s.F.card, more = c.n_others - c.others.length;
-    return { title: `같은 값이 있는 다른 파일 ${N(c.n_others)}개`, sub: "파일을 누르면 그 파일을 열어 같은 값을 보여 줍니다.", files: c.others.map((x) => ({ key: x.i, a: x.name, tip: x.path, b: `${N(x.n)}곳`, go: () => { this.hide(); this.enter(x.i, { first: false, to: x.s, pin: x.s }); } })),
+    const c = s.F.card, more = c.n_others - c.others.length, L = c.spots, both = !!(L.length && c.n_others);
+    return { title: both ? "같은 값이 있는 곳" : L.length ? `이 파일에 같은 값이 ${N(c.n_here)}곳 있습니다` : `같은 값이 있는 다른 파일 ${N(c.n_others)}개`, sub: c.n_others ? "파일을 누르면 그 파일을 열어 같은 값을 보여 줍니다." : "", both,
+      linesName: both ? `이 파일 ${N(c.n_here)}곳` : "", lines: L.length ? L.map((t, i) => ({ key: i, t })).concat(c.n_here > L.length ? [{ key: "more", t: `그 밖에 ${N(c.n_here - L.length)}곳이 더 있습니다.` }] : []) : null, filesName: both ? `다른 파일 ${N(c.n_others)}개` : "", files: !c.n_others ? null : c.others.map((x) => ({ key: x.i, a: x.name, tip: x.path, b: `${N(x.n)}곳`, go: () => { this.hide(); this.enter(x.i, { first: false, to: x.s, pin: x.s }); } })),
       rest: more > 0 ? `그 밖에 ${N(more)}개가 더 있습니다.` : "", btns: [{ name: "닫기", main: true, go: () => this.shut() }] };
   },
   box_note(s) { return { title: s.note.t, sub: s.note.sub || "", lines: s.note.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: true, go: () => this.shut() }] }; }

@@ -333,22 +333,23 @@ class Tidy:
             s = sel[0]
             c["law"] = type_basis(c["tid"])
             here, others = self._same(f, rows[s])
-            c["same"] = " · ".join(([f"이 파일에 {here:,}곳"] if here > 1 else []) + ([f"다른 파일 {len(others):,}개"] if others else []))
+            c["same"] = " · ".join(([f"이 파일에 {len(here):,}곳"] if len(here) > 1 else []) + ([f"다른 파일 {len(others):,}개"] if others else []))
+            c["spots"], c["n_here"] = [rows[j]["location"] for j in here[:SAME]] if len(here) > 1 else [], len(here)
             c["others"] = [{"i": j, "s": k, "name": self.sc.files[j]["name"], "path": self.sc.files[j]["path"], "n": n} for j, n, k in others[:SAME]]
             c["n_others"] = len(others)
         return c
 
     def _same(self, f, x) -> tuple:
-        """같은 값이 (이 파일에 몇 곳, [(다른 파일 번호, 건수, 그 파일의 첫 검출 번호)…]). 값 지문에는 항목도 들어 있다."""
-        v, k, here, others = x.vh, gkey(x), 0, []
+        """같은 값이 있는 곳: (이 파일의 검출 번호들, [(다른 파일 번호, 건수, 그 파일의 첫 검출 번호)…]). 값 지문에는 항목도 들어 있다."""
+        v, k, here, others = x.vh, gkey(x), [], []
         for g in list(self.sc.files):
             rows = self.sc._compact_findings(g)
             hit = [j for j, y in enumerate(rows) if (y.vh == v if v else gkey(y) == k)]
             if g["index"] == f["index"]:
-                here = len(hit)
+                here = hit
             elif hit:
                 others.append((g["index"], len(hit), hit[0]))
-        return here, others
+        return here, sorted(others, key=lambda o: self.sc.files[o[0]]["path"].lower())
 
     @staticmethod
     def _hard(files) -> str:
@@ -398,7 +399,8 @@ class Tidy:
 
     # ------------------------------------------------------------ 답
     def answer_file(self, i: int, what: dict, verdict: str, reason: str = "") -> dict:
-        """파일 화면에서 한 답. what: items 고른 값(첫 검출 번호) / group 묶음(left 면 아직 답하지 않은 것만) / all 모두."""
+        """파일 화면에서 한 답. what: items 고른 값(첫 검출 번호) / group 묶음(left 면 아직 답하지 않은 것만) / all 모두.
+        묶음이나 모두에 답할 때 unseen 은 화면에 나오지 않은 건수 — 몇 건을 보고 답했는지 답 기록과 결과 저장에 남긴다 (D-237)."""
         f = self.sc.files[int(i)]
         rows, v = f["findings"], self.view(f)
         if what.get("all"):
@@ -408,6 +410,9 @@ class Tidy:
             seqs = [s for item in g.items if not what.get("left") or not v.answer_of(rows, item) for s in item[1]]
         else:
             seqs = [s for a in what.get("items") or () for s in v.place(int(a))[0].items[v.place(int(a))[1]][1]]
+        if not what.get("items") and len(seqs) > 1:
+            hid = min(int(what.get("unseen") or 0), len(seqs))
+            reason = reason or (f"{len(seqs):,}건 가운데 {len(seqs) - hid:,}건을 보고 답함" if hid else f"{len(seqs):,}건에 한꺼번에 답함")
         return self._answer([(f["index"], seqs)], verdict, reason=reason)
 
     def about(self, indices) -> dict:
@@ -419,7 +424,8 @@ class Tidy:
 
     def answer_files(self, indices, verdict: str) -> dict:
         """고른 파일들에서 찾은 것 모두에 답한다."""
-        return self._answer([(f["index"], range(len(f["findings"]))) for f in self._pick(indices)], verdict)
+        L = self._pick(indices)
+        return self._answer([(f["index"], range(len(f["findings"]))) for f in L], verdict, reason=f"파일 {len(L):,}개의 {sum(len(f['findings']) for f in L):,}건에 한꺼번에 답함")
 
     def answer_row(self, i: int, s: int, verdict: str, scope: str = "one", grouped: bool = False) -> dict:
         """표에서 고른 줄에 한 답. scope: one 이 한 건 / col 같은 열 / doc 이 파일의 같은 값 / every 모든 파일의 같은 값 / kind 이 파일의 같은 항목."""
@@ -464,7 +470,7 @@ class Tidy:
         for r in self._table(dict(q, answer=q.get("answer") or "yet", group=False))["refs"]:
             if not R.said(self.sc.files[r >> 32]["findings"][r & 0xFFFFFFFF]):
                 by.setdefault(r >> 32, []).append(r & 0xFFFFFFFF)
-        return self._answer(list(by.items()), verdict)
+        return self._answer(list(by.items()), verdict, reason=f"표에서 {sum(map(len, by.values())):,}건에 한꺼번에 답함")
 
     def _answer(self, parts, verdict: str, scope: str = "one", reason: str = "") -> dict:
         if self.running:
@@ -964,7 +970,7 @@ class Tidy:
         here, others = self._same(f, x)
         col = col_key(x["location"])
         scopes = [("one", "이 한 건에만", 1), ("col", "이 문서의 같은 열" if col else "이 문서의 같은 항목", len(self._reach(f, int(s), "col"))),
-                  ("doc", "이 파일의 같은 값", here), ("every", "모든 파일의 같은 값", here + sum(n for _, n, _ in others)),
+                  ("doc", "이 파일의 같은 값", len(here)), ("every", "모든 파일의 같은 값", len(here) + sum(n for _, n, _ in others)),
                   ("kind", "이 파일의 같은 항목", len(self._reach(f, int(s), "kind")))]
         return {"i": f["index"], "s": int(s), "file": f["name"], "at": x["location"], "t": x["masked"], "type": x["type_name"], "why": " · ".join(x["evidence"]),
                 "law": type_basis(x["type_id"]), "a": R.said(x), "scopes": [{"v": v, "name": n if not k else f"{n} {c:,}건"} for k, (v, n, c) in enumerate(scopes) if not k or c > 1]}

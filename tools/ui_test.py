@@ -504,7 +504,7 @@ def one_file(t):
     s = next(k for k in range(t.js("app.state.F.n")) if t.tidy("file", i, {"sel": [k]})["card"].get("n_others"))
     t.js("app.peek({ sel: [a], ask: '' })", s)
     t.wait(f"app.state.F.card && app.state.sel[0] === {s}")
-    p.click("button:has-text('어느 파일인지 보기')")
+    p.click("aside dd button:has-text('인지 보기')")
     p.wait_for_selector("[role=dialog]")
     t.shot("3g_same", "닫기")
     val, to = t.js("[document.querySelector('.qv b').textContent, app.state.F.card.others[0].name]")

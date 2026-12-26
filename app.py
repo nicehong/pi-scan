@@ -118,6 +118,7 @@ def _cleanup_temp():
         log.warning("temp cleanup failed", exc_info=True)
 
 
+SHOW_SECS = 15                   # 원래 값을 화면에 보이는 시간(초). 규칙은 프로그램 쪽에 둔다 (D-237)
 KNOWN_FOLDERS = (("다운로드", "Downloads", "374DE290-123F-4565-9164-39C4925E467B"), ("바탕 화면", "Desktop", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"),
                  ("문서", "Documents", "FDD39AD0-238F-46AF-ADB4-6C85480369C7"))
 
@@ -1023,9 +1024,9 @@ class Api:
 
     def reveal_value(self, file_index, seq):
         """[검출 값 보기] (D-45): 한 건의 원래 값을 파일에서 다시 읽어 돌려준다.
-        저장·로그·조치 이력에 남기지 않는다(사용자 결정 2026-11-30). 화면은 15초 뒤 다시 가린다."""
+        저장·로그·조치 이력에 남기지 않는다(사용자 결정 2026-11-30). 화면은 secs 초 뒤 다시 가린다."""
         if not cfg.load().get("allow_reveal", True):
-            return {"error": "검출 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
+            return {"error": "원래 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
         # 검사 중이어도 이미 검사가 끝난 파일이면 보여 준다(사용자 요청 2026-12-01, D-75). 화면 요청은 따로 스레드에서
         # 처리되므로 새 스레드는 필요 없고, 같은 프로세스에서 겹칠 수 있는 PDFium만 잠금으로 순서를 지킨다.
         try:
@@ -1034,7 +1035,7 @@ class Api:
                 return {"error": "검출을 찾을 수 없습니다."}
         except (TypeError, ValueError):
             return {"error": "검출을 찾을 수 없습니다."}
-        return self._scanner.reveal(fi, sq)
+        return dict(self._scanner.reveal(fi, sq), secs=SHOW_SECS)
 
     # ------------------------------------------------------------ 사람 검토 (D-84·D-201)
     _UNDO_MAX = 100

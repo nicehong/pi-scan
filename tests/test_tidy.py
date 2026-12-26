@@ -242,7 +242,31 @@ class AnswerTest(Base):
         o = c["others"][0]
         self.assertEqual((o["i"], self.sc.files[o["i"]]["findings"][o["s"]]["vh"]), (self.at("나.txt"), self.f("가.txt")["findings"][s]["vh"]))
         c = t.file(o["i"], {"sel": [o["s"]]})["card"]
-        self.assertEqual(c["same"], "이 파일에 2곳 · 다른 파일 1개")
+        self.assertEqual((c["same"], c["n_here"], c["spots"]), ("이 파일에 2곳 · 다른 파일 1개", 2, [x["location"] for x in self.f("나.txt")["findings"] if x["vh"] == self.f("가.txt")["findings"][s]["vh"]]))
+        self.assertEqual(t.file(i, {"sel": [s]})["card"]["spots"], [])           # 이 파일에 한 곳뿐이면 '찾은 곳'에 이미 있다
+
+    def test_answers_to_many_say_how_many_were_seen(self):
+        """묶음·파일·표에 한꺼번에 답하면 몇 건을 보고 답했는지 답 기록에 남는다 (D-237 '구현할 때 지킬 것' 2)."""
+        self.w("명단.csv", "성명,휴대전화\n" + "".join(f"{n},010-2345-{6700 + k}\n" for k, n in enumerate(("박서연", "최지훈", "김하늘", "이도윤"))))
+        self.w("가.txt", "담당 박서연 010-4567-8901\n")
+        t = self.start()
+        i, g = self.at("명단.csv"), None
+        why = lambda i: {x.get("ok") or x.get("fp") or "" for x in self.sc.files[i]["findings"]}
+        g = next(g for g in t.file(i, {})["groups"] if g["type"] == "휴대전화번호")
+        self.ok(t.answer_file(i, {"group": g["k"], "left": True, "unseen": 3}, "ok"))
+        self.assertEqual({w.split(" — ")[-1] for w in why(i) if w}, {"4건 가운데 1건을 보고 답함"})
+        self.ok(t.undo())
+        self.ok(t.answer_file(i, {"group": g["k"], "left": True}, "no"))
+        self.assertIn("4건에 한꺼번에 답함", " ".join(why(i)))
+        self.ok(t.undo())
+        self.ok(t.answer_table({"file": i}, "ok"))
+        self.assertIn("표에서 8건에 한꺼번에 답함", " ".join(why(i)))
+        self.ok(t.undo())
+        self.ok(t.answer_files([i, self.at("가.txt")], "ok"))
+        self.assertIn("파일 2개의 10건에 한꺼번에 답함", " ".join(why(self.at("가.txt"))))
+        self.ok(t.undo())
+        self.ok(t.answer_file(i, {"items": [0]}, "ok"))
+        self.assertFalse([w for w in why(i) if " — " in w])                       # 한 건씩 한 답에는 적지 않는다
 
     def test_what_kind_of_file(self):
         self.w("의심.txt", "문의 abcd12@example.kr\n" + "가" * 1024)
