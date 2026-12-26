@@ -60,7 +60,7 @@ Object.assign(Main.prototype, {
   },
   vUnread(x, s, multi) {
     const set = x.plan ? WAY[x.plan][1].replace("암호 ", "") : UNSET[x.said] || "", pick = () => this.setState({ pick: { ...this.state.pick, [x.i]: !this.state.pick[x.i] } });
-    return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, how: x.how, skips: x.skips ? `안의 파일 ${N(x.skips)}개 보기` : "", seeSkips: (e) => { e.stopPropagation(); this.seeSkips(x.i); }, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
+    return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, short: x.short, how: x.how, skips: x.skips ? `안의 파일 ${N(x.skips)}개 보기` : "", seeSkips: (e) => { e.stopPropagation(); this.seeSkips(x.i); }, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
       set: !!set, setName: set || "정하기", decideName: `${x.name} 정하기`, decide: () => this.setState({ box: "unread", pick: {}, multi: false, one: x, opt: x.plan || x.said || "" }) };
   },
   // 검사하며 알게 된 것 (열지 못한 폴더, 끈 형식 …): 한 줄씩 적고, 누르면 자세히 보여 준다

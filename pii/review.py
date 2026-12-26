@@ -301,11 +301,11 @@ _UNREAD = [
     ("암호", r"암호가 걸린|배포용 문서", "암호를 푼 파일로 저장한 뒤 다시 읽어 주세요."),
     ("설정으로 끔", r"꺼져 있음|검사하지 않음 — ", "설정에서 켠 뒤 다시 읽어 주세요."),
     ("크기·시간", r"상한|너무 많음|너무 오래|시간", "설정의 상한을 올리거나, 파일을 나눈 뒤 다시 읽어 주세요."),
-    ("구성요소", r"프로그램 없음|구성요소|학습 데이터|글자 없는 PDF", ""),
+    ("구성요소", r"프로그램 없음|구성요소|학습 데이터|글자 없는 PDF", "PI-Scan을 다시 설치하거나 빠진 구성요소를 설치해 주세요."),
     ("접근", r"접근 권한|열려 있을", "파일을 연 프로그램을 닫고 다시 읽어 주세요."),
     ("PC 자원", r"메모리|공간", "다른 프로그램을 닫거나 디스크를 비운 뒤 다시 읽어 주세요."),
     ("문서보안", r"DRM|암호화된 문서|본문을 (풀|해석)", "문서보안을 푼 파일로 저장해 다시 읽거나, 정보보안 담당자에게 PI-Scan을 허용 프로그램으로 등록해 달라고 해 주세요."),
-    ("형식", r"지원하지 않는", ""),
+    ("형식", r"지원하지 않는", "직접 열어 확인해 주세요."),
     ("손상", r"", "파일이 열리는지 확인해 주세요. 열리면 새로 저장한 뒤 다시 읽을 수 있습니다."),
 ]
 
@@ -318,18 +318,50 @@ def missed(res: dict):
     return next((x for x in res.get("zip_skipped") or () if not _NOT_READ_ON_PURPOSE.search(x.get("reason") or "")), None)
 
 
+def n_missed(res: dict) -> int:
+    """압축·메일 안에서 검사하지 못한 파일의 수. 이름과 까닭은 200개까지만 적으므로 수는 안내 글에서 읽는다."""
+    m = re.search(r"(?:안 파일 중|건너뛴 파일) ([\d,]+)개", res.get("message") or "")
+    return max(len(res.get("zip_skipped") or ()), int(m[1].replace(",", "")) if m else 0)
+
+
+def half_read(p: dict, top: int = 10) -> tuple:
+    """일부만 검사한 파일(D-116·D-119): (짧은 까닭, 자세한 말, 어떻게 하면 되는지). 읽지 못한 곳은 top 개까지 적는다."""
+    n, w = p.get("count") or 0, p.get("where") or []
+    if p.get("reason") == "ocr_timeout":
+        return (f"글자 인식이 {n:,}번 대답하지 않음", "그 화면이나 쪽의 글자는 읽지 않았습니다.",
+                "보안 프로그램이 글자 인식(tesseract.exe)을 멈췄을 수 있습니다. 정보보안 담당자에게 확인한 뒤 다시 검사해 주세요.")
+    if p.get("reason") == "ocr_fail":
+        more = f" 외 {max(n, len(w)) - top:,}곳" if max(n, len(w)) > top else ""
+        return (f"그림·쪽 {n:,}개를 읽지 못함", "나머지는 모두 검사했습니다." + (f" (오류 이름 {p['code']})" if p.get("code") else ""),
+                "다시 검사하거나 직접 열어 확인해 주세요." + (f" 읽지 못한 곳: {', '.join(w[:top])}{more}" if w else ""))
+    if p.get("reason") == "ocr_old":
+        return f"글자 인식 도구가 오래됨 (Tesseract {p.get('version', '?')})", "그림 속 글자가 빠지거나 틀릴 수 있습니다.", "Tesseract 5.0 이상을 설치한 뒤 다시 검사해 주세요."
+    if p.get("reason") == "ocr_off":
+        return "검사하는 중에 글자 인식을 끔", "이 파일의 화면이나 쪽 속 글자는 읽지 않았습니다.", "보안 프로그램의 설정을 확인한 뒤 다시 검사해 주세요."
+    return (f"{p.get('at', '')} 이후 화면은 읽지 않음", f"한 영상에서 읽을 화면 수({p.get('cap', '')})를 채웠습니다.",
+            "끝까지 읽으려면 설정의 ‘파일 형식’에서 ‘영상 하나에서 읽을 화면’을 ‘제한 없음’으로 바꾸고 다시 검사해 주세요.")
+
+
+def short(msg: str) -> str:
+    """목록에 적을 짧은 까닭. 뒤에 붙은 설명(' — …', ' (…)')을 뗀다 — 모두 적은 글은 말풍선과 [정하기] 창에 보인다."""
+    return "동영상 검사를 모두 끔" if msg.startswith("검사하지 않음 — 동영상") else re.split(r" — | \(", msg, maxsplit=1)[0]
+
+
 def unread(res: dict) -> tuple:
-    """(갈래, 까닭, 어떻게 하면 되는지). 까닭에 이미 할 일이 적혀 있으면 되풀이하지 않는다."""
+    """(갈래, 까닭, 어떻게 하면 되는지). 까닭에 이미 할 일이 적혀 있으면 그것을 어떻게 하면 되는지로 쓴다."""
     msg, first = res.get("message") or "읽지 못함", missed(res)
+    if res["status"] != "cannot" and res.get("partial"):
+        why, more, how = half_read(res["partial"], 3)
+        return "일부만 읽음", f"{why} — {more}", how
+    told = re.search(r"([^.(—;:]*[가-힣] 주세요)", msg)
     if res["status"] != "cannot":
-        return "일부만 읽음", msg, "" if "주세요" in msg else "읽지 못한 부분은 직접 열어 확인해 주세요."
+        return "일부만 읽음", msg, f"{told[1].strip()}." if told else "읽지 못한 부분은 직접 열어 확인해 주세요."
     why = msg
     if first:                                                  # 안의 파일을 하나도 읽지 못한 압축: 안의 파일의 까닭을 적는다 (D-248)
-        m = re.search(r"건너뛴 파일 ([\d,]+)개", msg)
-        n, why = m[1] if m else f"{len(res['zip_skipped']):,}", first["reason"]
-        msg = f"안의 파일 {n}개를 하나도 읽지 못함 — {first['name']}: {why}" + (" 외" if n != "1" else "")
+        n, why = n_missed(res), first["reason"]
+        msg = f"안의 파일 {n:,}개를 하나도 읽지 못함 — {first['name']}: {why}" + (" 외" if n > 1 else "")
     kind, _, how = next(a for a in _UNREAD if re.search(a[1], why))
-    return kind, msg, "" if "주세요" in msg else how
+    return kind, msg, f"{told[1].strip()}." if told else how
 
 
 def place(res: dict) -> str:

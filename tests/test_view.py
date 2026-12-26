@@ -142,7 +142,7 @@ class UnreadTest(unittest.TestCase):
             with self.subTest(msg):
                 got, why, how = R.unread({"status": "cannot", "message": msg})
                 self.assertEqual((got, why), (kind, msg))
-                self.assertFalse("주세요" in msg and how)                        # 까닭에 할 일이 적혀 있으면 되풀이하지 않는다
+                self.assertTrue(kind == "내용 없음" or how.endswith("주세요.") or "수 있습니다." in how, how)
         self.assertEqual(R.unread({"status": "clean", "message": "글자 인식 실패"})[0], "일부만 읽음")
 
     def test_place(self):
@@ -164,6 +164,38 @@ class UnreadTest(unittest.TestCase):
             self.assertEqual(R.place(res), want, res)
         self.assertEqual(R.unread(none), ("손상", "안의 파일 2개를 하나도 읽지 못함 — 보고서.docx: 문서 내용(XML)이 손상됨 외", R._UNREAD[-1][2]))
         self.assertEqual(R.unread(some)[:2], ("일부만 읽음", some["message"]))
+
+    def test_half_read_says_what_to_do(self):
+        """일부만 검사한 파일은 까닭마다 무엇을 하면 되는지 알린다 (D-259)."""
+        for p, what, how in (({"reason": "ocr_timeout", "count": 3}, "글자 인식이 3번 대답하지 않음", "정보보안 담당자"), ({"reason": "ocr_off", "count": 1}, "검사하는 중에 글자 인식을 끔", "보안 프로그램"),
+                             ({"reason": "ocr_old", "version": "4.1"}, "글자 인식 도구가 오래됨 (Tesseract 4.1)", "5.0 이상"),
+                             ({"reason": "video_ocr_cap", "at": "00:10:00", "cap": "600장"}, "00:10:00 이후 화면은 읽지 않음", "제한 없음")):
+            got = R.half_read(p)
+            self.assertTrue(what == got[0] and how in got[2], got)
+        p = {"reason": "ocr_fail", "count": 12, "code": "OSError", "where": [f"{i}쪽" for i in range(1, 13)]}
+        self.assertEqual(R.half_read(p), ("그림·쪽 12개를 읽지 못함", "나머지는 모두 검사했습니다. (오류 이름 OSError)",
+                                          "다시 검사하거나 직접 열어 확인해 주세요. 읽지 못한 곳: " + ", ".join(f"{i}쪽" for i in range(1, 11)) + " 외 2곳"))
+        self.assertEqual(R.unread({"status": "clean", "partial": p, "message": "⚠"}),
+                         ("일부만 읽음", "그림·쪽 12개를 읽지 못함 — 나머지는 모두 검사했습니다. (오류 이름 OSError)", "다시 검사하거나 직접 열어 확인해 주세요. 읽지 못한 곳: 1쪽, 2쪽, 3쪽 외 9곳"))
+
+    def test_short_reason_and_told_advice(self):
+        """목록에는 짧은 까닭만 적고, 까닭 글에 들어 있던 할 일은 ‘이렇게 하면 됩니다’ 칸으로 옮긴다."""
+        for msg, want, how in ((pieces.LONE, "여러 조각으로 나눈 압축의 한 조각", "압축을 푼 폴더를 검사해 주세요."),
+                               ("글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)", "글자 인식 프로그램 없음", "PI-Scan을 다시 설치해 주세요."),
+                               ("글자 없는 PDF — 글자 인식 프로그램 없음 (PI-Scan을 다시 설치해 주세요)", "글자 없는 PDF", "PI-Scan을 다시 설치해 주세요."),
+                               ("파일이 손상되었거나 열 수 없음 (BadZipFile)", "파일이 손상되었거나 열 수 없음", R._UNREAD[-1][2]),
+                               ("검사하지 않음 — 동영상 (설정에서 동영상 검사를 모두 끔)", "동영상 검사를 모두 끔", "설정에서 켠 뒤 다시 읽어 주세요."),
+                               ("배포용 문서(읽기 전용) — 내용이 암호화되어 있어 검사할 수 없음", "배포용 문서(읽기 전용)", "암호를 푼 파일로 저장한 뒤 다시 읽어 주세요."),
+                               ("파일 크기 상한(500MB) 초과", "파일 크기 상한(500MB) 초과", "설정의 상한을 올리거나, 파일을 나눈 뒤 다시 읽어 주세요."), ("PDF 구성요소(pypdfium2)가 없음", "PDF 구성요소(pypdfium2)가 없음", "PI-Scan을 다시 설치하거나 빠진 구성요소를 설치해 주세요.")):
+            got = R.unread({"status": "cannot", "message": msg})
+            self.assertEqual((R.short(got[1]), got[1], got[2]), (want, msg, how))
+
+    def test_count_of_files_not_read_inside(self):
+        """압축 안에서 읽지 못한 파일은 200개까지만 적지만, 수는 모두 센 것으로 알린다."""
+        bad = [{"name": f"{i}.docx", "reason": "문서 내용(XML)이 손상됨"} for i in range(200)]
+        self.assertEqual(R.n_missed({"zip_skipped": bad, "message": "압축 안 파일 중 350개는 검사하지 못함 — 0.docx: 문서 내용(XML)이 손상됨 외"}), 350)
+        self.assertEqual(R.n_missed({"zip_skipped": bad, "message": "압축 안에 검사할 수 있는 파일이 없음 (건너뛴 파일 1,350개)"}), 1350)
+        self.assertEqual((R.n_missed({"zip_skipped": bad[:3], "message": ""}), R.n_missed({})), (3, 0))
 
 
 class ScannedTest(unittest.TestCase):

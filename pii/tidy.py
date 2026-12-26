@@ -239,7 +239,7 @@ class Tidy:
     def _row_unread(self, f) -> dict:
         e = f.get("end") or {}
         kind, why, how = (e["kind"], e["cause"], "") if self._decided(f) else R.unread(f)
-        return dict(self._base(f), kind=kind, why=why, how=how, said=e.get("opt", ""), pieces=f.get("pieces") or 0, skips=len(f.get("zip_skipped") or ()))
+        return dict(self._base(f), kind=kind, why=why, short=R.short(why), how=how, said=e.get("opt", ""), pieces=f.get("pieces") or 0, skips=R.n_missed(f) if f.get("zip_skipped") else 0)
 
     @staticmethod
     def _ran(f) -> bool:
@@ -372,7 +372,8 @@ class Tidy:
         def add(t, more=(), warn=False):
             out.append({"t": t, "more": list(more), "warn": warn})
         if f.get("partial"):
-            add("일부만 검사했습니다", [f["message"]] if f.get("message") else [], True)
+            why, more, how = R.half_read(f["partial"])
+            add("일부만 검사했습니다", [f"{why} — {more}", how], True)
         if f.get("is_pii_file"):
             add("개인정보파일일 수 있습니다", [f"같은 항목이 여러 행에 되풀이됩니다: {f.get('pii_file_reason', '')}",
                                  "개인정보를 쉽게 찾을 수 있게 정리한 파일이면 개인정보 보호법에 따라 관리해야 합니다."])
@@ -383,8 +384,8 @@ class Tidy:
             add(f"안의 파일 {f.get('cut_files') or 1:,}개는 찾은 것이 많아 앞쪽 {cap[1]}건씩만 적었습니다" if cap else f"찾은 것이 많아 앞쪽 {len(f['findings']):,}건만 적었습니다",
                 ["건수는 모두 센 것입니다. 파일을 나눠 검사하면 나머지도 볼 수 있습니다."])
         if f.get("zip_skipped"):
-            L = f["zip_skipped"]
-            add(f"{'메일' if f.get('ext') in MAIL_EXT else '압축'} 안에서 검사하지 못한 파일 {len(L):,}개", [f"{x['name']} — {x['reason']}" for x in L[:300]] + ([f"그 밖에 {len(L) - 300:,}개"] if len(L) > 300 else []), True)
+            L, n = f["zip_skipped"], R.n_missed(f)
+            add(f"{'메일' if f.get('ext') in MAIL_EXT else '압축'} 안에서 검사하지 못한 파일 {n:,}개", [f"{x['name']} — {x['reason']}" for x in L] + ([f"그 밖에 {n - len(L):,}개가 더 있습니다."] if n > len(L) else []), True)
         if f.get("real_path"):
             add("연결 폴더로 이어진 곳의 파일입니다", [f"실제 위치: {f['real_path']}", "지우거나 보관하면 실제 위치의 파일이 바뀝니다."])
         if f.get("pieces"):
