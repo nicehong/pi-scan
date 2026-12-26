@@ -298,7 +298,8 @@ class DeleteTest(Base):
     def test_other_file_with_the_same_place_is_not_named(self):
         """폴더에 붙인 드라이브·가상 드라이브처럼 드라이브 글자를 붙인 경로에 다른 파일이 있으면, 그것을 '남은 곳'이라고 하지 않는다."""
         p, other = self._link("hard"), self._w("다른파일.csv", TXT)
-        with mock.patch.object(A, "_link_names", lambda lp: [os.path.splitdrive(x)[1] for x in (p, self.orig, other)]):
+        names = [os.path.splitdrive(os.path.realpath(x))[1] for x in (p, self.orig, other)]      # Windows 는 짧은 이름(RUNNER~1)이 아니라 본래 이름으로 알려 줌
+        with mock.patch.object(A, "_link_names", lambda lp: names):
             self.assertEqual([os.path.basename(x) for x in A._hard_link_names(p)], ["원본.csv"])
 
 
