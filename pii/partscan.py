@@ -245,6 +245,11 @@ def _plan_zip(path: str, settings: dict, workers: int):
     return out if len(out) >= 2 else None
 
 
+def _dead(r: dict) -> bool:
+    """검사하지 못했고 찾은 것도 없는 부분"""
+    return "_part" not in r or r.get("status") == "cannot"
+
+
 def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dict:
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
     from .detectors import TYPE_NAMES
@@ -257,22 +262,29 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         r["elapsed"] = round(elapsed, 3)
         return r
 
-    for r in parts:                # 부분 검사 전에 멈춘 경우(예외 처리한 파일·크기 상한·손상 등)는 모든 부분이 같음
-        if "_part" not in r or r.get("status") == "cannot":
-            r = dict(r)
-            r.pop("_part", None)
-            if r.get("status") == "cannot":
-                r["findings"] = []
-            for x in r.get("findings", []):
-                x.pop("_o", None)
-            return done(r)
+    changed = len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1
+    dead = [r for r in parts if _dead(r)]
+    parts = [r for r in parts if not _dead(r)]
+    if dead and not any(r["total"] or r["fp_count"] for r in parts):      # 부분 검사 전에 멈춘 경우(예외 처리한 파일·크기 상한·손상 등)는 모든 부분이 같음
+        r = dict(dead[0])
+        r.pop("_part", None)
+        if r.get("status") == "cannot":
+            r.update(findings=[], counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0}, total=0, max_risk="")
+        for x in r.get("findings", []):
+            x.pop("_o", None)
+        return done(r)
+    said = {r["partial"]["reason"]: r["partial"] for r in reversed(parts) if r.get("partial")}
+    halt = said.get("stop") or ({"reason": "stop", "why": dead[0]["message"]} if dead else said.get("video_ocr_cap"))      # 읽다가 멈춘 부분이 있음 (D-265)
     res = {k: v for k, v in parts[0].items() if k != "_part"}
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
                a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
-    for k in ("zip_skipped", "pii_file_reason", "cut_files", "cut_total"):
+    for k in ("zip_skipped", "pii_file_reason", "cut_files", "cut_total", "partial", "error_type"):
         res.pop(k, None)
-    if len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1:
+    for r in dead + parts:
+        if r.get("error_type"):
+            res.setdefault("error_type", r["error_type"])
+    if changed:
         res.pop("mtime_ns", None)          # 나눠 읽는 사이 파일이 바뀌어 옛 내용과 새 내용이 섞임 — '검사한 그 파일'로 치지 않음 (D-228)
     cap = cap_all = int(settings.get("max_findings_per_file", 2000))
     if kind == "zip":                      # 안의 파일마다의 상한은 부분마다 이미 적용됨 — 여기서는 전체 상한만 (D-215)
@@ -363,7 +375,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
                               + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
     if res["truncated"]:
         cut_message(res, cap)
-    pt = ocr_partial({"timeouts": timeouts, "off": off, "fails": fails, "old": old_ver, "where": where, "code": codes[0] if codes else ""})
+    pt = halt or ocr_partial({"timeouts": timeouts, "off": off, "fails": fails, "old": old_ver, "where": where, "code": codes[0] if codes else ""})
     if pt:                                   # 부분 어딘가에서 글자 인식 응답 없음·실패·끔, 낮은 엔진
         from .scanner import partial_message
         res["partial"] = pt
@@ -397,6 +409,8 @@ def gap_plan(old: dict):
     for i, z in enumerate(zp):
         members.append({k: (set(v) if isinstance(v, list) else v) for k, v in z["extra"].items()})
         info = z["res"].get("_part") or {}
+        if _dead(z["res"]) or (z["res"].get("partial") or {}).get("reason") == "stop":
+            continue                                  # 읽지 못했거나 읽다가 멈춘 묶음 (D-265)
         if int(info.get("ocr_timeouts") or 0) or int(info.get("ocr_off") or 0) or info.get("ocr_old") or info.get("ocr_fails"):
             continue                                  # 이 묶음의 글자 인식이 빠지거나 낮은 엔진 → 다시 검사
         pre[i] = z["res"]

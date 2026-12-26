@@ -70,6 +70,8 @@ def unread_rows(scanner):
         if pt:
             why = {"ocr_timeout": "글자 인식 응답 없음", "ocr_fail": "글자 인식 실패 등으로 읽지 못함", "ocr_off": "검사 중 글자 인식을 끔",
                    "ocr_old": "글자 인식 엔진이 지원 최소 버전 아래"}.get(pt.get("reason"), "글자 인식 상한에 닿음")
+            if pt.get("why"):
+                why = f"끝까지 읽지 못함 — {pt['why']}"
             if pt.get("code"):
                 why += f" ({pt['code']})"
             for w in pt.get("where") or [""]:

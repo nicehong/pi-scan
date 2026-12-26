@@ -211,6 +211,9 @@ class LeftBehind(unittest.TestCase):
             self.skipTest(str(e))
         p = sevenzip._launch([exe, "b", "-mmt1"])                          # 속도 재기 — 몇 초 동안 돈다
         try:
+            end = time.time() + 5
+            while tf._program(p.pid) == tf._program(os.getpid()) and time.time() < end:      # 막 띄운 순간에는 아직 우리 이름이다
+                time.sleep(0.01)
             self.assertRegex(tf._program(p.pid), r"(?i)^7zz?(\.exe)?$")
         finally:
             sevenzip._kill_tree(p)
