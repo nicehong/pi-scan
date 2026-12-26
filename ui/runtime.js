@@ -124,8 +124,9 @@
     host.textContent = "";
     draw();
     if (live.componentDidMount) live.componentDidMount();
-    // 초점이 화면 밖(body)에 있을 때 누른 글쇠도 받는다. 화면 안에서 누른 것은 화면이 스스로 받는다
-    document.addEventListener("keydown", (e) => { if (!host.contains(e.target)) live.onKey(e); });
+    // 초점이 화면 밖(body)에 있을 때 누른 글쇠도 받는다. 화면 안에서 누른 것은 화면이 스스로 받는다.
+    // 그 글쇠로 창이 닫히면 누른 자리가 이미 없어졌으므로, 지금 어디에 있는지가 아니라 지나온 길을 본다
+    document.addEventListener("keydown", (e) => { if (!e.composedPath().includes(host)) live.onKey(e); });
     return view;
   };
 })();

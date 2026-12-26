@@ -554,6 +554,26 @@ class FixTest(Base):
         r = self.ok(t.check(i, True))
         self.assertEqual((r["clean"], r["n"], self.said("의심.txt")), (False, 2, "xo-"))
 
+    def test_archive_that_still_has_an_unread_file(self):
+        """개인정보를 뺀 압축을 다시 검사했을 때, 안에 읽지 못한 문서가 있으면 '고쳐서 없앰'이 아니라 '읽지 못한 파일'이다 (D-259)."""
+        bad = b"PK\x03\x04" + b"\x00" * 400
+        p = self.zip("자료.zip", {"명단.csv": self.people(3), "보고서.docx": bad})
+        self.zip("묶음.zip", {"보고서.docx": bad, "붙임.docx": bad})
+        t = self.start()
+        i, c = self.at("자료.zip"), t.counts()
+        self.assertEqual((c["todo"], c["unread"], c["empty"]), (1, 1, 0))
+        row = t.files("unread")["rows"][0]
+        self.assertEqual((row["name"], row["skips"]), ("묶음.zip", 2))
+        self.assertIn("안의 파일 2개를 하나도 읽지 못함", row["why"])
+        self.assertTrue(any("검사하지 못한 파일 2개" in x["t"] and len(x["more"]) == 2 for x in t.file(row["i"], {})["notes"]))
+        os.remove(p)
+        self.zip("자료.zip", {"명단.csv": "번호,내용\n1,가\n", "보고서.docx": bad})
+        r = self.ok(t.check(i, True))
+        self.assertEqual((r["clean"], r["place"], self.f("자료.zip").get("end")), (False, "unread", None))
+        os.remove(p)
+        self.zip("자료.zip", {"명단.csv": "번호,내용\n1,가\n둘,나\n"})
+        self.assertEqual((self.ok(t.check(i, True))["clean"], R.place(self.f("자료.zip"))), (True, "fin"))
+
     def test_file_that_is_gone(self):
         p = self.w("명단.csv", self.people(4))
         t = self.start()
@@ -637,7 +657,7 @@ class TableTest(Base):
 
 
 class UnsayTest(Base):
-    """설정 › 예외·오탐의 [취소] (D-259): 파일을 다시 읽지 않고 바로 다시 묻고, 되돌릴 수 있다."""
+    """설정 › 답한 기록의 [취소] (D-259): 파일을 다시 읽지 않고 바로 다시 묻고, 되돌릴 수 있다."""
 
     def test_every_kind_of_answer(self):
         self.w("명단.csv", self.people(6))

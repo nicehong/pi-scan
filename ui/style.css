@@ -45,7 +45,7 @@ html, body { margin: 0; height: 100%; background: var(--bg) }
 .v .tw>* { display: block; line-height: 20px }
 .v .tw>.row { display: flex }
 .top { flex: none; gap: 4px; height: 57px; padding: 0 var(--pd); border-bottom: 1px solid var(--lc); background: var(--sf) }
-.pg { flex: 1; min-height: 0; overflow: auto; padding: 22px var(--pd) 20px; display: flex; flex-direction: column; gap: 16px }
+.pg { --pt: 22px; flex: 1; min-height: 0; overflow: auto; padding: var(--pt) var(--pd) 20px; display: flex; flex-direction: column; gap: 16px }
 .pg>* { flex: none }
 .cd { background: var(--sf); border: 1px solid var(--lc); border-radius: 12px }
 .row { display: flex; align-items: center; gap: 8px }
@@ -83,7 +83,6 @@ label.ln { cursor: pointer }
 .op b, .op .sm { display: block }
 .op b { line-height: 22px }
 .op .sm { color: var(--in2) }
-.op>.k { align-self: flex-start; margin-top: -1px }
 .op[aria-checked="true"] { border-color: var(--ac); background: var(--ti); box-shadow: inset 0 0 0 1px var(--ac) }
 .op[aria-checked="true"] b { color: var(--ac) }
 .op[aria-checked="true"]>.k { border-color: var(--ac); background: var(--ac); color: var(--on) }
@@ -135,7 +134,8 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .v .d thead th { height: 35px }
 .d td, .d th { height: 33px; font-size: 14px; padding: 0 8px!important }
 .d th:first-child, .d td:first-child { padding-left: 16px!important }
-.d thead th { position: sticky; top: 0; z-index: 1 }
+.d thead { position: sticky; top: 0; z-index: 2 }
+.d thead th { position: relative }
 .d tr { cursor: pointer }
 .d em { font-size: 12px; font-style: normal; color: var(--in2) }
 /* 칸 너비 손잡이: 칸 제목의 오른쪽 끝 */
@@ -355,6 +355,7 @@ button.cd:hover { border-color: var(--ib) }
 .ln[data-off="true"] { color: var(--in3); cursor: not-allowed }
 .ln[data-new="true"] { background: linear-gradient(90deg, transparent, var(--ti) 12%, var(--ti) 88%, transparent) }
 .bn>.b { min-width: 132px }
+.bn.up { position: sticky; top: calc(8px - var(--pt)); z-index: 4; box-shadow: 0 -10px 0 var(--bg),0 8px 18px rgb(0 0 0 / .1) }
 .bn[data-calm="true"] { border-color: var(--lc); background: var(--sf) }
 /* 검사 막대: 파일을 찾는 동안에는 전체 개수를 몰라 비율 대신 움직이는 띠 */
 .pb[data-ind="true"]>div { width: 28%!important; animation: slide 1.4s ease-in-out infinite alternate }
@@ -409,7 +410,7 @@ button.cd:hover { border-color: var(--ib) }
   .l[data-multi="true"] [data-c="f"] { width: 23.4% }
   .l[data-multi="true"] [data-c="has"] { width: 30% }
   .l.i tbody td, .l.i tbody th { height: 37px }
-  .pg { padding-top: 16px; gap: 12px }
+  .pg { --pt: 16px; gap: 12px }
   .v h1 { font-size: 25px; line-height: 32px }
   .hh { min-height: 64px; padding-top: 8px; padding-bottom: 8px }
   .hh h1 { font-size: 20px; line-height: 27px }
@@ -523,7 +524,7 @@ button.cd:hover { border-color: var(--ib) }
   .v .cp+.o2 { margin-top: 6px!important }
   .v .o2>.b { min-height: 39px }
   .wk>main.co>.cd { padding: 9px 18px 12px!important }
-  .pg { padding-top: 12px; padding-bottom: 12px; gap: 10px }
+  .pg { --pt: 12px; padding-bottom: 12px; gap: 10px }
   .v h1 { font-size: 24px; line-height: 31px }
   .v .tc label.ln { min-height: 45px }
   .v .ln { min-height: 45px }
@@ -573,7 +574,6 @@ button.cd:hover { border-color: var(--ib) }
   .v dl .lo, .qs~dl { display: none }
   .v .wk>aside>.cd { padding: 8px 16px 10px }
   .o3 .sm { display: none!important }
-  .v .o3 .k { margin-top: 0; align-self: center }
   .v .op { padding-top: 5px; padding-bottom: 5px }
   .os { gap: 5px }
   .wk { padding-top: 8px; padding-bottom: 8px }

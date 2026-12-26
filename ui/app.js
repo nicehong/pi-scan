@@ -49,6 +49,7 @@ function applyTheme() {
 const normPath = (p) => (S.info && S.info.os === "Windows" ? p.toLowerCase() : p);
 const canLock = () => !S.info || S.info.encrypt !== false;       // 암호 보관을 기관이 끌 수 있다 (D-177)
 const canSee = () => S.settings.allow_reveal !== false;           // 설정 › 결과 기준에서 원래 값 보기를 끌 수 있다
+const keeps = () => S.settings.keep_last_result !== false;     // 결과를 이 PC에 보관하는지 (설정 › 결과 기준)
 const NOSEE = "원래 값 보기가 꺼져 있습니다 (설정 › 결과 기준).";
 
 // ------------------------------------------------------------------ 화면
@@ -193,7 +194,7 @@ class Main extends View {
   vBar(s, is) {
     const c = this.counts(s), n = c.del + c.lock, eye = !!s.shown && (is.file || is.table) && (!s.msg || s.again), msg = eye ? "" : s.msg;
     const tip = eye ? "원래 값을 보고 있습니다. 15초 뒤에 가려지고, 다른 창으로 옮겨 가면 바로 가려집니다."
-      : is.scan ? "그만두거나 창을 닫아도 다음에 이어서 검사할 수 있습니다. 검사하는 동안에는 파일이 바뀌지 않습니다."
+      : is.scan ? (keeps() ? "그만두거나 창을 닫아도 다음에 이어서 검사할 수 있습니다." : "결과를 보관하지 않도록 해 두어서, 창을 닫으면 찾은 것이 사라집니다.") + " 검사하는 동안에는 파일이 바뀌지 않습니다."
       : is.file ? "정하거나 답한 것은 실행하기 전까지 언제든 바꿀 수 있습니다."
       : is.table ? (canSee() ? "줄을 누르면 원래 값이 15초 동안 보입니다. 화면에만 보이고 어디에도 기록하지 않습니다." : "줄을 누르면 근거와 관련 법이 아래에 나옵니다. " + NOSEE)
       : s.tab === "unread" ? "PI-Scan이 암호를 건 보관본은 정상이므로 여기에 넣지 않고 ‘끝낸 파일’에 보여 줍니다."
@@ -226,11 +227,13 @@ class Main extends View {
     };
   }
   // 지난 검사를 이어 갈 것이 있으면 그것이 이 화면의 으뜸 단추다
-  leftMain(s) { const l = s.last; return !s.on && (s.has ? this.counts(s).todo > 0 : !!(l && l.exists && (l.state !== "done" || (l.left && l.left.todo > 0)))); }
+  leftMain(s) { const l = s.last; return !s.on && (this.cut(s) || (s.has ? this.counts(s).todo > 0 : !!(l && l.exists && l.left && l.left.todo > 0))); }
+  // 끝까지 하지 않은 검사: 그 자리에서든 다음에 켰을 때든 이어서 할 수 있다
+  cut(s) { const l = s.last; return !!l && l.exists && (s.has ? !!s.sum && s.sum.state !== "done" && l.state !== "done" : l.state !== "done"); }
   vLeft(s) {
     const l = s.last || {}, B = (name, go, main) => ({ key: name, name, go, main: !!main }), forget = B("지난 결과 지우기", () => this.setState({ box: "forget" })), c = this.counts(s);
     if (s.on) return null;
-    if (s.has) {                                     // 이미 열려 있는 결과
+    if (s.has && !this.cut(s)) {                     // 이미 열려 있는 결과
       const plan = c.del + c.lock, when = s.sum && s.sum.finished_at ? `${whenText(s.sum.finished_at)}에 검사한 결과입니다. ` : "";
       if (c.todo) return { title: plan ? `정해 두고 아직 실행하지 않은 파일이 ${N(plan)}개 있습니다` : `정리하다 만 파일이 ${N(c.todo)}개 있습니다`, sub: `${when}${plan ? "파일은 모두 아직 그대로입니다." : "답한 것과 정한 것은 그대로 남아 있습니다."}`, btns: [B("이어서 정리하기", () => this.go("list", { tab: "todo" }), true), forget] };
       return c.files ? { calm: true, title: "앞의 검사를 모두 정리했습니다", sub: `${when}새로 검사하면 앞의 결과는 지워집니다.`, btns: [B("지난 결과 보기", () => this.go("list", { tab: "todo" })), forget] } : null;
@@ -239,9 +242,9 @@ class Main extends View {
       ? "이번 실행에서는 Windows 계정 잠금을 쓸 수 없습니다. 지난 결과와 답은 그대로 두었으니 Windows에 로그인한 상태에서 다시 켜면 열립니다. 이번에 검사한 결과와 답은 보관하지 않습니다."
       : `다른 PC나 다른 Windows 계정에서 보관했거나, 계정 암호를 초기화했거나, 보관 파일이 깨졌습니다. 다시 검사하면 새로 보관합니다.${l.lost_rules ? ` 전에 답한 ${N(l.lost_rules)}개도 적용되지 않으니 필요하면 다시 답해 주세요.` : ""}`, btns: l.no_lock ? [] : [forget] };
     if (!l.exists) return null;
-    const T = l.targets || [], at = `${T.slice(0, 2).map(baseName).join(", ")}${T.length > 2 ? ` 외 ${T.length - 2}곳` : ""}`, open = B(l.state === "done" ? "이어서 정리하기" : "찾은 것만 보기", () => this.openLast(), l.state === "done");
-    if (l.state !== "done") return { title: "지난번 검사가 끝나지 않았습니다", btns: [B("이어서 검사", () => this.resume(), true), open, forget],
-      sub: `${whenText(l.saved_at)} · ${at} · ${{ paused: "잠시 멈춘 채 꺼짐", cancelled: "그만둠" }[l.state] || "검사하다가 꺼짐"} · 파일 ${N(l.files_total)}개를 읽어 ${N(l.files_found)}개에서 찾음${l.partials ? ` · 읽다 만 큰 파일 ${N(l.partials)}개는 멈춘 곳부터` : ""}` };
+    const T = l.targets || [], at = `${T.slice(0, 2).map(baseName).join(", ")}${T.length > 2 ? ` 외 ${T.length - 2}곳` : ""}`, open = B(l.state === "done" ? "이어서 정리하기" : "찾은 것만 보기", () => (s.has ? this.go("list", { tab: "todo" }) : this.openLast()), l.state === "done");
+    if (l.state !== "done") return { title: s.has ? "검사를 끝까지 하지 않았습니다" : "지난번 검사가 끝나지 않았습니다", btns: [B("이어서 검사", () => this.resume(), true), open, forget],
+      sub: `${whenText(l.saved_at)} · ${at} · ${{ paused: "잠시 멈춘 채 꺼짐", cancelled: "그만둠" }[s.has ? s.sum.state : l.state] || "검사하다가 꺼짐"} · 파일 ${N(l.files_total)}개를 읽어 ${N(l.files_found)}개에서 찾음${l.partials ? ` · 읽다 만 큰 파일 ${N(l.partials)}개는 멈춘 곳부터` : ""}` };
     const left = l.left || {}, sub = `${whenText(l.saved_at)}에 검사한 결과입니다. ${at}, 파일 ${N(l.files_total)}개.`;
     if (l.left ? left.todo : l.files_found) return { title: left.planned ? `정해 두고 아직 실행하지 않은 파일이 ${N(left.planned)}개 있습니다` : `정리하다 만 파일이 ${N(l.left ? left.todo : l.files_found)}개 있습니다`, sub: `${sub} ${left.planned ? "파일은 모두 아직 그대로입니다." : "답한 것과 정한 것은 그대로 남아 있습니다."}`, btns: [open, forget] };
     return { calm: true, title: "지난번 검사는 모두 정리했습니다", sub, btns: [B("지난 결과 보기", () => this.openLast()), forget] };
@@ -281,7 +284,7 @@ class Main extends View {
     toast(r.missing ? `지난번에 검사한 곳 가운데 ${r.missing}곳은 찾을 수 없어 빼고 검사합니다.` : "읽은 파일은 건너뛰고 나머지를 검사합니다.", 5000);
   }
   began() {
-    this.lastCounts = null; this.order = []; this.seenAt = 0; this.cost = 0; this.lastDone = -1;
+    this.lastCounts = null; this.order = []; this.seenAt = 0; this.cost = 0; this.lastDone = -1; this.flips = 0;
     this.setState({ ...this.blank(), scr: "list", has: true, on: true, paused: false, stopping: false, p: null, calm: 0, sum: null, msg: "", undo: null, box: "", opt: "" });
     this.load();
     if (!window.pywebview) { clearInterval(this.poll); this.poll = setInterval(pollEvents, 250); }
@@ -328,11 +331,11 @@ class Main extends View {
       return { ...f, key: k, state, tip: f.name + (f.where ? ` › ${f.where}` : "") + (f.path ? `\n${f.path}` : ""), note: f.queued ? say : `${say} · ${secText(f.secs)}째${f.text ? ` · ${f.text}` : ""}`, now: pct, bar: `width: ${pct}%`, pct: known ? pct + "%" : "" };
     });
   }
-  async flipPause() { const r = await this.ask(this.state.paused ? "resume_scan" : "pause_scan"); if (r) this.setState({ paused: !!r.paused, p: { ...this.state.p, pause_settling: r.paused ? 1 : 0 } }); }
+  async flipPause() { const r = await this.ask(this.state.paused ? "resume_scan" : "pause_scan"); if (r) { this.flips = r.flips; this.setState({ paused: !!r.paused, p: { ...this.state.p, pause_settling: r.paused ? 1 : 0 } }); } }
   async stopScan(how) { if (await this.ask(how)) this.setState({ stopping: true }); }
   onProgress(p) {
-    const s = this.state; if (!s.on) return;
-    this.setState({ p, ...(p.state === "paused" && !s.paused ? { paused: true } : {}) });
+    const s = this.state; if (!s.on || p.flips < this.flips) return;               // 단추를 누르기 전에 떠난 소식이 늦게 온 것
+    this.setState({ p, paused: p.state === "paused" });
     // 목록은 1초에 한 번까지만, 받는 데 오래 걸리면 더 드물게 새로 받는다
     if (s.scr === "list" && p.done !== this.lastDone && Date.now() - (this.seenAt || 0) > Math.max(1000, (this.cost || 0) * 5)) {
       this.lastDone = p.done; this.seenAt = Date.now();
@@ -342,7 +345,7 @@ class Main extends View {
   async onDone(sum) {
     clearInterval(this.poll);
     const s = this.state, cut = sum.state === "cancelled", n = N(sum.files_total);
-    this.setState({ on: false, paused: false, stopping: false, p: null, sum, again: true, msg: cut ? `검사를 그만두었습니다. 읽은 파일은 ${n}개입니다. 다음에 이어서 검사할 수 있습니다.` : `검사를 마쳤습니다. 파일 ${n}개를 ${secText(sum.elapsed)} 만에 읽었습니다.` });
+    this.setState({ on: false, paused: false, stopping: false, p: null, sum, again: true, msg: cut ? `검사를 그만두었습니다. 읽은 파일은 ${n}개입니다.${keeps() ? " [새로 검사]를 누르면 이어서 할 수 있습니다." : ""}` : `검사를 마쳤습니다. 파일 ${n}개를 ${secText(sum.elapsed)} 만에 읽었습니다.` });
     await this.load();
   }
 

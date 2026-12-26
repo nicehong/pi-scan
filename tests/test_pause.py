@@ -67,8 +67,9 @@ class PauseTest(unittest.TestCase):
         sc = Scanner()
         sc.start([folder], dict(cfg.defaults(), workers=workers, **self.OPTS))
         self.wait_in_file(sc)
+        n = sc.progress()["flips"]
         sc.pause()                                         # ① 요청 전달
-        self.assertEqual(sc.progress()["state"], "paused")
+        self.assertEqual((sc.progress()["state"], sc.progress()["flips"]), ("paused", n + 1))
         t = time.time()
         while sc.progress()["pause_settling"] > 0 and time.time() - t < 30:
             time.sleep(0.1)
@@ -78,6 +79,7 @@ class PauseTest(unittest.TestCase):
         time.sleep(2)
         after = [(f["name"], f["frac"]) for f in sc.progress()["current_files"]]
         sc.resume()                                        # ③ 재개 뒤 다시 진행하거나 끝남
+        self.assertEqual(sc.progress()["flips"], n + 2)    # 화면이 늦게 온 '멈춤' 소식을 가려내는 수 (D-259)
         t = time.time()
         moved = False
         while time.time() - t < 120 and not moved:

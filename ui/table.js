@@ -24,7 +24,7 @@ Object.assign(Main.prototype, {
     const r = await this.late("R", "tidy", "row", x.i, x.s); if (r && !r.error) this.setState({ RW: r, cur: [x.i, x.s], scope: "one" });
   },
   // 이 줄의 파일을 연다. 표를 연 바로 그 파일이면 목록에서 온 것으로 친다 ([‹ 표]가 되풀이되지 않게)
-  look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, last: x.s, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
+  look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, pin: x.s, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
   // 아래의 [맞음]·[아님]: 고른 범위에 답하고 아직 답하지 않은 다음 줄로 간다
   async mark(v) {
     const s = this.state; if (!s.cur) return;

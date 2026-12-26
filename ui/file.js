@@ -7,12 +7,12 @@ const wide = (t, ko, en, dash) => [...String(t)].reduce((a, c) => a + (c > "~" ?
 
 Object.assign(Main.prototype, {
   blankFile() { return { f: -1, F: null, up: "list", back: null, ...this.fresh() }; },
-  fresh() { return { opened: [], shows: {}, sel: [], last: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false, to: null }; },
+  fresh() { return { opened: [], shows: {}, sel: [], pin: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false, to: null }; },
   async getFile(s) {
     const r = await this.late("F", "tidy", "file", s.f, { opened: s.opened, show: s.shows, sel: s.sel, ask: s.ask, skip: Object.keys(s.skip).map((k) => (k[0] === "g" ? k.slice(1) : Number(k))), offset: s.at, enter: s.first, ...(s.to !== null && s.to !== undefined ? { to: s.to } : {}), ...(s.next ? { next: s.next } : {}) });
     if (!r) return null;
     if (r.error) { toast(r.error); if (r.gone) this.go("list", { tab: "todo" }); return null; }
-    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false, to: null, ...(s.to !== null && s.to !== undefined && r.sel.length ? { last: r.sel[0] } : {}) };
+    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false, to: null, ...(s.to !== null && s.to !== undefined && r.sel.length ? { pin: r.sel[0] } : {}) };
   },
   // 파일을 연다. 찾은 것이 모두 '의심'이면 맞는지부터 묻는다
   enter(f, x) { return this.go("file", { ...this.fresh(), f, first: true, up: this.state.scr === "table" ? "table" : this.state.scr === "file" ? this.state.up : "list", ...x }); },
@@ -33,7 +33,7 @@ Object.assign(Main.prototype, {
   keepSeen() {
     const s = this.state, key = `${s.scr}/${s.f}/${s.sel.join()}`; if (key === this.was) return; this.was = key;
     if (s.scr !== "file" || !s.sel.length) return;
-    const box = this.root.querySelector(".fs"), el = box && box.querySelector(`[data-i="${s.sel.includes(s.last) ? s.last : s.sel[0]}"]`); if (!el) return;
+    const box = this.root.querySelector(".fs"), el = box && box.querySelector(`[data-i="${s.sel.includes(s.pin) ? s.pin : s.sel[0]}"]`); if (!el) return;
     const o = box.getBoundingClientRect(), b = el.getBoundingClientRect(), low = b.bottom - o.bottom + 12, up = o.top - b.top + 48;
     if (low > 0) box.scrollTop += low; else if (up > 0) box.scrollTop -= up;
   },
@@ -75,9 +75,9 @@ Object.assign(Main.prototype, {
   },
   // [여러 개 고르기]를 켠 뒤에 값(또는 Ctrl·Shift 를 누른 채 값)을 누르면 고른 것에 더하거나 뺀다. Shift 는 먼저 고른 것과 그 사이를 모두 고른다
   more(i, L, span) {
-    const s = this.state, a = L.indexOf(s.last), b = L.indexOf(i), on = s.sel.includes(i), run = span && a >= 0;
+    const s = this.state, a = L.indexOf(s.pin), b = L.indexOf(i), on = s.sel.includes(i), run = span && a >= 0;
     this.hide();
-    return this.peek({ sel: run ? [...new Set(s.sel.concat(L.slice(Math.min(a, b), Math.max(a, b) + 1)))] : on ? s.sel.filter((x) => x !== i) : s.sel.concat(i), last: i, ask: "", many: true });
+    return this.peek({ sel: run ? [...new Set(s.sel.concat(L.slice(Math.min(a, b), Math.max(a, b) + 1)))] : on ? s.sel.filter((x) => x !== i) : s.sel.concat(i), pin: i, ask: "", many: true });
   },
   async pick(g, c, L, e) {
     const s = this.state, r = s.F;
@@ -85,7 +85,7 @@ Object.assign(Main.prototype, {
     if (s.shown && s.shown.f === r.i && s.shown.i === c.i) return this.hide();
     this.hide();
     const eye = !(r.end && r.end.gone) && this.reveal(r.i, c.i);                           // 고르기와 원래 값 보기를 함께 부른다
-    await this.peek({ sel: [c.i], last: c.i, ask: g.doubt && !c.a && !r.end ? g.k : "" });
+    await this.peek({ sel: [c.i], pin: c.i, ask: g.doubt && !c.a && !r.end ? g.k : "" });
     return eye;
   },
   toggleEye(i) { const s = this.state; return s.shown && s.shown.f === s.f && s.shown.i === i ? this.hide() : this.reveal(s.f, i, true); },
@@ -98,7 +98,7 @@ Object.assign(Main.prototype, {
       .map((a) => { const on = w === a[0], set = WAY[a[0]][1]; return { key: a[0], short: a[1], on, say: on ? set : a[1], name: on ? `${a[2].split(" — ")[0]} — ${set}` : a[2], sub: on ? again : a[3], more: on ? a[5] : a[4], pick: () => this.decide([r.i], on ? "" : a[0]) }; });
     const three = [["keep", "그대로 두기", "까닭을 적어 둡니다.", r.hard ? "암호화해야 하는 정보가 있습니다." : "파일은 바뀌지 않습니다.", () => this.setState({ box: "keep", text: "", pick: {}, hard: r.hard })],
       ["none", "개인정보가 아닌 파일로 표시", "찾은 것이 모두 개인정보가 아닐 때.", "", () => (r.firm || r.unseen_total ? this.setState({ box: "none" }) : this.answer({ all: true }, "no"))],
-      ["fix", "직접 고친 뒤 다시 검사", "개인정보만 지우거나 가릴 때.", "고치는 일은 직접 합니다.", () => { this.hide(); this.peek({ fix: true, sel: [], ask: "", many: false }); }]].map((a) => ({ key: a[0], short: a[1], name: a[1], sub: a[2], more: a[3], pick: a[4] }));
+      ["fix", "직접 고친 뒤 다시 검사", "개인정보만 직접 지우거나 가릴 때.", "", () => { this.hide(); this.peek({ fix: true, sel: [], ask: "", many: false }); }]].map((a) => ({ key: a[0], short: a[1], name: a[1], sub: a[2], more: a[3], pick: a[4] }));
     [...two, ...three].forEach((a, i) => { a.k = a.on ? "✓" : String(i + 1); });
     return [two, three];
   },
@@ -107,7 +107,7 @@ Object.assign(Main.prototype, {
     this.hide();
     if (r.same) return toast("파일이 앞에서 검사한 그대로입니다. 고친 것을 저장했는지, 같은 자리에 두었는지 확인해 주세요.", 7000);
     const x = { sel: [], ask: "", opened: [], shows: {}, at: 0, fix: r.place === "todo" && !r.clean };
-    return this.after(r, r.gone ? "그 자리에 파일이 없어 끝낸 파일로 옮겼습니다." : r.clean ? "다시 검사했습니다. 개인정보가 나오지 않아 끝낸 파일로 옮겼습니다." : r.place === "unread" ? `다시 검사했지만 파일을 읽지 못했습니다. (${r.message})` : `다시 검사했습니다. 아직 ${josa(r.now, "이/가")} 남아 있습니다.`, true, x);
+    return this.after(r, r.gone ? "그 자리에 파일이 없어 끝낸 파일로 옮겼습니다." : r.clean ? "다시 검사했습니다. 개인정보가 나오지 않아 끝낸 파일로 옮겼습니다." : r.place === "unread" ? `다시 검사했지만 읽지 못한 것이 있습니다. (${r.message})` : `다시 검사했습니다. 아직 ${josa(r.now, "이/가")} 남아 있습니다.`, true, x);
   },
   toTable() { const s = this.state, r = s.F; return this.go("table", { ...this.freshTable(s), t: { ...NOF, file: r.i }, cur: r.listed ? [r.i, s.sel.length ? s.sel[0] : -1] : null, back: { f: r.i, opened: s.opened, shows: s.shows, at: s.at, up: s.up, old: { t: s.t, page: s.page, cur: s.cur } } }); },
 
@@ -156,7 +156,7 @@ Object.assign(Main.prototype, {
     return {
       key: g.k, label: `${g.type} ${N(g.n)}건`, open: !!items, opened: !!items, on, cur: String(on), i1: solo ? g.i1 : "", exp: String(solo ? !s.many && s.sel.includes(g.i1) : !!items), where: g.where, tip: g.tip ? `${g.tip} · ${g.where}` : g.where, type: g.type, n: N(g.n), first: solo && eye === g.i1 ? s.shown.value : g.first, eye: solo && eye === g.i1,
       rest: g.values > 1 ? `외 ${N(g.n - g.first_n)}` : g.first_n > 1 ? `×${N(g.first_n)}` : "", g: GR[g.g], sure: left === g.n && !g.doubt ? SURE[g.g] : "", doubt: g.doubt && left > 0, state: g.doubt && left ? "" : g.no && g.ok ? `맞음 ${N(g.ok)} · 아님 ${N(g.no)}` : g.no ? `아님 ${N(g.no)}` : g.ok ? `맞음 ${N(g.ok)}` : "", main: g.main,
-      why: `근거: ${g.why}${g.why_rest ? ` (나머지 ${N(g.why_rest)}건은 값을 누르면 나옵니다)` : ""}`, ckName: `${g.where} ${g.type} ${N(g.n)}건 모두 고르기`, all: took, take: () => { this.hide(); this.peek({ sel: took ? s.sel.filter((i) => !L.includes(i)) : [...new Set(s.sel.concat(L))], last: L[0], ask: "", opened: solo || items ? s.opened : s.opened.concat(g.k) }); }, flip,
+      why: `근거: ${g.why}${g.why_rest ? ` (나머지 ${N(g.why_rest)}건은 값을 누르면 나옵니다)` : ""}`, ckName: `${g.where} ${g.type} ${N(g.n)}건 모두 고르기`, all: took, take: () => { this.hide(); this.peek({ sel: took ? s.sel.filter((i) => !L.includes(i)) : [...new Set(s.sel.concat(L))], pin: L[0], ask: "", opened: solo || items ? s.opened : s.opened.concat(g.k) }); }, flip,
       btns: end || !sure || s.many ? [] : left ? [{ name: left < g.n ? `나머지 ${N(left)}건도 아니에요` : g.n > 1 ? `${N(g.n)}건 모두 아니에요` : "아니에요", go: () => this.allNo(g.k) }] : [{ name: "답 지우기", go: () => this.answer({ group: g.k }, "") }],
       lab: `width: ${lab}px`, items: (items || []).map((c) => ({ key: c.i, i: c.i, at: c.at, g: GR[c.g], t: eye === c.i ? s.shown.value : c.t, eye: eye === c.i, x: c.n > 1 ? `×${N(c.n)}` : "", w: lab + val + (c.sens ? 60 : 0) > 156 ? "2" : "1", on: s.sel.includes(c.i), a: c.a, mark: c.g === g.g ? "" : GR[c.g], markName: SURE[c.g], sens: c.sens, ckName: `${c.at} ${c.t} 고르기`,
         tip: `${g.type} · ${SURE[c.g]} · ${c.tip}`, shift: (e) => { this.span = !!e.shiftKey; }, add: () => { this.more(c.i, L, this.span); this.span = false; }, pick: (e) => this.pick(g, c, L, e) })),
@@ -171,7 +171,7 @@ Object.assign(Main.prototype, {
       g: one ? GR[c.g] : grp ? "q" : "", cap: one ? (c.doubt ? `의심 ${c.of > 1 ? `${N(c.of)}개 가운데 ${N(c.nth)}번째` : "1건"}` : SURE[c.g]) : grp ? `의심 ${N(c.n)}건` : `${N(c.n)}건을 골랐습니다`, shutName: asked ? "모르겠어요, 넘어가기" : one ? "닫기" : "고른 것 풀기", shut: () => (asked ? this.pass() : this.shutLook()),
       one, calm: !c.doubt, eye: see, gone, val: see ? s.shown.value : one ? c.t : "", seeName: gone ? "볼 수 없음" : see ? "지금 가리기" : "원래 값 보기", see: () => this.toggleEye(s.sel[0]),
       // 고른 값 상자는 크기를 모두 같게 한다. 짧은 값은 한 줄에 3개, 긴 값은 2개
-      vals: one ? null : vals.map((x) => ({ key: x.i, t: x.t, tip: grp ? "이 값만 보기" : "고른 것에서 빼기", go: () => { if (!grp) return this.peek({ sel: s.sel.filter((i) => i !== x.i) }); this.reveal(r.i, x.i); return this.peek({ sel: [x.i], last: x.i }); } })), cols: `grid-template-columns: repeat(${vals.every((x) => wide(x.t, 14, 9, 6) < 90) ? 3 : 2}, minmax(0, 1fr))`, over: rest > 0 ? `외 ${N(rest)}건` : "",
+      vals: one ? null : vals.map((x) => ({ key: x.i, t: x.t, tip: grp ? "이 값만 보기" : "고른 것에서 빼기", go: () => { if (!grp) return this.peek({ sel: s.sel.filter((i) => i !== x.i) }); this.reveal(r.i, x.i); return this.peek({ sel: [x.i], pin: x.i }); } })), cols: `grid-template-columns: repeat(${vals.every((x) => wide(x.t, 14, 9, 6) < 90) ? 3 : 2}, minmax(0, 1fr))`, over: rest > 0 ? `외 ${N(rest)}건` : "",
       ask: end ? (one ? c.type : "") : c.a ? (c.a === "ok" ? "맞다고 답했습니다" : "아니라고 답했습니다") : c.ask, btns: end ? [] : c.a ? [{ key: "", name: "답 지우기", sub: "", go: () => this.say("") }]
         : [{ key: "O", name: one ? c.yes : `${N(c.n)}건 모두 ${c.yes}`, sub: "개인정보", go: () => this.say("ok") }, { key: "X", name: one ? c.no : `${N(c.n)}건 모두 ${c.no}`, sub: "개인정보 아님", go: () => this.say("no") }, ...(grp ? [{ key: "", name: "하나씩 보고 답하기", sub: "", go: () => this.peek({ sel: [], next: { key: s.ask, after: -1 } }) }] : [])],
       subC: !one && wide(`${N(c.n)}건 모두 ${c.no}`, 14, 8, 4) > 150 ? "sm xs" : "sm", around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : !canSee() ? "원래 값 보기를 꺼 두었습니다" : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2") })),

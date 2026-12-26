@@ -60,9 +60,11 @@ Object.assign(Main.prototype, {
   },
   vUnread(x, s, multi) {
     const set = x.plan ? WAY[x.plan][1].replace("암호 ", "") : UNSET[x.said] || "", pick = () => this.setState({ pick: { ...this.state.pick, [x.i]: !this.state.pick[x.i] } });
-    return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, how: x.how, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
+    return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, how: x.how, skips: x.skips ? `안의 파일 ${N(x.skips)}개 보기` : "", seeSkips: (e) => { e.stopPropagation(); this.seeSkips(x.i); }, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
       set: !!set, setName: set || "정하기", decideName: `${x.name} 정하기`, decide: () => this.setState({ box: "unread", pick: {}, multi: false, one: x, opt: x.plan || x.said || "" }) };
   },
+  // 압축 안에서 읽지 못한 파일마다 까닭을 보여 준다 (D-248)
+  async seeSkips(i) { const r = await this.ask("tidy", "file", i, {}), n = r && r.notes.find((x) => /안에서 검사하지 못한/.test(x.t) && x.more.length); if (n) this.setState({ box: "note", note: n }); },
   unWays() {
     return [["직접 확인한 결과 적기", "열어서 본 결과를 적습니다. 보고서에 ‘검사하지 못함 · 사용자가 확인’으로 남습니다."], ...(canLock() ? [["암호 보관", "계속 쓸 파일일 때 고릅니다. 비밀번호는 실행할 때 정합니다."]] : []), ["지우기", "다 쓴 파일일 때 고릅니다. 다른 파일과 함께, 실행할 때 한 번 더 확인합니다."], ["그대로 두기", "확인하지 않고 둡니다. 보고서에 ‘검사하지 못함’으로 남습니다."]].map((x) => ({ name: x[0], sub: x[1] }));
   },
@@ -102,7 +104,7 @@ Object.assign(Main.prototype, {
     toast(ids.length > 1 ? `파일 ${N(ids.length)}개를 다시 검사하고 있습니다.` : "다시 검사하고 있습니다.", 60000);
     const r = await this.ask("tidy", ids.length > 1 ? "recheck" : "check", ids.length > 1 ? ids : ids[0]); if (!r) return;
     toast("", 0);
-    const say = ids.length > 1 ? `파일 ${N(r.n)}개를 다시 검사했습니다. 읽은 파일은 결과에 따라 옮겼습니다.` : r.gone ? `${r.name} 파일이 그 자리에 없습니다. ‘끝낸 파일’로 옮겼습니다.` : r.place === "unread" ? `${r.name} 파일을 다시 읽어 보았지만 아직 읽을 수 없습니다.` : r.place === "todo" ? `${r.name} 파일을 읽어 ${N(r.n)}건을 찾았습니다. ‘정리할 파일’로 옮겼습니다.` : `${r.name} 파일을 읽었습니다. 개인정보가 나오지 않았습니다.`;
+    const say = ids.length > 1 ? `파일 ${N(r.n)}개를 다시 검사했습니다. 읽은 파일은 결과에 따라 옮겼습니다.` : r.gone ? `${r.name} 파일이 그 자리에 없습니다. ‘끝낸 파일’로 옮겼습니다.` : r.place === "unread" ? `${r.name} 파일을 다시 읽어 보았지만 아직 읽지 못한 것이 있습니다.` : r.place === "todo" ? `${r.name} 파일을 읽어 ${N(r.n)}건을 찾았습니다. ‘정리할 파일’로 옮겼습니다.` : `${r.name} 파일을 읽었습니다. 개인정보가 나오지 않았습니다.`;
     await this.after(r, say, true, { pick: {} });
   },
   // 정하는 창이 다룰 파일: 목록에서 고른 것이 있으면 그것, 없으면 지금 파일

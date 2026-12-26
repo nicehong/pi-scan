@@ -310,12 +310,25 @@ _UNREAD = [
 ]
 
 
+_NOT_READ_ON_PURPOSE = re.compile(r"끈 형식$|^동영상 — ")       # 사용자가 설정에서 끈 형식, 압축 안에서는 원래 읽지 않는 동영상
+
+
+def missed(res: dict):
+    """압축·메일 안에서 읽지 못한 첫 파일 {name, reason}. 없으면 None."""
+    return next((x for x in res.get("zip_skipped") or () if not _NOT_READ_ON_PURPOSE.search(x.get("reason") or "")), None)
+
+
 def unread(res: dict) -> tuple:
     """(갈래, 까닭, 어떻게 하면 되는지). 까닭에 이미 할 일이 적혀 있으면 되풀이하지 않는다."""
-    msg = res.get("message") or "읽지 못함"
+    msg, first = res.get("message") or "읽지 못함", missed(res)
     if res["status"] != "cannot":
         return "일부만 읽음", msg, "" if "주세요" in msg else "읽지 못한 부분은 직접 열어 확인해 주세요."
-    kind, _, how = next(a for a in _UNREAD if re.search(a[1], msg))
+    why = msg
+    if first:                                                  # 안의 파일을 하나도 읽지 못한 압축: 안의 파일의 까닭을 적는다 (D-248)
+        m = re.search(r"건너뛴 파일 ([\d,]+)개", msg)
+        n, why = m[1] if m else f"{len(res['zip_skipped']):,}", first["reason"]
+        msg = f"안의 파일 {n}개를 하나도 읽지 못함 — {first['name']}: {why}" + (" 외" if n != "1" else "")
+    kind, _, how = next(a for a in _UNREAD if re.search(a[1], why))
     return kind, msg, "" if "주세요" in msg else how
 
 
@@ -325,7 +338,7 @@ def place(res: dict) -> str:
     if res.get("end") or st in ("removed", "excepted"):
         return "fin"
     if st == "cannot":
-        return "fin" if res.get("vault") else "empty" if "검사할 수 있는 파일이 없음" in (res.get("message") or "") else "unread"
+        return "fin" if res.get("vault") else "empty" if "검사할 수 있는 파일이 없음" in (res.get("message") or "") and not missed(res) else "unread"
     if res.get("total"):
         return "todo"
-    return "unread" if res.get("partial") else "fin" if res.get("fp_count") else "none"
+    return "unread" if res.get("partial") or missed(res) else "fin" if res.get("fp_count") else "none"

@@ -1,7 +1,7 @@
 /* PI-Scan 화면: 설정 · 도움말(개인정보 처리 방식 포함) · 새 버전 알림.
    설정은 고치는 동안 따로 적어 두었다가(draft) [저장]을 눌러야 적용된다. 칸의 모양은 body 의 목록으로 적고 index.html 의 틀 하나가 그린다. */
 "use strict";
-const SET_TABS = [["types", "탐지 항목"], ["result", "결과 기준"], ["folders", "폴더 제외"], ["ftypes", "파일 형식"], ["read", "CSV·글자 인식"], ["view", "화면"], ["except", "예외·오탐"]];
+const SET_TABS = [["types", "탐지 항목"], ["result", "결과 기준"], ["folders", "폴더 제외"], ["ftypes", "파일 형식"], ["read", "CSV·글자 인식"], ["view", "화면"], ["except", "답한 기록"]];
 const HELP_TABS = [["how", "사용 방법"], ["keys", "단축키"], ["grade", "확실한 정도·분류"], ["kinds", "찾는 항목"], ["cant", "읽지 못하는 파일"], ["ver", "새 버전"], ["priv", "개인정보 처리 방식"], ["about", "안내·고지"]];
 // 설정 창에서 바꾸는 것. 나머지(칸 너비, 마지막에 본 화면, 새 버전 알림 등)는 건드리지 않는다
 const FORM = ["enabled_types", "sensitive_tags", "min_grade", "max_file_mb", "pii_file_min_rows", "max_findings_per_file", "allow_reveal", "keep_last_result", "open_last", "reuse_unchanged", "exclude_dirs", "file_groups", "sniff_content",
@@ -69,7 +69,8 @@ Object.assign(Main.prototype, {
       this.tick("allow_reveal", "원래 값 보기 허용", "값을 누르면 파일에서 다시 읽어 15초 동안 보여 줍니다. 저장하거나 기록하지 않습니다. 끄면 가린 값만 보입니다. 근거: 안전성 확보조치 기준 제12조(출력 항목 최소화)"),
       this.tick("keep_last_result", "마지막 검사 결과 보관", `프로그램을 다시 켜도 이어서 정리할 수 있습니다. 가린 값·위치·값 지문을 이 PC(%APPDATA%\\PI-SCAN)에 보관하며 원래 값은 넣지 않습니다. ${lockHow()} 끄면 보관한 결과도 지웁니다.`),
       this.tick("open_last", "켤 때 지난 결과 바로 열기", "검사할 곳을 고르는 화면을 거치지 않고, 마지막에 보던 [파일 정리]나 [찾은 것 모두]를 엽니다.", { off: !d.keep_last_result, on: !!d.open_last && !!d.keep_last_result }),
-      this.tick("reuse_unchanged", "바뀌지 않은 파일은 다시 읽지 않기", "크기와 고친 시각이 같고 프로그램·검사 설정·답이 그대로면 지난 결과를 다시 씁니다. 모두 새로 읽으려면 끄세요.")];
+      this.tick("reuse_unchanged", "바뀌지 않은 파일은 다시 읽지 않기", "크기와 고친 시각이 같고 프로그램·검사 설정·답이 그대로면 지난 결과를 다시 씁니다. 모두 새로 읽으려면 끄세요."),
+      { k: "area", name: "이 낱말이 앞에 있는 번호는 찾지 않기", sub: "번호 바로 앞(20자 안)이나 표의 열 이름에 이 낱말이 있으면 찾지 않습니다. 한 줄에 하나씩, 예: 접수번호", rows: 4, value: d.neg_keywords, set: (e) => this.put("neg_keywords", e.target.value) }];
   },
   set_folders(s, d) { return [{ k: "p", text: "숨김 폴더와 시스템 폴더, 아래에 적은 이름의 폴더는 검사하지 않습니다. 한 줄에 하나씩 적어 주세요." }, { k: "area", name: "검사하지 않을 폴더 이름", rows: 16, value: d.exclude_dirs, set: (e) => this.put("exclude_dirs", e.target.value) }]; },
   set_ftypes(s, d) {
@@ -99,9 +100,9 @@ Object.assign(Main.prototype, {
   },
   set_except(s, d) {
     const x = s.ex, name = (id) => (S.info.catalog.find((t) => t.id === id) || {}).name || id;
-    const out = [{ k: "area", name: "이 낱말이 앞에 있는 번호는 찾지 않기", sub: "번호 바로 앞(20자 안)이나 표의 열 이름에 이 낱말이 있으면 그 번호를 찾지 않습니다. 한 줄에 하나씩 적어 주세요. 예: 접수번호, 모델명", rows: 4, value: d.neg_keywords, set: (e) => this.put("neg_keywords", e.target.value) }];
+    const out = [{ k: "p", text: "살펴보며 답한 것입니다. [취소]를 누르면 바로 취소되고, 그 값이나 파일을 다시 물어봅니다." }];
     if (!x) return out.concat({ k: "p", text: "답한 기록을 읽고 있습니다." });
-    const when = (v, path) => [v.dead ? "적용 안 됨" : "", path || "", v.reason || "까닭을 적지 않음", v.at].filter(Boolean).join(" · "), one = (kind, id, a, v, path) => ({ key: kind + id, a, b: when(v, path), dead: !!v.dead, label: `${a} 취소`, go: () => this.unsay(kind, id) });
+    const when = (v, path, kind) => [v.dead ? "적용 안 됨" : "", path || "", v.reason || (kind === "files" ? "까닭을 적지 않음" : ""), String(v.at || "").slice(0, 16)].filter(Boolean).join(" · "), one = (kind, id, a, v, path) => ({ key: kind + id, a, b: when(v, path, kind), dead: !!v.dead, label: `${a} 취소`, go: () => this.unsay(kind, id) });
     const rules = (pre) => [...(x[pre + "file_types"] || []).map((v) => one(pre + "file_types", `${v.sha}|${v.type_id}`, `${baseName(v.path)}의 ${name(v.type_id)} 모두`, v, v.path)), ...(x[pre + "file_cols"] || []).map((v) => one(pre + "file_cols", `${v.sha}|${v.type_id}|${v.col}`, `${baseName(v.path)} · ${colName(v.col)}의 ${name(v.type_id)} 모두`, v, v.path)),
       ...(x[pre + "locations"] || []).map((v) => one(pre + "locations", `${v.sha}|${v.type_id}|${v.location}`, `${name(v.type_id)} ${v.masked} · ${v.location}`, v, v.path))];
     const values = (pre) => (x[pre + "values"] || []).map((v) => one(pre + "values", v.hash, `${name(v.type_id)} ${v.masked} · 모든 파일`, v)), end = { keep: "그대로 두기로 함", false_positive: "개인정보가 아닌 파일", seen: "직접 확인함" };

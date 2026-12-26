@@ -668,11 +668,11 @@ class Api:
     def pause_scan(self):
         self._scanner.pause()
         self._autosave_now.set()          # 일시 중지하면 바로 보관 (그대로 꺼도 이어서 할 수 있게, D-108)
-        return {"ok": True, "paused": self._scanner.paused}
+        return {"ok": True, "paused": self._scanner.paused, "flips": self._scanner.flips}
 
     def resume_scan(self):
         self._scanner.resume()
-        return {"ok": True, "paused": self._scanner.paused}
+        return {"ok": True, "paused": self._scanner.paused, "flips": self._scanner.flips}
 
     def ocr_decision(self, choice):
         """글자 인식 응답 없음 알림의 선택 (D-121): off·skip·stop. 사용자가 고른 것만 실행한다."""

@@ -1218,6 +1218,7 @@ class Scanner:
         self.ocr_off = False          # [글자 인식 끄고 계속]
         self._box = None              # 작업자 공유 사전 (글자 인식 끔 알림)
         self._pause_ev = None         # 작업자 새 파일 시작 보류 신호 (일시 중지)
+        self.flips = getattr(self, "flips", 0)     # 멈추거나 이어서 한 횟수. 화면이 [이어서 검사] 뒤에 늦게 온 '멈춤' 소식을 가려낸다 (D-259)
         self._pending_count = 0       # 병렬 작업자에게 맡긴 작업 수
         self.fingerprint = ""        # 검사 조건 지문 (D-60)
         self.restored_at = 0.0        # 보관해 둔 지난 결과를 연 경우 그 저장 시각 (D-59)
@@ -1306,6 +1307,7 @@ class Scanner:
         여러 작업자로 검사 중인 파일은 그 파일까지 마친 뒤 멈춘다."""
         if self.running and not self.pause_event.is_set():
             self.pause_started = time.time()
+            self.flips += 1
             self.pause_event.set()
             if self._pause_ev is not None:
                 self._pause_ev.value = 1
@@ -1316,6 +1318,7 @@ class Scanner:
             self.paused_total += now - self.pause_started
             self.pause_spans.append((self.pause_started, now))
             self.pause_started = 0.0
+            self.flips += 1
             self.pause_event.clear()
         if self._pause_ev is not None:
             self._pause_ev.value = 0
@@ -2045,6 +2048,7 @@ class Scanner:
 
     # ------------------------------------------------------------ 조회
     def progress(self) -> dict:
+        flips = self.flips                         # 상태보다 먼저 읽는다: 그 사이 바뀌면 옛 소식으로 보고 버리게
         with self.lock:
             done = len(self.files) - self.carried
             found = sum(f["total"] for f in self.files)
@@ -2082,7 +2086,7 @@ class Scanner:
                 settling = min(max(1, resolve_workers(self.options.get("workers"))), self._pending_count)
             else:
                 settling = 1 if self._reading and not self._held else 0
-        return {"state": state, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
+        return {"state": state, "flips": flips, "current": self.current, "current_secs": cur_secs, "in_progress": self.in_progress,
                 "pause_settling": settling,
                 "ocr_alert": self.ocr_alert if active else None,      # 글자 인식 응답 없음이 이어져 묻는 중 (D-121)
                 "ocr_off": self.ocr_off,

@@ -153,6 +153,18 @@ class UnreadTest(unittest.TestCase):
                            ({"status": "removed"}, "fin"), ({"status": "excepted"}, "fin"), ({"status": "clean", "end": {"what": "fix"}}, "fin")):
             self.assertEqual(R.place({**base, **more}), want, more)
 
+    def test_archive_with_unread_files(self):
+        """안의 파일을 읽지 못한 압축은 나온 것이 없어도 '읽지 못한 파일'이다. 설정에서 끈 형식과 압축 안의 동영상뿐이면 아니다 (D-259)."""
+        bad, off, mov = ({"name": "보고서.docx", "reason": "문서 내용(XML)이 손상됨"}, {"name": "그림.png", "reason": "설정 › 파일 형식에서 끈 형식"},
+                         {"name": "행사.mp4", "reason": "동영상 — 내용은 검사하지 않음"})
+        some = {"status": "clean", "total": 0, "message": "압축 안 파일 중 1개는 검사하지 못함 — 보고서.docx: 문서 내용(XML)이 손상됨", "zip_skipped": [off, bad]}
+        none = {"status": "cannot", "total": 0, "message": "압축 안에 검사할 수 있는 파일이 없음 (건너뛴 파일 2개)", "zip_skipped": [bad, bad]}
+        for res, want in ((some, "unread"), (none, "unread"), ({**some, "zip_skipped": [off, mov]}, "none"), ({**none, "zip_skipped": [off]}, "empty"),
+                          ({**some, "status": "detected", "total": 3}, "todo"), ({**some, "zip_skipped": []}, "none")):
+            self.assertEqual(R.place(res), want, res)
+        self.assertEqual(R.unread(none), ("손상", "안의 파일 2개를 하나도 읽지 못함 — 보고서.docx: 문서 내용(XML)이 손상됨 외", R._UNREAD[-1][2]))
+        self.assertEqual(R.unread(some)[:2], ("일부만 읽음", some["message"]))
+
 
 class ScannedTest(unittest.TestCase):
     def test_real_files(self):

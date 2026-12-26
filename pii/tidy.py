@@ -18,6 +18,7 @@ from . import review as R
 from .answers import Answers
 from .compact import gkey, is_fp
 from .detectors import GRADE_ORDER, TYPE_NAMES
+from .extractors import MAIL_EXT
 from .extractors.base import long_path
 from .legal_basis import RISK_ORDER, type_basis
 from .locs import col_key, column, short, split
@@ -66,6 +67,11 @@ def ended(res: dict) -> dict:
     if res.get("vault"):
         return {"what": "encrypt", "vault": True}
     return {"what": "fp", "why": f"찾은 것 {res.get('fp_count', 0):,}건에 모두 ‘아님’으로 답함", "answers": True}
+
+
+def _risky(f) -> tuple:
+    """목록의 처음 차례: 맞는지 물을 것이 아닌 파일, 위험한 정도, 건수가 많은 것부터"""
+    return f["status"] != "detected", -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]
 
 
 class Tidy:
@@ -139,7 +145,7 @@ class Tidy:
         if tab == "todo":
             L.sort(key={"old": lambda f: (f.get("mtime_ns") or 0, f["path"]), "many": lambda f: (-f["total"], f["path"]),
                         "name": lambda f: (f["name"].lower(), f["path"])}.get(
-                sort, lambda f: (f["status"] != "detected", -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"])))
+                sort, _risky))
             self.order = [f["index"] for f in L]
         elif tab == "fin":
             L.sort(key=lambda f: (ended(f).get("at") or "", -f["index"]), reverse=True)
@@ -184,7 +190,7 @@ class Tidy:
     def _row_unread(self, f) -> dict:
         e = f.get("end") or {}
         kind, why, how = (e["kind"], e["cause"], "") if self._decided(f) else R.unread(f)
-        return dict(self._base(f), kind=kind, why=why, how=how, said=e.get("opt", ""), pieces=f.get("pieces") or 0)
+        return dict(self._base(f), kind=kind, why=why, how=how, said=e.get("opt", ""), pieces=f.get("pieces") or 0, skips=len(f.get("zip_skipped") or ()))
 
     @staticmethod
     def _ran(f) -> bool:
@@ -326,7 +332,7 @@ class Tidy:
             add(f"찾은 것이 많아 앞쪽 {len(f['findings']):,}건만 적었습니다", ["건수는 모두 센 것입니다. 나눠서 검사하면 나머지도 볼 수 있습니다."])
         if f.get("zip_skipped"):
             L = f["zip_skipped"]
-            add(f"압축 안에서 검사하지 못한 파일 {len(L):,}개", [f"{x['name']} — {x['reason']}" for x in L[:300]] + ([f"그 밖에 {len(L) - 300:,}개"] if len(L) > 300 else []), True)
+            add(f"{'메일' if f.get('ext') in MAIL_EXT else '압축'} 안에서 검사하지 못한 파일 {len(L):,}개", [f"{x['name']} — {x['reason']}" for x in L[:300]] + ([f"그 밖에 {len(L) - 300:,}개"] if len(L) > 300 else []), True)
         if f.get("real_path"):
             add("연결 폴더로 이어진 곳의 파일입니다", [f"실제 위치: {f['real_path']}", "지우거나 보관하면 실제 위치의 파일이 바뀝니다."])
         if f.get("pieces"):
@@ -664,7 +670,7 @@ class Tidy:
             return {"ok": True, "name": f["name"], "undo": self._last()}
 
     def unsay(self, kind: str, ident: str) -> dict:
-        """설정 › 예외·오탐의 [취소]: 적어 둔 답 하나, 또는 그대로 두기로 한 파일 하나를 지운다. 파일은 다시 읽지 않고 [되돌리기]로 되돌릴 수 있다."""
+        """설정 › 답한 기록의 [취소]: 적어 둔 답 하나, 또는 그대로 두기로 한 파일 하나를 지운다. 파일은 다시 읽지 않고 [되돌리기]로 되돌릴 수 있다."""
         if self.running:
             return BUSY
         with self.lock:
@@ -778,7 +784,7 @@ class Tidy:
                 except (A.ActionError, OSError) as e:
                     log.warning("앞의 답을 이어 적지 못함 (%s)", type(e).__name__)
                 new = self.sc.files[i]
-            clean = new["status"] == "clean" and not new.get("fp_count")
+            clean = R.place(new) == "none"                         # 나온 것이 없어도 읽지 못한 것이 있으면 아직 끝난 것이 아니다
             if fixed and clean and not same:
                 new = self.sc.patch(i, end={"what": "fix", "at": _when(), "had": dict(old["counts"]), "doubt": old["status"] == "need_check"}, plan=None)
                 A.log_action("fixed", new["path"], "완료", f"고치기 전 {R.contents_short(old['counts'])}")
@@ -902,7 +908,7 @@ class Tidy:
     # ------------------------------------------------------------ 정한 대로 한 번에 실행
     def _planned(self) -> list:
         files, at = self._places()
-        return [f for f, p in zip(files, at) if f.get("plan") and p in ("todo", "unread")]
+        return sorted((f for f, p in zip(files, at) if f.get("plan") and p in ("todo", "unread")), key=lambda f: f["path"].lower())      # 검사가 끝난 차례는 파일마다 뒤섞인다
 
     @staticmethod
     def _sig(L) -> str:
@@ -1150,7 +1156,7 @@ class Tidy:
         un = Counter(R.unread(f)[0] for f, p in zip(files, at) if p == "unread")
         planned = sum(1 for f, p in zip(files, at) if p == "todo" and f.get("plan"))
         rank = {"todo": 0, "unread": 1, "fin": 2}
-        L.sort(key=lambda f: (rank[at[f["index"]]], f["index"]))
+        L.sort(key=lambda f: (rank[at[f["index"]]], *(_risky(f) if at[f["index"]] == "todo" else (f["path"].lower(),))))
         return {"files": len(files), "all": len(L), "ends": {k: ends[k] for k in DID}, "end": sum(ends.values()), "todo": left["todo"], "planned": planned, "unread": left["unread"],
                 "kinds": [{"name": k, "n": n} for k, n in un.most_common()], "offset": offset, "rows": [self._done_row(f, at[f["index"]]) for f in L[offset: offset + LIST]],
                 "none": sum(1 for p in at if p in ("none", "empty")), "result": (self.job or {}).get("result")}
