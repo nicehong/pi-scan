@@ -566,10 +566,25 @@ class RunTest(Base):
         self.assertEqual((d["end"], d["ends"]["wipe"], d["ends"]["encrypt"], d["todo"]), (3, 2, 1, 1))
         row = next(x for x in d["rows"] if x["name"] == "다.csv")
         self.assertEqual((row["what"], row["did"], row["more"]), ("암호를 걸어 보관 · 다_암호화.zip", "암호를 걸어 보관", "다_암호화.zip"))
-        self.assertIn("주민등록번호", row["had"])
-        self.assertEqual(row["kinds"], R.named(row_had := T.ended(self.f("다.csv"))["had"]))                 # 화면이 칸에 들어가는 데까지 적는다 (D-260)
-        self.assertEqual(sum(n for _, n in row["kinds"]), sum(row_had.values()))
+        self.assertEqual(row["kinds"], R.named(T.ended(self.f("다.csv"))["had"]))                 # 모두 주고, 화면이 칸에 들어가는 데까지 적는다 (D-260)
+        self.assertEqual(row["kinds"][0][0], "주민등록번호")
         self.assertEqual([x["action"] for x in A.history() if x["detail"].endswith("보존 기간")], ["wipe", "wipe", "encrypt"])       # 적은 까닭은 지운 파일에도 남는다
+
+    def test_every_table_says_the_same_contents(self):
+        """정리할 파일·실행·마침의 '들어 있는 것'이 같다. 민감정보도 빠지지 않고, 끝낸 뒤에도 남는다 (D-260)."""
+        for n in ("가.txt", "나.txt"):
+            self.w(n, "이름 김도윤 연락처 010-4567-8901 우울증 진단\n이름 이하은 연락처 010-4567-8902\n")
+        t = self.start()
+        want = [["민감정보(건강)", 2], ["휴대전화번호", 2], ["성명", 2]]
+        self.assertEqual([x["top"] + x["low"] for x in t.files("todo")["rows"]], [want, want])
+        self.assertEqual([x["kinds"] for x in t.done()["rows"]], [want, want])
+        self.ok(t.finish([self.at("나.txt")], "keep", "계속 쓰는 자료"))
+        self.plan(**{"del": ["가.txt"]})
+        info = t.run_info()
+        self.assertEqual([x["kinds"] for x in info["del"]], [want])
+        self.ok(t.run_start(info["sig"], True, True, ""))
+        self.finish_run()
+        self.assertEqual({x["name"]: x["kinds"] for x in t.done()["rows"]}, {"가.txt": want, "나.txt": want})
 
     def test_unread_file_can_be_deleted(self):
         """읽지 못한 파일을 지우면 끝낸 파일로 가고, 읽지 못한 파일 칸에 남지 않는다."""
@@ -707,13 +722,14 @@ class FixTest(Base):
         i = self.at("명단.csv")
         self.assertTrue(self.ok(t.check(i, True))["same"])                       # 고치지 않았으면 그대로
         self.assertEqual(R.place(self.f("명단.csv")), "todo")
+        had = R.named(self.f("명단.csv")["counts"])
         self.w("명단.csv", "번호,내용\n1,가\n")
         r = self.ok(t.check(i, True))
         self.assertEqual((r["clean"], r["place"]), (True, "fin"))
         self.assertIn("주민등록번호", r["had"])
         row = t.files("fin")["rows"][0]
         self.assertEqual((row["what"], row["ran"]), ("직접 고친 뒤 다시 검사", True))
-        self.assertEqual(t.done()["rows"][0]["had"][:6], "고치기 전 ")
+        self.assertEqual((t.done()["rows"][0]["pre"], t.done()["rows"][0]["kinds"]), ("고치기 전 ", had))
 
     def test_answers_go_with_the_values_that_stayed(self):
         self.w("의심.txt", "가 abcd12@example.kr\n나 qwer34@example.kr\n다 zxcv56@example.kr\n")

@@ -115,10 +115,11 @@ class AskTest(unittest.TestCase):
 
 class TextTest(unittest.TestCase):
     def test_contents(self):
-        rows = [x(0, "rrn", sensitive_tags=["건강"]), x(1, "name")]
-        self.assertEqual(R.contents({"counts": {"name": 40, "rrn": 3, "mobile": 40}, "findings": rows}), ([["주민등록번호", 3], ["민감정보(건강)", 1]], [["휴대전화번호", 40], ["성명", 40]]))
-        self.assertEqual(R.contents({"counts": {"name": 4, "mobile": 4}, "findings": rows})[0], [["민감정보(건강)", 1], ["휴대전화번호", 4], ["성명", 4]])       # 칸이 좁아도 '그 밖에'로 숨지 않게 앞에
-        self.assertEqual(R.contents({"counts": {}, "findings": []}), ([], []))
+        rows = [x(0, "rrn", sensitive_tags=["건강"]), x(1, "name"), x(2, "name", sensitive_tags=["건강", "종교"], fp="값")]
+        self.assertEqual(R.tags({"sensitive": ["건강", "종교"], "findings": rows}), {"건강": 1})              # '아님'으로 답한 것은 세지 않는다
+        self.assertEqual(R.contents({"name": 40, "rrn": 3, "mobile": 40}, {"건강": 1}), ([["주민등록번호", 3], ["민감정보(건강)", 1]], [["휴대전화번호", 40], ["성명", 40]]))
+        self.assertEqual(R.contents({"name": 4, "mobile": 4}, {"건강": 1})[0], [["민감정보(건강)", 1], ["휴대전화번호", 4], ["성명", 4]])       # 칸이 좁아도 '그 밖에'로 숨지 않게 앞에
+        self.assertEqual(R.contents({}), ([], []))
         self.assertEqual(R.contents_short({"name": 4}), "성명 4")
         self.assertEqual(R.contents_short({"rrn": 280, "mobile": 280, "address": 280, "name": 281}), "주민등록번호 280 · 그 밖에 841")
         self.assertEqual(R.answers_text(2, 0, 1), "맞음 2 · 확인 안 함 1")

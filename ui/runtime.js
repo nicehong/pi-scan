@@ -132,7 +132,11 @@
   // data-fit 이 같은 표들은 위아래로 칸이 맞는다. 표가 아니라 격자(.gr)로 그린 것은 --gr 에 적는다
   const width = (e) => e.getBoundingClientRect().width, sum = (L, f) => L.reduce((a, x, i) => a + f(x, i), 0), num = parseFloat;
   const pen = document.createElement("canvas").getContext("2d");
-  const inked = (e) => { const s = getComputedStyle(e); pen.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`; return (t) => pen.measureText(t).width; };       // 이 요소의 글씨로 적으면 얼마나 긴지
+  const fonts = {}, inked = (e) => {                                      // 이 요소의 글씨로 적으면 얼마나 긴지
+    const k = `${innerWidth} ${innerHeight} ${e.tagName} ${e.className} ${e.parentElement.className}`, s = !fonts[k] && getComputedStyle(e);
+    pen.font = fonts[k] = fonts[k] || `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+    return (t) => pen.measureText(t).width;
+  };
   const spell = (p, n = p.list.length, L = p.list) => (p.pre || "") + L.slice(0, n).join(" · ") + (n < L.length || p.more ? p.tail(n) : "") + (p.post || "");
   const ways = (p) => [p.list, p.brief || []].flatMap((L) => L.map((_, k) => spell(p, L.length - k, L)));          // 긴 것부터: 다 적은 것 … 하나만 적은 것, 짧은 말로 적은 것
 
@@ -162,7 +166,7 @@
       L.forEach((t) => t.setAttribute("data-m", ""));
       need = on.map((i, j) => {
         const cells = L.flatMap((t) => lines(t).slice(1).map((r) => r.children[i])), all = cells.map(width), title = Math.max(...heads.map((h) => width(h[i])));
-        const s = getComputedStyle(H[j]), pad = num(s.paddingLeft) + num(s.paddingRight) + 1, steps = []; let short = 0;          // steps: 줄마다 적을 수 있는 글들의 너비
+        const s = getComputedStyle(H[j]), pad = num(s.paddingLeft) + num(s.paddingRight), steps = []; let short = 0;          // steps: 줄마다 적을 수 있는 글들의 너비
         if (cells.some((c) => c.querySelector("[data-parts]"))) cells.forEach((c) => c.querySelectorAll("[data-parts], .sm").forEach((e) => {
           const p = e.__parts, long = inked(e);
           steps.push((p ? ways(p) : [e.textContent]).map((t) => pad + long(t)));
@@ -177,19 +181,19 @@
     }
     const C = H.map((h, j) => {
       const s = getComputedStyle(h), w = +h.dataset.w, title = Math.ceil(inked(h)(h.textContent.trim()) + num(s.paddingLeft) + num(s.paddingRight));
-      h.__wide = need[j].wide; h.__least = h.dataset.min ? Math.min(need[j].most, Math.max(+h.dataset.min, title)) : need[j].most;
-      return w ? { full: w, most: w, least: w, usual: w, up: 0, set: true } : { ...need[j], least: h.__least, up: +h.dataset.up || 0 };
+      h.__wide = need[j].wide; h.__least = h.dataset.min ? Math.min(need[j].full, Math.max(+h.dataset.min, title)) : need[j].most;
+      return w ? { full: w, most: w, least: w, usual: w, up: 0, set: true } : { ...need[j], most: Math.max(need[j].most, h.__least), least: h.__least, up: +h.dataset.up || 0 };
     });
     let w = share(total, C), at = 0, to = 0;
     if (sum(C, (c) => c.full) > total) {                                  // 늘어놓은 글은 들어가는 데까지만 적으므로 칸이 다 차지 않는다. 그렇게 남는 것은 잘리는 칸에 준다
       w = share(total, C.map((c, j) => {
-        const used = c.steps && c.steps.length ? Math.ceil(Math.max(c.title, ...c.steps.map((s) => s.find((x) => x <= w[j]) || w[j]))) : Infinity;
+        const used = c.steps && c.steps.length ? Math.ceil(Math.max(c.title, ...c.steps.map((s) => s.find((x) => x <= w[j] + 0.5) || w[j]))) : Infinity;
         return { ...c, full: Math.min(c.full, used), most: Math.min(c.most, used), least: Math.min(c.least, used) };
       }));
     }
     w = w.map((x) => { const from = to; at += x; to = Math.round(at); return to - from; });
     // 쪽을 넘기거나 검사 중에 줄이 늘 때 칸이 조금씩 흔들리지 않게: 잘리는 것이 없고 차이가 작으면 그대로
-    if (old && old.size === size && C.every((c, j) => (c.set ? old.w[j] === c.want : Math.abs(w[j] - old.w[j]) < 32 && (w[j] <= old.w[j] || c.full <= old.w[j])))) w = old.w;
+    if (old && old.size === size && C.every((c, j) => (c.set ? old.w[j] === c.full : Math.abs(w[j] - old.w[j]) < 32 && (w[j] <= old.w[j] || c.full <= old.w[j])))) w = old.w;
     const top = Math.max(...C.map((c) => c.up)), slack = C.map((c) => c.up).lastIndexOf(top);               // 가장 중요한 칸은 나머지를 모두 갖는다 (스크롤 막대가 생겨도 넘치지 않게)
     if (grid) L.forEach((t) => { t.__own = true; t.style.setProperty("--gr", w.map((x, j) => (j === slack ? "minmax(0,1fr)" : `${x}px`)).join(" ")); });
     else heads.forEach((h) => on.forEach((i, j) => { h[i].__own = true; h[i].style.width = j === slack ? "" : `${w[j]}px`; }));

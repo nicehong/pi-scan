@@ -234,7 +234,7 @@ class Tidy:
         return d
 
     def _row_todo(self, f) -> dict:
-        top, low = R.contents(f)
+        top, low = R.contents(f["counts"], R.tags(f))
         check = f["status"] == "need_check"                    # '의심'만 있고 아직 맞다고 답한 것이 없음
         d = dict(self._base(f), n=f["total"], docs=f.get("docs") or 0, top=top, low=low, check=check, risk="" if check else f["max_risk"],
                  answered=f.get("ok_count", 0) + f.get("fp_count", 0), partial=bool(f.get("partial")))
@@ -691,7 +691,7 @@ class Tidy:
     def _as_ended(f, how: str, reason: str, opt: str, once: bool) -> dict:
         """파일째 끝낸 결과 — 다시 검사했을 때(scanner.scan_file 의 '예외')와 같은 모양에 끝낸 기록을 더한 것."""
         keep = ("path", "name", "ext", "format", "size", "mtime", "mtime_ns", "exc_sig", "real_path", "real_ext", "elapsed", "docs", "pieces")
-        end = {"what": how, "at": _when(), "why": reason, "had": dict(f["counts"]), "doubt": f["status"] == "need_check",
+        end = {"what": how, "at": _when(), "why": reason, **Tidy._held(f),
                "said": [f.get("ok_count", 0), f.get("fp_count", 0), f["total"] - f.get("ok_count", 0)]}
         if R.place(f) == "unread":
             kind, why, _ = R.unread(f)
@@ -862,7 +862,7 @@ class Tidy:
                 new = self.sc.files[i]
             clean = R.place(new) == "none"                         # 나온 것이 없어도 읽지 못한 것이 있으면 아직 끝난 것이 아니다
             if fixed and clean and not same:
-                new = self.sc.patch(i, end={"what": "fix", "at": _when(), "had": dict(old["counts"]), "doubt": old["status"] == "need_check"}, plan=None)
+                new = self.sc.patch(i, end={"what": "fix", "at": _when(), **self._held(old)}, plan=None)
                 A.log_action("fixed", new["path"], "완료", f"고치기 전 {R.contents_short(old['counts'])}")
             elif fixed or was == "unread":
                 A.log_action("rescan", new["path"], "완료")
@@ -1015,7 +1015,7 @@ class Tidy:
 
     def _run_row(self, f) -> dict:
         un, docs = R.place(f) == "unread" and not f["total"], f.get("docs") or 0
-        return dict(self._base(f), had="알 수 없음" if un else R.contents_short(f["counts"]), kinds=[] if un else R.named(f["counts"]), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
+        return dict(self._base(f), had="알 수 없음" if un else "", kinds=[] if un else sum(R.contents(f["counts"], R.tags(f)), []), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
                     zipname=os.path.splitext(f["name"])[0] + "_암호화.zip")
 
     @staticmethod
@@ -1103,8 +1103,14 @@ class Tidy:
             self.changed()
 
     @staticmethod
+    def _held(f) -> dict:
+        """끝낸 기록에 남기는, 들어 있던 것: 항목마다의 수와 민감정보 표시의 수. 찾은 값은 남기지 않는다."""
+        marks = R.tags(f)
+        return {"had": dict(f["counts"]), "doubt": f["status"] == "need_check", **({"tags": marks} if marks else {})}
+
+    @staticmethod
     def _had(f) -> dict:
-        return {"had": dict(f["counts"]), "doubt": f["status"] == "need_check", **({"docs": f["docs"]} if f.get("docs") else {}),
+        return {**Tidy._held(f), **({"docs": f["docs"]} if f.get("docs") else {}),
                 **({"unread": True, "cause": R.unread(f)[0]} if R.place(f) == "unread" else {})}
 
     def _done_one(self, job, f, s: str, error: str = ""):
@@ -1274,10 +1280,10 @@ class Tidy:
             more = os.path.basename(e["zip"]) if e.get("zip") else "나온 것 없음" if e["what"] == "fix" else e.get("why") or ""
             counts = {} if e.get("unread") else had or (f.get("fp_types") if e["what"] == "fp" else None) or {}
             pre, post = "고치기 전 " if e["what"] == "fix" and counts else "", " (의심)" if e.get("doubt") and counts else ""
-            return dict(d, what=what + (f" · {more}" if more else ""), did=what, more=more, wait="", had="알 수 없음" if e.get("unread") else pre + R.contents_short(counts) + post, kinds=R.named(counts), pre=pre, post=post,
+            return dict(d, what=what + (f" · {more}" if more else ""), did=what, more=more, wait="", had="알 수 없음" if e.get("unread") else "", kinds=sum(R.contents(counts, e.get("tags")), []), pre=pre, post=post,
                         ans="검사하지 못함" if e.get("unread") else R.answers_text(*self._said(f, e)) if e["what"] in ("keep", "fp") else "")
         if p == "unread":
             return dict(d, what="", wait=WAY[f["plan"]] + " 예정" if f.get("plan") else "읽지 못함 · " + R.unread(f)[0], had="알 수 없음", kinds=[], ans="검사하지 못함")
         ok, no, post = f.get("ok_count", 0), f.get("fp_count", 0), " (의심)" if f["status"] == "need_check" else ""
         return dict(d, what="", wait={"del": "지울 예정", "lock": "암호 보관 예정"}.get(f.get("plan"), "아직 정하지 않음"),
-                    had=R.contents_short(f["counts"]) + post, kinds=R.named(f["counts"]), pre="", post=post, ans=R.answers_text(ok, no, f["total"] - ok))
+                    had="", kinds=sum(R.contents(f["counts"], R.tags(f)), []), pre="", post=post, ans=R.answers_text(ok, no, f["total"] - ok))
