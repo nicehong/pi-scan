@@ -20,6 +20,14 @@ from pii.extractors.base import to_extended  # noqa: E402
 SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
 
 
+def _join(target, link):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(target, link)
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
 def _dead_pid():
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
@@ -105,6 +113,51 @@ class TempCleanup(unittest.TestCase):
         self.assertFalse(os.path.exists(now))
 
 
+class NotOurs(unittest.TestCase):
+    """이름만 우리 임시 폴더 같은 것 (D-262)"""
+    def setUp(self):
+        self.box = os.path.realpath(tempfile.mkdtemp())
+        self.keep = os.path.join(self.box, "바깥", "명부.csv")
+        os.makedirs(os.path.dirname(self.keep))
+        with open(self.keep, "w", encoding="utf-8") as fh:
+            fh.write("연락처 010-5234-5678")
+        self.temp = os.path.join(self.box, "temp")
+        os.mkdir(self.temp)
+        m = mock.patch.object(tf.tempfile, "gettempdir", lambda: self.temp)
+        m.start()
+        self.addCleanup(m.stop)
+
+    def test_link_is_not_followed(self):
+        """바깥 폴더로 이어진 링크·연결 폴더를 따라가 그 안의 파일을 덮어써 지웠다"""
+        dead = _dead_pid()
+        links = [os.path.join(self.temp, n) for n in (f"piscan_p{dead}-abc", "piscan_x")]
+        try:
+            for p in links:
+                _join(os.path.dirname(self.keep), p)
+        except (OSError, ImportError, NotImplementedError):          # Wine 은 연결 폴더를 만들지 못함
+            self.skipTest("링크를 만들 수 없는 곳")
+        try:
+            later = time.time() + tf.OLD_GRACE + 10
+            self.assertEqual((tf.cleanup_orphans(now=later), tf.cleanup_owned([dead])["dirs"]), (0, 0))
+            self.assertEqual(tf.wipe_dir(links[0]), {"ok": 0, "unwiped": 0, "left": 0})
+            with open(self.keep, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "연락처 010-5234-5678")
+        finally:
+            for p in links:
+                (os.rmdir if os.name == "nt" else os.unlink)(p)      # 이어진 곳은 두고 연결만 뗌
+
+    @unittest.skipIf(os.name == "nt", "Windows 의 임시 폴더는 사용자마다 따로 있음")
+    def test_folder_of_another_user(self):
+        """여러 사람이 함께 쓰는 임시 폴더(/tmp)에서 남이 만든 폴더는 건드리지 않는다"""
+        d = os.path.join(self.temp, f"piscan_p{_dead_pid()}-abc")
+        os.rename(os.path.dirname(self.keep), d)
+        with mock.patch.object(tf.os, "getuid", lambda: os.stat(d).st_uid + 1):
+            with mock.patch.object(tf, "_uid_at", lambda base: -1):
+                self.assertEqual(tf.cleanup_orphans(), 0)
+            self.assertEqual(os.listdir(d), ["명부.csv"])
+            self.assertEqual(tf.cleanup_orphans(), 1)                # 파일 서버가 사용자 번호를 바꿔 적는 곳 — 우리가 만들어도 그 번호가 된다
+
+
 class LeftBehind(unittest.TestCase):
     """작업자가 끝나도 7-Zip 은 남아 원본을 계속 풀던 것, 한 번에 지워지지 않는 폴더 (D-254)"""
     def folder(self):
@@ -115,10 +168,14 @@ class LeftBehind(unittest.TestCase):
             fh.write(b"0" * 100)
         return d
 
-    def running_7z(self):
+    def running_7z(self, name="7z.exe"):
+        """오래 도는 7-Zip 대신 쓰는 프로그램"""
         p = sevenzip._launch(SLEEP)
         self.addCleanup(p.communicate)
         self.addCleanup(sevenzip._kill_tree, p)
+        m = mock.patch.object(tf, "_program", lambda pid: name)
+        m.start()
+        self.addCleanup(m.stop)
         return p
 
     def test_program_still_writing_there_is_stopped(self):
@@ -134,6 +191,30 @@ class LeftBehind(unittest.TestCase):
             tf._mark(d, tf.CHILD, text)
             self.assertFalse(tf.stop_child(d))
         self.assertIsNone(p.poll())
+
+    def test_other_program_is_not_stopped(self):
+        """표시 파일에 번호와 시작한 때가 맞게 적혀 있어도 7-Zip 이 아니면 끝내지 않는다 (D-262)"""
+        real = tf._program
+        d, p = self.folder(), self.running_7z()
+        tf.set_child(d, p.pid)
+        for name in ("python3", "7zFM.exe", "", None):
+            with mock.patch.object(tf, "_program", real if name is None else lambda pid: name):       # None: 진짜 이름(파이썬)
+                self.assertFalse(tf.stop_child(d), name)
+        self.assertIsNone(p.poll())
+        for name in ("7z", "7zz", "7zzs", "7z.exe", "7ZA.EXE"):
+            self.assertTrue(tf._SEVEN.fullmatch(name), name)
+
+    def test_our_7z_is_known(self):
+        try:
+            exe = sevenzip.find_7z()
+        except sevenzip.CannotScan as e:
+            self.skipTest(str(e))
+        p = sevenzip._launch([exe, "b", "-mmt1"])                          # 속도 재기 — 몇 초 동안 돈다
+        try:
+            self.assertRegex(tf._program(p.pid), r"(?i)^7zz?(\.exe)?$")
+        finally:
+            sevenzip._kill_tree(p)
+            p.communicate()
 
     def test_read_only_folder(self):
         """압축에 든 읽기 전용 폴더는 속성까지 풀려, 안의 파일을 지울 수 없었음"""
