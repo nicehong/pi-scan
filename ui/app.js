@@ -1478,8 +1478,10 @@ async function renderFilePane(index) {
     bindPane();
     return;
   }
+  // 이름과 까닭은 200개까지만 받으므로 수는 안내 글에서 읽는다 (D-261)
+  const zipMissed = Number((/(?:안 파일 중|건너뛴 파일) (\d+)개/.exec(f.message || "") || [])[1] || 0);
   // 압축 파일: 안에서 검사하지 못한 파일 목록 (D-50). 보여 줄 검출이 없으면 펼쳐 둔다 — 하나도 읽지 못한 압축에서도 (D-248)
-  const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"${f.total ? "" : " open"}><summary>압축 안에서 검사하지 못한 파일 ${fmt(f.zip_skipped.length)}개</summary>
+  const zipNote = f.zip_skipped && f.zip_skipped.length ? `<details class="notice info zipskip"${f.total ? "" : " open"}><summary>압축 안에서 검사하지 못한 파일 ${fmt(Math.max(zipMissed, f.zip_skipped.length))}개${zipMissed > f.zip_skipped.length ? ` (이름은 ${fmt(f.zip_skipped.length)}개까지)` : ""}</summary>
       <ul>${f.zip_skipped.map((z) => `<li><b>${esc(z.name)}</b> — ${msgHtml(z.reason)}</li>`).join("")}</ul></details>` : "";
   if (f.status === "cannot" || f.status === "clean") {
     const drm = "<br><br>DRM(Fasoo 등)이 걸린 문서는 허용된 프로그램만 내용을 열 수 있습니다. 정보보안 담당자에게 PI-Scan을 DRM 허용(보안) 프로그램으로 등록해 달라고 요청하면 검사할 수 있습니다.";

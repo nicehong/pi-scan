@@ -32,7 +32,7 @@ NAME = "last_result.json.gz"
 
 # 파일 하나의 검사 결과에 영향을 주지 않는 설정 — 바뀌어도 지난 결과를 다시 쓸 수 있다
 NO_EFFECT = {"theme", "list_width", "col_widths", "allow_reveal", "workers", "keep_last_result", "reuse_unchanged",
-             "include_subfolders", "exclude_dirs"}
+             "include_subfolders", "exclude_dirs", "progress_files_open", "update_check", "update_skip"}
 
 
 def path() -> str:

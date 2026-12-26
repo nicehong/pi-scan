@@ -51,6 +51,16 @@ class ActionsTest(unittest.TestCase):
         h = self.api.get_history()
         self.assertEqual((h[0]["action"], h[0]["result"]), ("wipe", "완료"))
 
+    def test_reason_is_kept_in_the_history(self):
+        """지우거나 휴지통으로 보낼 때 적은 까닭이 조치 이력에 남는다 (0.5.49까지는 받기만 하고 적지 않았음, D-261)."""
+        for n in ("a.txt", "b.txt"):
+            self._w(n, "연락처 010-5234-5678")
+        files = self._scan()
+        self.api.act_files([files["a.txt"]["index"]], "wipe", "보존 기간이 끝남")
+        self.api.act_files([files["b.txt"]["index"]], "recycle", "잘못 받은 파일")
+        h = self.api.get_history()
+        self.assertEqual([(x["action"], x["detail"].split(" — ")[-1]) for x in h[:2]], [("recycle", "잘못 받은 파일"), ("wipe", "보존 기간이 끝남")])
+
     def test_wipe_refuses_readonly(self):
         p = self._w("b.txt", "연락처 010-5234-5678")
         files = self._scan()

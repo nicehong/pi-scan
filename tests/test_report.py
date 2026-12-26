@@ -68,6 +68,19 @@ class ReportTest(unittest.TestCase):
         self.assertIn("검사 범위: 검사 못함 0개", text)   # 검사하지 못한 범위도 한 장에 (D-119 B6)
         self.assertIn("일부만 검사 0개", text)
 
+    def test_end_of_a_long_name_is_kept(self):
+        """판 번호만 다른 긴 이름의 파일을 보고서에서 구분할 수 있다 (D-261)."""
+        src = os.path.join(self.d, "2026년도 공공서비스 이용 활성화 사업 추진 자료 모음", "참여자 명단과 비상 연락처를 모아 둔 폴더", "부서 자료")
+        os.makedirs(src)
+        name = "2026년도 공공서비스 이용 활성화 사업 참여자 명단과 비상 연락처 정리(최종)_수정본_v"
+        for i in (3, 4):
+            with open(os.path.join(src, f"{name}{i}.txt"), "w", encoding="utf-8") as fh:
+                fh.write(f"성명: 홍길동\n연락처 {RAW[0]}\n")
+        text, _ = self.pdf_text(scan(src))
+        for end in ("v3.txt", "v4.txt", "부서 자료"):
+            self.assertIn(end, text)
+        self.assertGreaterEqual(text.count("2026년도 공공"), 2)          # 앞부분도 남는다
+
     def test_clean_and_empty(self):
         src = os.path.join(self.d, "src")
         os.makedirs(src)

@@ -187,7 +187,7 @@ def export_pdf(scanner, path: str):
         x = L
         for (name, w), v in zip(cols, vals):
             colr = RED if name == "상태" and f["status"] == "detected" else AMBER if name == "상태" else INK
-            c.text(x + 4, y + 4, c.ellipsis(v, w - 8, 8.5), 8.5, False, colr)
+            c.text(x + 4, y + 4, c.ellipsis(v, w - 8, 8.5, middle=name in ("파일 이름", "폴더")), 8.5, False, colr)
             x += w
         y += 15
         c.line(L, y, R, y, LINE, 0.4)
