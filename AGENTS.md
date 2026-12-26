@@ -34,9 +34,9 @@
 | `pii/scanner.py` | 검사 엔진(파일 목록, 여러 작업자, 일시 중지·이어서 검사, 결과 조회·요약·지난 검사와 비교) |
 | `pii/detectors.py` · `pii/context.py` | 탐지 규칙·등급·결합 판단 |
 | `pii/extractors/` | 파일 형식별 글자 꺼내기(문서·표·PDF·이미지 글자 인식·동영상·압축·메일). 내용으로 실제 형식 판별은 `sniff.py`, 글자 인식 보정·다시 읽기는 `binary.py`, 여러 조각으로 나눈 압축 알아보기는 `pieces.py`. 7-Zip 은 `sevenzip.py` 를 거쳐서만 부름 — 따로 띄우면 검사를 중지해도 혼자 남아 꺼낸 원본을 임시 폴더에 계속 씀(D-254) |
-| `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177. 검사한 뒤 바뀐 파일에는 하지 않음: `seen=scan_mark(결과)` 를 넘김 — D-228) |
+| `pii/actions.py` | 조치(암호화 보관·완전 삭제 0·1·0 3회·휴지통·예외·오탐·검토 기록. 암호화 보관은 KCMVP 검증필 아님, 기관은 `PISCAN_DISABLE_ENCRYPT=1` 로 끔 — D-177. 검사한 뒤 바뀐 파일에는 하지 않음: `seen=scan_mark(결과)` 를 넘김 — D-228. 지우는 순서는 이름 바꿈 → 덮어쓰기 → 삭제이고, 덮어쓴 뒤에 막힐 수 있는 일을 두지 않음. 지우던 파일은 데이터 폴더의 `wiping-*.json` 에 적어 다음에 켤 때 마저 지움 — D-262) |
 | `pii/exporter.py` · `pii/report.py` | 결과 저장(엑셀·CSV·JSON)·한 장 요약 보고서(PDF) |
-| `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리. 임시 폴더마다 주인(`.owner`)과 풀고 있는 7-Zip(`.child`)의 번호와 시작한 때를 적어 두고, 지우기 전에 그 7-Zip 부터 끝냄(D-254) |
+| `pii/session_store.py` · `pii/settings.py` · `pii/tempfiles.py` | 지난 결과 보관·설정·임시 폴더 정리. 임시 폴더마다 주인(`.owner`)과 풀고 있는 7-Zip(`.child`)의 번호와 시작한 때를 적어 두고, 지우기 전에 그 7-Zip 부터 끝냄(D-254). 이 사용자가 만든 진짜 폴더만 지우고 실제로 7-Zip 인 프로그램만 끝냄(D-262) |
 | `pii/links.py` | 연결 폴더(정션) 알아보기와 파일의 실제 위치(D-247). `os.walk` 은 Windows 의 연결 폴더로 들어가므로, 임시 폴더를 훑어 지우는 코드는 `links.walk_inside` 를 씀 |
 | `pii/labels.py` | 글자를 띄어 쓴 표지('성    명'·'담 당 자') 붙이기(D-252). 탐지 규칙에서 표지의 글자 사이 빈칸을 따로 허락하지 말고, 새 표지를 띄어 쓸 수 있으면 여기 목록에 더함. 글자 수와 값의 위치는 바뀌지 않음 |
 | `app.py` | 화면과 엔진을 잇는 API(데스크톱 창·개발용 브라우저 모드) |

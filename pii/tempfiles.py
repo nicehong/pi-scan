@@ -11,6 +11,7 @@ import functools
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 import logging
@@ -21,6 +22,7 @@ PREFIX = "piscan_"
 OWNER = ".owner"
 CHILD = ".child"          # 이 폴더에 파일을 풀고 있는 7-Zip (D-254)
 _NAME_OWNER = re.compile(re.escape(PREFIX) + r"p(\d+)-", re.I)    # 이름에 적은 주인 번호 (D-199)
+_SEVEN = re.compile(r"7z(?:[a-z]|zs)?(?:\.exe)?", re.I)            # 7-Zip 실행 파일의 이름
 OLD_GRACE = 3600          # 주인 표시가 없는 예전 판 폴더는 1시간 넘게 지난 것만 (그 판이 아직 쓰는 중일 수 있어서)
 _left: set = set()        # 이 프로세스가 지우지 못하고 남긴 폴더 — 검사가 끝날 때 다시 지워 봄 (D-254)
 
@@ -61,6 +63,17 @@ def _stamp(pid: int) -> str:
 @functools.lru_cache(maxsize=1)
 def _mine(pid: int) -> str:
     return _stamp(pid)
+
+
+def me() -> str:
+    """지금 이 프로세스를 가리키는 글자 (번호와 시작한 때) — 하던 일을 적어 둘 때 함께 적는다"""
+    return _mine(os.getpid())
+
+
+def alive(mark: str) -> bool:
+    """me() 로 적어 둔 프로세스가 아직 살아 있는가"""
+    pid, *since = mark.split()
+    return running(int(pid), "".join(since))
 
 
 def _proc_stat(pid: int) -> list:
@@ -120,6 +133,26 @@ def running(pid: int, since: str = "") -> bool:
     return pid_alive(pid) and (not since or started(pid) in ("", since))
 
 
+def _program(pid: int) -> str:
+    """그 프로세스가 돌리는 프로그램의 파일 이름. 알 수 없으면 ''"""
+    if os.name != "nt":
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ""
+    try:
+        name, n = ctypes.create_unicode_buffer(32768), ctypes.c_ulong(32768)
+        return os.path.basename(name.value) if k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(n)) else ""
+    finally:
+        k.CloseHandle(h)
+
+
 def set_child(d: str, pid: int) -> None:
     """d 에 파일을 풀기 시작한 7-Zip 을 적어 둔다"""
     _mark(d, CHILD, _stamp(pid))
@@ -127,9 +160,9 @@ def set_child(d: str, pid: int) -> None:
 
 def stop_child(d: str) -> bool:
     """d 에 파일을 풀던 7-Zip 이 아직 돌고 있으면 끝낸다. 작업자를 끝내도 7-Zip 은 따로 남아, 정리한 폴더에 원본을 계속 풀었다 (D-254).
-    시작한 때까지 같은 것만 끝낸다 — 번호만 같은 다른 프로그램을 건드리지 않게."""
+    시작한 때까지 같고 실제로 7-Zip 인 것만 끝낸다 — 번호만 같거나 표시만 있는 다른 프로그램을 건드리지 않게 (D-262)."""
     pid, since = _marked(d, CHILD)
-    if not since or started(pid) != since or not pid_alive(pid):
+    if not since or started(pid) != since or not pid_alive(pid) or not _SEVEN.fullmatch(_program(pid)):
         return False
     try:
         if os.name == "nt":
@@ -152,6 +185,28 @@ def _owner(d: str) -> tuple:
         return pid, since
     m = _NAME_OWNER.match(os.path.basename(d))
     return (int(m.group(1)) if m else 0), ""
+
+
+def _ours(d: str) -> bool:
+    """이 사용자가 만든 진짜 폴더인가. 이름만 같은 링크나 연결 폴더를 정리하면 이어진 바깥 폴더의 파일을 덮어써 지운다 (D-262)"""
+    from .links import folder_info
+    try:
+        st = os.lstat(d)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or folder_info(d)[1]:
+        return False
+    return os.name == "nt" or st.st_uid == os.getuid() or st.st_uid == _uid_at(os.path.dirname(d))
+
+
+@functools.lru_cache(maxsize=4)
+def _uid_at(folder: str) -> int:
+    """이 폴더에 파일을 만들면 적히는 사용자 번호 — 파일 서버에 따라 실제 번호와 다르게 적힌다. 알 수 없으면 -1"""
+    try:
+        with tempfile.TemporaryFile(dir=folder) as fh:
+            return os.fstat(fh.fileno()).st_uid
+    except OSError:
+        return -1
 
 
 def is_own(d: str) -> bool:
@@ -191,10 +246,13 @@ def wipe_dir(d: str, wait: float = 0.0) -> dict:
     """폴더 안 파일을 덮어써 지우고 폴더를 지운다. 결과 수를 돌려준다 (D-123 ③):
     {"ok": 덮어쓴 뒤 지움, "unwiped": 지웠지만 덮어쓰지 못함, "left": 지우지 못하고 남음}. 남으면 폴더도 남겨 다음 실행 때 다시 정리.
     wait: 남은 것이 있으면 이만큼(초) 더 해 본다 — 방금 끝낸 프로그램이 파일을 놓을 때까지 (D-254)."""
+    res = {"ok": 0, "unwiped": 0, "left": 0}
+    if not _ours(d):
+        _left.discard(d)
+        return res
     if stop_child(d):
         wait = max(wait, 5.0)
     end = time.monotonic() + wait
-    res = {"ok": 0, "unwiped": 0, "left": 0}
     while True:
         res["left"] = 0
         _wipe(d, res)
@@ -229,7 +287,7 @@ def cleanup_owned(pids, since: float = 0.0) -> dict:
     end = time.monotonic() + 6                    # 남은 것을 다시 지워 보는 데 쓰는 시간 (모두 합쳐)
     for n in names:
         d = os.path.join(base, n)
-        pid, at = _owner(d)
+        pid, at = _owner(d) if _ours(d) else (0, "")
         if pid not in pids:
             continue
         for _ in range(20):                       # 끝낸 작업자가 완전히 사라질 때까지 잠깐 기다림
@@ -257,7 +315,7 @@ def cleanup_orphans(now: float | None = None) -> int:
     for n in names:
         d = os.path.join(base, n)
         try:
-            if not os.path.isdir(d):
+            if not _ours(d):
                 continue
             pid, at = _owner(d)
             if pid:

@@ -1150,7 +1150,7 @@ class Tidy:
                 continue
             except (A.ActionError, OSError) as e:
                 msg = str(e) if isinstance(e, A.ActionError) else f"처리하지 못했습니다 ({e.strerror or e})"
-                A.log_action(did, f["path"], "실패", msg)
+                A.log_action(did, f["path"], getattr(e, "result", "실패"), msg)
                 self._done_one(job, f, "err", msg)
                 continue
             self.sc.mark_removed(f["index"], text.format(t=time.strftime("%H:%M")), {"what": did, "at": _when(), **self._had(f)})

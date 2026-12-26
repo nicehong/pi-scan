@@ -543,7 +543,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 _track_lot(lot_hdr, seg.text)
             if not found:
                 continue
-            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True))
+            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True), seg.cells)
             if info["combo"]:
                 res["record_combos"] += 1
             sens_tags.update(info["sensitive"])
@@ -1476,7 +1476,7 @@ class Scanner:
                     elif len(tops) == 1 or links.key(at(full)) not in tops:      # 이미 들어간 곳(따로 고른 폴더 등)은 건너뜀
                         keep.append(d)
                 dirs[:] = keep
-                part = pieces.find(files)
+                part = pieces.find(files, root)
                 for f in sorted(files):
                     p = os.path.join(root, f)
                     if part.get(f, (f,))[0] == f and not (picked and links.key(at(p)) in picked):
@@ -1494,7 +1494,7 @@ class Scanner:
             spot = links.key(os.path.join(homes[up], name))
             if spot not in picked or spot == links.key(t):
                 picked[spot] = t
-        part = pieces.find(picked.values())
+        part = pieces.find(picked.values(), "")
         firsts = {t for t in picked.values() if part.get(t, (t,))[0] == t}
         for t in chosen:
             if halted():

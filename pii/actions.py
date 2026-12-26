@@ -23,11 +23,12 @@ import shutil
 import stat
 import threading
 import time
+import unicodedata
 
-from . import links, winlock
-from .extractors.base import from_extended, long_path
+from . import links, tempfiles, winlock
+from .extractors.base import from_extended, long_path, no_space
 from .locs import col_key
-from .settings import data_dir, patiently, read_bytes
+from .settings import data_dir, patiently, read_bytes, write_private
 
 log = logging.getLogger("pi-scan")
 _lock = threading.RLock()        # 답 기록을 고치다가 비밀키를 새로 만들게 되면 같은 기록에 표시를 남긴다
@@ -58,14 +59,14 @@ def _empty() -> dict:
 
 
 class ActionError(Exception):
-    pass
+    result = "실패"               # 조치 이력에 적는 말
 
 
 class CannotRead(ActionError):
     """답 기록이 있는데 지금 읽을 수 없음. 비었다고 보고 저장하면 기록이 모두 없어지므로 저장하지 않는다 (D-250)."""
 
 
-_held: dict = {}          # together() 안에서 함께 고치는 중인 답 기록 {스레드 번호: [기록 또는 None, 고쳤는가]}
+_batch: dict = {}         # together() 안에서 함께 고치는 중인 답 기록 {스레드 번호: [기록 또는 None, 고쳤는가]}
 
 
 @contextlib.contextmanager
@@ -73,21 +74,21 @@ def together():
     """안에서 적는 여러 답을 끝날 때 한 번만 저장한다 — 파일 수백 개에 한꺼번에 답할 때. 다른 스레드의 답은 끝날 때까지 기다린다."""
     me = threading.get_ident()
     with _lock:
-        if me in _held:
+        if me in _batch:
             yield
             return
-        box = _held[me] = [None, False]
+        box = _batch[me] = [None, False]
         try:
             yield
         finally:
-            del _held[me]
+            del _batch[me]
             if box[1]:
                 save(box[0])
 
 
 def load() -> dict:
     """답 기록 전체. 파일이 없을 때만 빈 기록이고, 지금 읽을 수 없으면 CannotRead. 깨졌으면 이름을 바꿔 두고 새로 시작한다."""
-    box = _held.get(threading.get_ident())
+    box = _batch.get(threading.get_ident())
     if box is None:
         return _read()
     if box[0] is None:
@@ -124,7 +125,7 @@ def _peek() -> dict:
 
 
 def save(d: dict):
-    box = _held.get(threading.get_ident())
+    box = _batch.get(threading.get_ident())
     if box is not None:
         box[:] = d, True
         return
@@ -427,6 +428,7 @@ def exceptions_for_scan() -> dict:
 # ------------------------------------------------------------------ 검사한 그 파일인지 확인 (D-228)
 class ScannedChanged(ActionError):
     """검사한 뒤 파일이 바뀜(또는 그대로인지 알 수 없음) — 보지 않은 내용을 지우거나 예외·검토 판단으로 적지 않는다."""
+    result = "보류"
 
 
 def scan_mark(result: dict) -> dict:
@@ -439,7 +441,7 @@ def check_seen(path: str, seen: dict | None, st=None):
     st: 이미 연 손잡이의 os.fstat 값(없으면 경로로 확인). 판단 기준은 '바뀌지 않은 파일은 지난 결과 다시 쓰기'(D-60)와 같다."""
     if seen is None:
         return
-    if not seen.get("mtime_ns"):
+    if seen.get("mtime_ns") is None:                 # 0 은 '없음'이 아니라 1970-01-01 로 적힌 파일 (D-262)
         raise ScannedChanged("검사한 때의 파일 정보가 없어 그대로인지 알 수 없습니다. 다시 검사해 결과를 확인한 뒤 하세요")
     st = st or os.stat(long_path(path))
     if (seen.get("size"), seen["mtime_ns"]) != (st.st_size, st.st_mtime_ns):
@@ -871,6 +873,12 @@ def _check_target(path: str):
 
 class OriginalChanged(ActionError):
     """암호화(검증) 뒤 원본이 바뀌거나 다른 파일로 바뀜 — 지우지 않는다 (D-123)."""
+    result = "보류"
+
+
+class HalfWiped(ActionError):
+    """덮어쓰다가 멈춤 — 내용 일부는 이미 없어졌고 파일은 남아 있다 (D-262)."""
+    result = "일부 완료"
 
 
 def file_mark(st) -> dict:
@@ -899,8 +907,9 @@ def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
         block = pat * chunk
         left = size
         while left > 0:
-            n = min(left, chunk)
-            fh.write(block[:n])
+            n = fh.write(block[:min(left, chunk)])          # 실제로 쓴 만큼만 셈
+            if not n:
+                raise OSError("파일에 쓸 수 없음")
             left -= n
             if on_bytes:
                 on_bytes(n // k if i < k - 1 else n - (k - 1) * (n // k))
@@ -912,6 +921,7 @@ def overwrite_passes(fh, size: int, on_bytes=None, sync=None):
 # ------------------------------------------------------------------ 이름이 지금도 그 파일인지 (D-249)
 SWAPPED = "지우는 사이 같은 이름이 다른 파일로 바뀌어 지우지 않았습니다. 다시 검사해 결과를 확인한 뒤 하세요"
 SWAPPED_LATE = "원본은 덮어써 지웠지만, 그 사이 같은 이름으로 생긴 다른 파일은 지우지 않았습니다"
+SWAPPED_NAME = "고른 이름은 지웠지만, 그 사이 같은 이름으로 생긴 다른 파일은 지우지 않았습니다"
 
 
 def _same_file(name, opened) -> bool:
@@ -922,9 +932,22 @@ def _same_file(name, opened) -> bool:
     return name.st_size == opened.st_size
 
 
-def _put_back(tmp: str, lp: str):
-    """지우려고 바꾼 이름이 우리가 본 그 파일이 아니었을 때 원래 이름으로 돌려놓는다. 그새 그 이름이 또 생겼으면 덮어쓰지 않고 다른 이름을 준다."""
-    patiently(os.rename, tmp, long_path(_unique(lp)))
+def _moved_same(now, st) -> bool:
+    """이름을 바꾼 파일(now)이 바꾸기 전에 본 그 파일(st)인지. Windows 에서는 파일 번호가 달라도 만든 시각까지 같으면 같은 파일로 본다 —
+    USB 메모리(FAT32·exFAT)는 더 긴 이름으로 바꾸면 번호가 달라지고, 번호를 지어내는 파일 서버도 있다 (D-262)."""
+    return (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns) and (_same_file(now, st) or None is not _made(st) == _made(now))
+
+
+def _made(st):
+    """만든 시각 (Windows 만 — 이름을 바꿔도 그대로). 다른 곳은 None"""
+    return getattr(st, "st_birthtime_ns", st.st_ctime_ns) if os.name == "nt" else None
+
+
+def _put_back(tmp: str, path: str) -> str:
+    """지우려고 바꾼 이름을 원래 이름으로 돌려놓는다. 그새 그 이름이 또 생겼으면 덮어쓰지 않고 다른 이름을 준다. 돌려놓은 경로를 돌려준다."""
+    back = _unique(path)
+    patiently(os.rename, tmp, long_path(back))
+    return back
 
 
 # ------------------------------------------------------------------ 내용을 다른 이름과 함께 쓰는 파일 (D-239)
@@ -1029,68 +1052,265 @@ def shared_before(paths) -> list:
     return [r.get("shared") for r in settle_shared(out, moved=True)]
 
 
-def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None, reason: str = "") -> dict:
-    """완전 삭제: 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 임의 이름으로 바꿈 → 삭제 (D-175).
+# ------------------------------------------------------------------ 지우는 도중에 막히거나 꺼질 때 (D-262)
+_MARK = re.compile(r"wiping-([0-9a-f]{16})\.json")
+BIG_FILE = 8 << 20
+_half: dict = {}                # 덮어쓰다가 멈춘 파일의 전체 경로 → 그때의 (크기, 고친 시각). 다시 누르면 '검사한 뒤 바뀜'으로 막지 않는다
+
+
+def _held(e: OSError) -> bool:
+    """다른 프로그램이 그 파일을 잡고 있어 난 오류인지 (Windows). 파일을 열 때는 오류 번호 없이 '접근 거부'로만 알려 준다."""
+    return os.name == "nt" and (e.winerror in (32, 33) or (e.winerror is None and isinstance(e, PermissionError)))
+
+
+def _briefly(fn, *args):
+    """백신·색인 프로그램이 잠깐 잡고 있는 파일이면 1초쯤 다시 해 본다. 권한이 없는 것은 기다려도 같으므로 바로 알린다."""
+    for wait in (0.05, 0.1, 0.2, 0.3, 0.4):
+        try:
+            return fn(*args)
+        except OSError as e:
+            if not _held(e):
+                raise
+        time.sleep(wait)
+    return fn(*args)
+
+
+def _untouched(e: OSError) -> str:
+    """내용을 건드리지 않고 멈췄을 때의 안내"""
+    if isinstance(e, FileNotFoundError):
+        return "파일을 찾을 수 없습니다"
+    if _held(e):
+        return "다른 프로그램이 파일을 열고 있어 지우지 못했습니다. 파일은 그대로 있습니다. 그 프로그램을 닫고 다시 하세요"
+    if isinstance(e, PermissionError):
+        return "이 폴더에서 파일을 지우거나 이름을 바꿀 권한이 없어 지우지 못했습니다. 파일은 그대로 있습니다"
+    return f"삭제하지 못했습니다 ({e.strerror or e}). 파일은 그대로 있습니다"
+
+
+class _Wiping:
+    """지우는 중인 파일 하나. 이름을 임의의 것으로 바꾼 뒤 덮어쓰므로 도중에 프로그램이 꺼지면 무슨 파일인지 알 수 없는 것이 남는다.
+    그래서 무엇을 지우던 중인지 데이터 폴더에 적어 두었다가 다음에 켤 때 마저 지운다 (finish_wipes)."""
+
+    def __init__(self, info: dict, key: str = ""):
+        self.info, key = info, key or secrets.token_hex(8)
+        self.tmp = long_path(os.path.join(os.path.dirname(long_path(info["path"])), f"~pis{key}.tmp"))
+        self.file = os.path.join(data_dir(), f"wiping-{key}.json")
+
+    def note(self, **more) -> bool:
+        self.info.update(more)
+        try:
+            write_private(self.file, json.dumps(self.info).encode("ascii"))
+            return True
+        except OSError as e:
+            log.warning("지우는 중 표시를 적지 못함 (%s)", type(e).__name__)      # 표시가 없어도 지우기는 계속한다
+            return False
+
+    def drop(self):
+        try:
+            _briefly(os.remove, self.file)
+        except OSError:
+            pass
+
+    def give_back(self, touched: bool) -> str:
+        """원래 이름으로 돌려놓고 그 경로를 돌려준다. 지금 안 되면 '' — 다음에 켤 때 내용을 건드리지 않은 파일은 돌려놓고, 일부를 없앤 파일은 마저 지운다."""
+        if not touched and not self.note(back=True):
+            self.drop()                              # 표시를 고치지 못했으면 없앤다 — 남겨 두면 다음에 켤 때 지워 버린다
+        try:
+            back = _put_back(self.tmp, self.info["path"])
+        except OSError as e:
+            log.warning("지우려던 파일의 이름을 돌려놓지 못함 (%s)", type(e).__name__)
+            return ""
+        self.drop()
+        return back
+
+    def finish(self):
+        """바꾼 이름을 지운다. 다른 프로그램이 잡고 있으면 표시를 남겨 다음에 켤 때 지운다 — 내용은 이미 없앤 빈 파일이다."""
+        try:
+            _briefly(os.remove, self.tmp)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("완전 삭제: 내용은 없앴으나 빈 파일이 남음 (%s)", type(e).__name__)
+            return
+        self.drop()
+
+
+def _overwrite(tmp: str, st, step=None, changed=ScannedChanged):
+    """바꾼 이름의 파일을 덮어쓰고 길이를 0으로 한다. st: 이름을 바꾼 바로 뒤에 본 정보 — 여는 사이 바뀌었으면 덮어쓰지 않는다."""
+    with _briefly(open, tmp, "r+b", 0) as fh:
+        now = os.fstat(fh.fileno())
+        if now.st_nlink > 1 or not _moved_same(now, st):
+            raise changed(SWAPPED)
+        if st.st_size > BIG_FILE:                    # 큰 파일은 덮어쓰는 도중에도 조금씩 디스크에 내려간다 — 그 전에 바꾼 이름부터 남긴다 (전원이 끊길 때)
+            os.fsync(fh.fileno())
+        overwrite_passes(fh, st.st_size, step, lambda: os.fsync(fh.fileno()))
+        try:
+            fh.truncate(0)
+            os.fsync(fh.fileno())
+        except OSError as e:
+            log.warning("완전 삭제: 덮어쓴 뒤 길이를 줄이지 못함 (%s)", type(e).__name__)
+
+
+def _wiped_text(path: str, size: int) -> str:
+    return f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제" \
+        + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(real_place(path) or path) else "")
+
+
+def wipe_file(path: str, on_bytes=None, expect: dict = None, on_check=None, seen: dict = None, reason: str = "", kept: str = "") -> dict:
+    """완전 삭제: 임의 이름으로 바꿈 → 0·1·0 으로 3회 덮어쓰고 매번 디스크에 반영(fsync) → 길이 0 → 삭제 (D-175).
+    이름부터 바꾸는 까닭: 다른 프로그램이 열고 있거나 지울 권한이 없는 파일은 여기서 막힌다. 덮어쓴 뒤에 알면 내용만 잃고 파일은 남는다 (D-262).
     내용을 다른 파일과 함께 쓰는 이름(심볼릭 링크·하드 링크)은 덮어쓰지 않고 이 이름만 지운다 — 돌려주는 'shared' 가 남은 곳 (D-239).
     (시행령 제16조, 안전성 확보조치 기준 제13조제1항제3호. SSD는 내부 재배치 때문에 덮어쓰기만으로 완전 삭제가 보장되지 않음)
-    expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 덮어쓸 손잡이를 연 뒤 그 손잡이로 파일 정보와
-    내용 지문을 다시 확인하고, 다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123).
+    expect: 암호화 보관에서 넘김 {size, mtime_ns, ino, dev, sha256} — 지우기 바로 전에 파일 정보와 내용 지문을 다시 확인하고,
+    다르면 지우지 않고 OriginalChanged (2차 심층 QA ②, D-123). kept: 그 암호 압축 파일의 이름.
     seen: 검사 결과에서 온 조치면 scan_mark(결과) — 검사한 뒤 바뀐 파일이면 지우지 않고 ScannedChanged (D-228).
     reason: 사용자가 적은 까닭 — 조치 이력에 함께 적는다 (0.5.49까지는 화면에서 받기만 하고 적지 않았음, D-259)."""
     _check_target(path)
-    lp = long_path(path)
-    size, link = os.path.getsize(lp), os.path.islink(lp)
+    lp, me, changed = long_path(path), os.path.abspath(path), OriginalChanged if expect is not None else ScannedChanged
+    link = os.path.islink(lp)
     try:
         with open(lp, "rb" if link else "r+b", buffering=0) as fh:
-            st = os.fstat(fh.fileno())                      # 확인한 그 손잡이로 덮어씀 — 확인과 삭제 사이에 바꿔치기할 수 없게
-            if seen is not None:
+            st = os.fstat(fh.fileno())
+            if seen is not None and _half.get(me) != (st.st_size, st.st_mtime_ns):
                 check_seen(path, seen, st)
-                size = st.st_size
             if expect is not None:
-                now = file_mark(os.fstat(fh.fileno()))
-                if not _same_mark(expect, now):
-                    raise OriginalChanged("암호화한 뒤 원본이 바뀌어(또는 다른 파일로 바뀌어) 지우지 않았습니다")
-                h = hashlib.sha256()
-                while True:
-                    b = fh.read(1024 * 1024)
-                    if not b:
-                        break
-                    h.update(b)
-                    if on_check:
-                        on_check(len(b))
-                if h.hexdigest() != expect["sha256"]:
-                    raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
-                size = now["size"]
-                fh.seek(0)
-            shared = shared_with(path, os.fstat(fh.fileno()))      # 연 뒤에 봄 — 여는 사이 링크로(또는 링크에서) 바뀌어도 원본을 덮어쓰지 않게
-            if link and not shared:
-                raise ScannedChanged(SWAPPED)
-            if not shared:
-                overwrite_passes(fh, size, on_bytes, lambda: os.fsync(fh.fileno()))
-                fh.seek(0)
-                fh.truncate(0)
-                os.fsync(fh.fileno())
-            elif on_bytes:
-                on_bytes(size)                              # 덮어쓰지 않아도 진행 막대의 몫은 채움
-            opened = os.fstat(fh.fileno())
-        # 덮어쓰는 사이 같은 이름으로 다른 파일이 생겼으면 그 파일은 지우지 않음. 우리만 아는 이름으로 옮긴 뒤에 견주므로 그 사이가 없음
-        tmp = long_path(os.path.join(os.path.dirname(lp), "~pis" + secrets.token_hex(8) + ".tmp"))
-        os.replace(lp, tmp)
-        now, sym = os.lstat(tmp), bool(shared) and shared["kind"] == "sym"
-        if stat.S_ISLNK(now.st_mode) != sym or not (sym or _same_file(now, opened)):
-            _put_back(tmp, lp)
-            raise (OriginalChanged if expect is not None else ScannedChanged)(SWAPPED if shared else SWAPPED_LATE)
-        os.remove(tmp)
-    except (OriginalChanged, ScannedChanged):
-        raise
+                _check_expected(fh, st, expect, on_check)
+            shared = shared_with(path, st)           # 연 뒤에 봄 — 여는 사이 링크로(또는 링크에서) 바뀌어도 원본을 덮어쓰지 않게
     except OSError as e:
-        raise ActionError(f"삭제하지 못했습니다 ({e.strerror or e})")
-    if os.path.exists(lp):
-        raise ActionError("삭제 후에도 파일이 남아 있습니다")
-    did = shared_text(shared) if shared else f"{size:,}바이트를 0·1·0 으로 3회 덮어쓴 뒤 삭제" \
-        + (" (네트워크 위치 — 파일 서버의 백업·이전 버전은 남을 수 있음)" if is_network_path(real_place(path) or path) else "")
-    log_action("wipe", path, "완료", did + (f" — {reason}" if reason else ""))
+        raise ActionError(_untouched(e))
+    if link and not shared:
+        raise ScannedChanged(SWAPPED)
+    size, sym, touched = st.st_size, bool(shared) and shared["kind"] == "sym", False
+
+    def step(n):
+        nonlocal touched
+        touched = True
+        if on_bytes:
+            on_bytes(n)
+    w = _Wiping({"path": me, "size": size, "dev": st.st_dev, "at": _now(), "owner": tempfiles.me(), "reason": reason, "zip": kept})
+    w.note()
+    try:
+        _briefly(os.rename, lp, w.tmp)
+    except OSError as e:
+        w.drop()
+        raise ActionError(_untouched(e))
+    try:
+        # 확인한 뒤에 같은 이름의 다른 파일로 바뀌었는지. 우리만 아는 이름으로 옮긴 뒤에 견주므로 그 사이가 없다 (D-249)
+        now = os.lstat(w.tmp)
+        if stat.S_ISLNK(now.st_mode) != sym or not (sym or _moved_same(now, st)):
+            raise changed(SWAPPED)
+        if shared:
+            _briefly(os.remove, w.tmp)
+            if on_bytes:
+                on_bytes(size)                       # 덮어쓰지 않아도 진행 막대의 몫은 채움
+        else:
+            _overwrite(w.tmp, now, step, changed)
+    except BaseException as e:
+        err = _stopped(e, w, touched)
+        if err is e:
+            raise
+        raise err from e
+    late = os.path.lexists(lp)
+    if not late:
+        log_action("wipe", path, "완료", (shared_text(shared) if shared else _wiped_text(path, size)) + (f" — {reason}" if reason else ""))
+    w.finish()
+    _half.pop(me, None)
+    if late:
+        raise changed(SWAPPED_NAME if shared else SWAPPED_LATE)
     return {"ok": True, "id": (st.st_dev, st.st_ino), **({"shared": shared} if shared else {})}
+
+
+def _check_expected(fh, st, expect: dict, on_check=None):
+    """암호화한 뒤 원본이 그대로인지: 파일 정보와 내용 지문."""
+    if not _same_mark(expect, file_mark(st)):
+        raise OriginalChanged("암호화한 뒤 원본이 바뀌어(또는 다른 파일로 바뀌어) 지우지 않았습니다")
+    h = hashlib.sha256()
+    while True:
+        b = fh.read(1024 * 1024)
+        if not b:
+            break
+        h.update(b)
+        if on_check:
+            on_check(len(b))
+    if h.hexdigest() != expect["sha256"]:
+        raise OriginalChanged("암호화한 뒤 원본 내용이 바뀌어 지우지 않았습니다")
+
+
+def _stopped(e: BaseException, w: _Wiping, touched: bool) -> BaseException:
+    """이름을 바꾼 뒤 지우다가 멈춤: 이름을 돌려놓고, 파일이 지금 어떤 상태인지 알리는 오류를 돌려준다."""
+    path, back = w.info["path"], w.give_back(touched)
+    name = os.path.basename(back or w.tmp)
+    if not isinstance(e, (OSError, ActionError)):
+        return e
+    if touched:
+        gone = "덮어쓰다가 멈춰 내용 일부는 이미 없어졌" + (f"습니다 ({e.strerror or e}). " if isinstance(e, OSError) else "습니다. ")
+        if not back:
+            return HalfWiped(f"{gone}'{name}' 이라는 이름으로 남아 있고, PI-Scan을 다시 켜면 마저 지웁니다")
+        if back != path:
+            return HalfWiped(f"{gone}그 사이 같은 이름의 다른 파일이 생겨, 지우던 파일은 '{name}' 이라는 이름으로 남겼습니다. 그 파일을 지우세요")
+        try:
+            now = os.stat(long_path(path))
+            _half[path] = now.st_size, now.st_mtime_ns
+        except OSError:
+            pass
+        return HalfWiped(f"{gone}파일은 남아 있으니 다시 지우세요")
+    said = _untouched(e) if isinstance(e, OSError) else str(e)
+    if not back:
+        said += f". 다만 이름을 돌려놓지 못해 '{name}' 이라는 이름으로 남아 있습니다. PI-Scan을 다시 켜면 돌려놓습니다"
+    elif back != path:
+        said += f". 그 사이 같은 이름의 다른 파일이 생겨 '{name}' 이라는 이름으로 돌려놓았습니다"
+    return type(e)(said) if isinstance(e, ActionError) else ActionError(said)
+
+
+def finish_wipes() -> int:
+    """지우는 도중에 프로그램이 꺼져 바꾼 이름으로 남은 파일을 마저 지운다 (켤 때, D-262). 돌려주는 것: 이번에 지운 파일 수.
+    아직 지우고 있는 다른 PI-Scan 의 것은 두고, 빼 둔 디스크나 끊긴 서버의 것은 다음에 켤 때 다시 본다."""
+    n = 0
+    try:
+        names = sorted(os.listdir(data_dir()))
+    except OSError:
+        return 0
+    for name in names:
+        m = _MARK.fullmatch(name)
+        if not m:
+            continue
+        try:
+            info = json.loads(read_bytes(os.path.join(data_dir(), name)))
+            if not tempfiles.alive(info["owner"]):
+                n += _finish_wipe(_Wiping(info, m.group(1)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ActionError) as e:
+            log.warning("지우다 멈춘 파일을 마저 지우지 못함 (%s)", type(e).__name__)
+    return n
+
+
+def _finish_wipe(w: _Wiping) -> int:
+    path, size = w.info["path"], w.info["size"]
+    try:
+        st = os.lstat(w.tmp)
+    except (FileNotFoundError, NotADirectoryError):
+        try:                                         # 이름을 바꾸기 전에 꺼진 것 — 파일은 그대로 있다
+            here = not (os.stat(os.path.dirname(w.tmp)).st_dev ^ w.info["dev"]) & 0xFFFFFFFF
+        except OSError:
+            here = False                             # 빼 둔 디스크면 표시를 남겨 다시 꽂았을 때 지운다
+        if here:
+            w.drop()
+        return 0
+    link = stat.S_ISLNK(st.st_mode)
+    if w.info.get("back") or not (link or st.st_size in (size, 0)):
+        back = _put_back(w.tmp, path)
+        w.drop()
+        log_action("wipe", path, "보류", "지우던 중 프로그램이 꺼져, 지우지 않고 이름만 돌려놓음" + (f": {os.path.basename(back)}" if back != path else ""))
+        return 0
+    name_only = link or st.st_nlink > 1              # 내용을 다른 파일과 함께 쓰는 이름 (D-239)
+    if not name_only:
+        _overwrite(w.tmp, st)
+    if not any(h["action"] == "wipe" and h["path"] == path and h["result"] == "완료" and h["at"] >= w.info["at"] for h in history()):
+        did = "내용을 다른 파일과 함께 쓰는 이름이라 이 이름만 지움" if name_only else _wiped_text(path, size)
+        log_action("wipe", path, "완료", " — ".join(x for x in (
+            f"{did} (지우던 중 프로그램이 꺼져 다시 켤 때 마저 지움)", w.info["zip"] and f"암호 압축 파일 {w.info['zip']}", w.info["reason"]) if x))
+    w.finish()
+    if not name_only:
+        forget_wiped([path], {})
+    return 1
 
 
 # ------------------------------------------------------------------ 네트워크 위치 판별 (D-56)
@@ -1287,6 +1507,59 @@ def pack_path(first: str, name: str = "") -> str:
     return _unique(os.path.join(os.path.dirname(os.path.abspath(first)), name or time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")))
 
 
+def _create(path: str) -> tuple:
+    """아직 없는 이름으로 새 파일을 만들어 (경로, 연 파일). 이름을 고른 뒤 여는 사이 같은 이름이 생기면 덮어쓰지 않고 다음 이름을 쓴다 (D-262)."""
+    for last in (False,) * 20 + (True,):
+        out = _unique(path)
+        try:
+            return out, open(long_path(out), "x+b")
+        except FileExistsError:
+            if last:
+                raise
+        except PermissionError:
+            raise ActionError("이 폴더에 파일을 만들 권한이 없어 암호 압축 파일을 만들지 못했습니다")
+
+
+def _inner_name(path: str, used: set) -> str:
+    """암호 압축 파일 안에서 쓸 이름. 풀었을 때 한 파일이 되는 이름(대소문자나 한글을 적은 방식만 다른 것)은 다른 이름을 준다 (D-262)."""
+    base, k = os.path.basename(path), 1
+    stem, ext = os.path.splitext(base)
+    name = base
+    while unicodedata.normalize("NFC", name).casefold() in used:
+        k += 1
+        name = f"{stem}({k}){ext}"
+    used.add(unicodedata.normalize("NFC", name).casefold())
+    return name
+
+
+def _to_disk(fh):
+    """새로 만든 파일의 내용과 이름을 디스크까지 내려쓴다. 원본을 먼저 지우면 전원이 끊겼을 때 둘 다 없어진다 (D-262)."""
+    fh.flush()
+    os.fsync(fh.fileno())
+    if os.name == "nt":
+        return                                       # Windows 는 폴더를 따로 내려쓰지 않는다
+    try:
+        folder = os.open(os.path.dirname(os.path.abspath(fh.name)), os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+    except OSError:
+        pass                                         # 폴더를 열거나 내려쓰지 못하는 저장 위치도 있음
+
+
+def _why(e: BaseException) -> str:
+    """오류의 까닭. 디스크가 가득 차면 파일을 닫다가 다른 오류가 겹치므로 처음에 난 것을 찾는다 (D-262)."""
+    first, x, met = None, e, []
+    while x is not None and x not in met:
+        met.append(x)
+        first = x if isinstance(x, OSError) else first
+        x = x.__cause__ or x.__context__
+    if first is None:
+        return type(e).__name__
+    return "저장할 디스크에 남은 공간이 없습니다" if no_space(first) else first.strerror or type(first).__name__
+
+
 class Cancelled(Exception):
     """사용자가 암호화 보관을 취소함."""
 
@@ -1364,40 +1637,36 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 add({"path": p, "ok": False, "cancelled": True, "error": "취소해 암호화하지 않았습니다"})
             continue
         first = group[0]
-        out = pack_path(first, name) if bundle and (name or len(group) > 1) else zip_path(first)
-        names, digests, marks = {}, {}, {}
+        want = pack_path(first, name) if bundle and (name or len(group) > 1) else zip_path(first)
+        out, names, used, digests, marks = "", {}, set(), {}, {}
         start_done = st["done"]
         try:
-            with pyzipper.AESZipFile(long_path(out), "w", compression=pyzipper.ZIP_DEFLATED,
-                                     encryption=pyzipper.WZ_AES) as z:
-                z.setpassword(pw)
-                z.setencryption(pyzipper.WZ_AES, nbits=256)
-                for p in group:
-                    arc = os.path.basename(p)
-                    k = 2
-                    while arc in names.values():
-                        stem, ext = os.path.splitext(os.path.basename(p))
-                        arc = f"{stem}({k}){ext}"
-                        k += 1
-                    names[p] = arc
-                    report("compress", p, force=True)
-                    # 원본을 한 번만 읽으며 압축과 지문 계산을 함께 한다
-                    zi = z.zipinfo_cls.from_file(long_path(p), arc)
-                    zi.compress_type = pyzipper.ZIP_DEFLATED
-                    h = hashlib.sha256()
-                    with open(long_path(p), "rb") as src, z.open(zi, "w") as dst:
-                        marks[p] = file_mark(os.fstat(src.fileno()))   # 읽은 파일의 식별 정보 — 지우기 직전에 다시 비교 (D-123)
-                        while True:
-                            check_cancel()
-                            b = src.read(1024 * 1024)
-                            if not b:
-                                break
-                            h.update(b)
-                            dst.write(b)
-                            report(add=len(b))
-                    digests[p] = h.hexdigest()
-                    if real[p] == 0:
-                        report(add=1)
+            out, made = _create(want)
+            with made:
+                with pyzipper.AESZipFile(made, "w", compression=pyzipper.ZIP_DEFLATED, encryption=pyzipper.WZ_AES) as z:
+                    z.setpassword(pw)
+                    z.setencryption(pyzipper.WZ_AES, nbits=256)
+                    for p in group:
+                        names[p] = arc = _inner_name(p, used)
+                        report("compress", p, force=True)
+                        # 원본을 한 번만 읽으며 압축과 지문 계산을 함께 한다
+                        zi = z.zipinfo_cls.from_file(long_path(p), arc)
+                        zi.compress_type = pyzipper.ZIP_DEFLATED
+                        h = hashlib.sha256()
+                        with open(long_path(p), "rb") as src, z.open(zi, "w") as dst:
+                            marks[p] = file_mark(os.fstat(src.fileno()))   # 읽은 파일의 식별 정보 — 지우기 직전에 다시 비교 (D-123)
+                            while True:
+                                check_cancel()
+                                b = src.read(1024 * 1024)
+                                if not b:
+                                    break
+                                h.update(b)
+                                dst.write(b)
+                                report(add=len(b))
+                        digests[p] = h.hexdigest()
+                        if real[p] == 0:
+                            report(add=1)
+                _to_disk(made)
             # 검증: 같은 비밀번호로 열어 내용 지문 비교
             with pyzipper.AESZipFile(long_path(out)) as z:
                 z.setpassword(pw)
@@ -1416,9 +1685,10 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                         report(add=1)
                     if h.hexdigest() != digests[p]:
                         raise ActionError("암호 압축 파일 검증에 실패해 원본을 지우지 않았습니다")
-        except (ActionError, Cancelled, Exception) as e:
+        except Exception as e:
             try:
-                os.remove(long_path(out))          # 만들다 만(또는 검증 실패한) 압축 파일은 남기지 않는다
+                if out:
+                    os.remove(long_path(out))      # 만들다 만(또는 검증 실패한) 압축 파일은 남기지 않는다
             except OSError:
                 pass
             st["done"] = start_done + 4 * sum(sizes[p] for p in group)
@@ -1428,7 +1698,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
             elif isinstance(e, ActionError):
                 err, word = str(e), "실패"
             else:
-                err, word = f"암호화하지 못했습니다 ({type(e).__name__})", "실패"
+                err, word = f"암호화하지 못했습니다 ({_why(e)})", "실패"
             for p in group:
                 r = {"path": p, "ok": False, "error": err}
                 if word == "취소":
@@ -1470,7 +1740,7 @@ def wipe_group(group, out, digests, marks, report, real, add, reason):
         report("wipe", p, force=True)
         try:
             w = wipe_file(p, on_bytes=lambda n: report(add=n), expect=dict(marks[p], sha256=digests[p]),
-                          on_check=lambda n: report(add=n))
+                          on_check=lambda n: report(add=n), kept=os.path.basename(out))
             if real[p] == 0:
                 report(add=1)
             log_action("encrypt", p, "완료", f"AES-256 → {os.path.basename(out)}" + (f" — {reason}" if reason else "")
