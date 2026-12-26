@@ -412,7 +412,7 @@ class SameResultTest(unittest.TestCase):
             raise ValueError("시험")
         with mock.patch("pii.scanner.iter_segments", broken):
             r = scan("x")
-        self.assertEqual((r["status"], r["error_type"]), ("cannot", "ValueError"))
+        self.assertEqual((r["status"], r["partial"]["reason"], r["error_type"]), ("need_check", "stop", "ValueError"))      # 찾은 것은 남기고 '일부만 검사'로 (D-265)
         self.assertGreater(len(r["findings"]), 20)
         self.assertFalse(any("_l" in f for f in r["findings"]))
         self.assertEqual(set(grades(r)) - {"suspect"}, set())

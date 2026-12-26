@@ -19,7 +19,7 @@ from .detectors import CASE_ADMIN, Detector, TALK_NAME, TYPE_MAP, TYPE_NAMES, lo
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors import pieces
-from .extractors.base import NO_SPACE, from_extended, long_path, no_space, to_extended
+from .extractors.base import NO_SPACE, OcrTimeout, from_extended, long_path, no_space, to_extended
 from .extractors.protect import GENERIC_PROTECT, check_protected
 from .extractors.sniff import SPOOF_NOTE, drop_copy, real_copy, real_kind
 from .labels import join_labels
@@ -243,9 +243,22 @@ def partial_message(res: dict):
                 "이미지·스캔 속 글자가 빠지거나 틀릴 수 있음 (설치 안내 참고)")
     elif pt.get("reason") == "ocr_off":
         head = "⚠ 일부만 검사 — 검사 중 글자 인식을 꺼서 화면·쪽 속 글자는 읽지 않음"
+    elif pt.get("reason") == "stop":
+        head = f"⚠ 일부만 검사 — 끝까지 읽지 못함: {pt['why']}. 읽은 데까지 찾은 것만 적음"
     else:
         head = f"⚠ 일부만 검사 — {pt['at']} 이후 화면은 글자를 읽지 않음(글자 인식 상한 {pt['cap']}, 설정 › 파일 형식 › 동영상)"
     res["message"] = head + (" · " + res["message"] if res.get("message") else "")
+
+
+def _why(e: Exception) -> str:
+    """파일을 읽지 못한 까닭을 결과에 적을 글로"""
+    if isinstance(e, CannotScan):
+        return str(e)
+    if isinstance(e, MemoryError):
+        return "메모리가 부족해 검사하지 못함"
+    if isinstance(e, PermissionError):
+        return "파일 접근 권한 없음 (다른 프로그램에서 열려 있을 수 있음)"
+    return f"{NO_SPACE} 검사하지 못함" if no_space(e) else f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
 
 
 _DOC_FAMILY_EXT = frozenset((".docx", ".xlsx", ".xlsm", ".pptx", ".hwpx", ".odt", ".ods", ".odp", ".doc", ".xls", ".ppt", ".hwp"))
@@ -500,177 +513,183 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 if local is not None:
                     local[path] = payload                # 같은 프로세스: 주 프로그램 메모리에 바로
                 progress.set_resume(payload)             # 작업자: 공유 사전으로 (10초에 한 번, 일시 중지 때 바로)
-        for seg in iter_segments(src_path, src_settings):
-            ck = getattr(seg, "ck", None)
-            if ck is not None:                       # '여기까지 끝남' 표시 (큰 파일 안에서 이어서, D-109)
-                if resume_sink is not None:
-                    resume_sink(ck)
-                continue
-            if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
-                if _page_key(seg) != ctx_z[0]:
+        halt = None
+        try:
+            for seg in iter_segments(src_path, src_settings):
+                ck = getattr(seg, "ck", None)
+                if ck is not None:                       # '여기까지 끝남' 표시 (큰 파일 안에서 이어서, D-109)
+                    if resume_sink is not None:
+                        resume_sink(ck)
+                    continue
+                if getattr(seg, "ctx_only", False):      # 이어서 검사: 멈춘 화면·쪽의 근처 줄 문맥만 되살림
+                    if _page_key(seg) != ctx_z[0]:
+                        recent = []
+                        ex_left[:] = _example_reset()
+                        ctx_z[0] = _page_key(seg)
+                    skip_ex = _example_step(ex_left, seg)
+                    _track_id(id_page, seg)
+                    if not seg.cells:
+                        recent.append("" if skip_ex else _ctx_line(seg.text))
+                        del recent[:-6]
+                        _track_lot(lot_hdr, seg.text)
+                    continue
+                segs += 1
+                if segs % 50 == 0:
+                    progress(segs=segs)
+                if seg.box != member:   # 압축·메일 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
+                    member = seg.box
+                    if box is not None:
+                        box.close()
                     recent = []
                     ex_left[:] = _example_reset()
-                    ctx_z[0] = _page_key(seg)
-                skip_ex = _example_step(ex_left, seg)
+                    lot_hdr[:] = ["", 0]
+                pkey = _page_key(seg)
+                if pkey != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
+                    if ctx_z[0] is not None:
+                        recent = []
+                        ex_left[:] = _example_reset()
+                    ctx_z[0] = pkey
+                if pkey != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
+                    lot_hdr_z[0] = pkey
+                    lot_hdr[:] = ["", 0]
+                if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
+                    skip_ex = _example_step(ex_left, seg)
+                    _track_id(id_page, seg)
+                    if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
+                        recent.append("" if skip_ex else _ctx_line(seg.text))
+                        del recent[:-6]
+                        _track_lot(lot_hdr, seg.text)
+                    continue
+                if control is None and chk is not None:
+                    chk()                                # 작업자: 일시 중지면 여기서 기다림 (문서·엑셀 등 단위마다, 0.5초에 한 번만 확인)
+                if control is not None:
+                    control._wait_if_paused()
+                    if control.cancel_event.is_set():
+                        res["cancelled"] = True
+                        break
+                found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
+                                 lot_hdr=lot_hdr[0] if not seg.cells else "")
+                in_example = _example_step(ex_left, seg)
                 _track_id(id_page, seg)
+                if det.loose and not in_example:
+                    loose.see(det, seg, id_page[1], segs, found)
+                if found and not id_page[1]:
+                    n_all = len(found)
+                    found = [f for f in found if BARE13 not in f.evidence]
+                    if len(found) < n_all and det.dropped is not None:
+                        det.dropped[BARE_DROP] += n_all - len(found)
+                if found and in_example:
+                    n_ex = sum(1 for f in found if f.type_id != "masked")
+                    if n_ex and det.dropped is not None:
+                        det.dropped["예시 문맥(작성 예로 든 값)"] += n_ex
+                    found = [f for f in found if f.type_id == "masked"]
                 if not seg.cells:
-                    recent.append("" if skip_ex else _ctx_line(seg.text))
+                    # 근처 줄 문맥: 바로 앞 두 줄 (D-36), 일반전화의 이름 확인은 여섯 줄 (D-180). 예시 줄은 빈 줄로 — 예시 속 이름이
+                    # 예시 밖 번호와 이어지지 않게 (D-182, M-05)
+                    recent.append("" if in_example else _ctx_line(seg.text))
                     del recent[:-6]
                     _track_lot(lot_hdr, seg.text)
-                continue
-            segs += 1
-            if segs % 50 == 0:
-                progress(segs=segs)
-            if seg.box != member:   # 압축·메일 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
-                member = seg.box
-                if box is not None:
-                    box.close()
-                recent = []
-                ex_left[:] = _example_reset()
-                lot_hdr[:] = ["", 0]
-            pkey = _page_key(seg)
-            if pkey != ctx_z[0]:     # 쪽이 바뀌면 앞 줄 문맥·예시 상태도 비움 — 작업자 쪽 나눔과 같은 결과 (D-182, 결정 3)
-                if ctx_z[0] is not None:
-                    recent = []
-                    ex_left[:] = _example_reset()
-                ctx_z[0] = pkey
-            if pkey != lot_hdr_z[0]:  # 쪽(화면·시트 묶음)이 바뀌면 표 머리 줄 기억을 비움 — 다른 문서일 수 있음 (D-159)
-                lot_hdr_z[0] = pkey
-                lot_hdr[:] = ["", 0]
-            if blocks and ((segs - 1) // blocks[2]) % blocks[1] != blocks[0]:
-                skip_ex = _example_step(ex_left, seg)
-                _track_id(id_page, seg)
-                if not seg.cells:                    # 내 몫이 아니어도 다음 줄의 문맥은 같게 쌓음
-                    recent.append("" if skip_ex else _ctx_line(seg.text))
-                    del recent[:-6]
-                    _track_lot(lot_hdr, seg.text)
-                continue
-            if control is None and chk is not None:
-                chk()                                # 작업자: 일시 중지면 여기서 기다림 (문서·엑셀 등 단위마다, 0.5초에 한 번만 확인)
-            if control is not None:
-                control._wait_if_paused()
-                if control.cancel_event.is_set():
-                    res["cancelled"] = True
-                    break
-            found = det.scan(seg.text, seg.header_at, seg.cells, recent if not seg.cells else None, hdr_low=seg.hdr_low,
-                             lot_hdr=lot_hdr[0] if not seg.cells else "")
-            in_example = _example_step(ex_left, seg)
-            _track_id(id_page, seg)
-            if det.loose and not in_example:
-                loose.see(det, seg, id_page[1], segs, found)
-            if found and not id_page[1]:
-                n_all = len(found)
-                found = [f for f in found if BARE13 not in f.evidence]
-                if len(found) < n_all and det.dropped is not None:
-                    det.dropped[BARE_DROP] += n_all - len(found)
-            if found and in_example:
-                n_ex = sum(1 for f in found if f.type_id != "masked")
-                if n_ex and det.dropped is not None:
-                    det.dropped["예시 문맥(작성 예로 든 값)"] += n_ex
-                found = [f for f in found if f.type_id == "masked"]
-            if not seg.cells:
-                # 근처 줄 문맥: 바로 앞 두 줄 (D-36), 일반전화의 이름 확인은 여섯 줄 (D-180). 예시 줄은 빈 줄로 — 예시 속 이름이
-                # 예시 밖 번호와 이어지지 않게 (D-182, M-05)
-                recent.append("" if in_example else _ctx_line(seg.text))
-                del recent[:-6]
-                _track_lot(lot_hdr, seg.text)
-            if not found:
-                continue
-            info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True), seg.cells)
-            if info["combo"]:
-                res["record_combos"] += 1
-            sens_tags.update(info["sensitive"])
-            seen_types = set()
-            vframe = vdedup and seg.zidx >= 0 and seg.base.startswith("화면")
-            if vframe and seg.zidx != vfr["z"]:                  # 동영상: 글자를 읽은 다음 화면
-                vfr["n"] += 1
-                vfr["z"] = seg.zidx
-                vfr["seen"] = {k: v for k, v in vfr["seen"].items() if vfr["n"] - v <= VIDEO_DUP_GAP}
-            for f in found:
-                if f.type_id == "masked":
-                    res["masked_count"] += 1
+                if not found:
                     continue
-                if vframe and f.vh:
-                    # 같은 값(값 지문 — 원래 값 아님)이 계속 보이는 동안(최근 VIDEO_DUP_GAP 번 읽은 화면 안에 있었음)은
-                    # 다시 검출하지 않음: 처음 나온 위치만. 사라졌다 나중에 다시 나오면 다시 검출 (D-110)
-                    k = f.type_id + ":" + f.vh
-                    before = vfr["seen"].get(k)
-                    vfr["seen"][k] = vfr["n"]
-                    if before is not None and before < vfr["n"]:
-                        vfr["dup"] += 1
+                info = apply_record_rules(found, seg.text, seg.record_word, sens, settings.get("sensitive_tags", True), seg.cells)
+                if info["combo"]:
+                    res["record_combos"] += 1
+                sens_tags.update(info["sensitive"])
+                seen_types = set()
+                vframe = vdedup and seg.zidx >= 0 and seg.base.startswith("화면")
+                if vframe and seg.zidx != vfr["z"]:                  # 동영상: 글자를 읽은 다음 화면
+                    vfr["n"] += 1
+                    vfr["z"] = seg.zidx
+                    vfr["seen"] = {k: v for k, v in vfr["seen"].items() if vfr["n"] - v <= VIDEO_DUP_GAP}
+                for f in found:
+                    if f.type_id == "masked":
+                        res["masked_count"] += 1
                         continue
-                if GRADE_ORDER[f.grade] < min_order:
-                    continue
-                for s, e, note in seg.notes:
-                    if s <= f.start < e + 1 and note not in f.evidence:
-                        f.evidence.append(note)
-                if f.grade == "sure" and any(str(x).startswith("글자 인식 보정") for x in f.evidence):
-                    f.grade = "likely"                   # 글자 인식이 잘못 읽은 글자를 고친 값 — '확실'까지는 올리지 않음 (D-153)
+                    if vframe and f.vh:
+                        # 같은 값(값 지문 — 원래 값 아님)이 계속 보이는 동안(최근 VIDEO_DUP_GAP 번 읽은 화면 안에 있었음)은
+                        # 다시 검출하지 않음: 처음 나온 위치만. 사라졌다 나중에 다시 나오면 다시 검출 (D-110)
+                        k = f.type_id + ":" + f.vh
+                        before = vfr["seen"].get(k)
+                        vfr["seen"][k] = vfr["n"]
+                        if before is not None and before < vfr["n"]:
+                            vfr["dup"] += 1
+                            continue
                     if GRADE_ORDER[f.grade] < min_order:
                         continue
-                f.location, f.column = seg.locate(f.start, f.end)
-                f.record_id = seg.record_id
-                # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
-                # 판단 순서: 값 항상 제외 > 이 위치 오탐 > 이 위치 맞음 > 이 파일의 이 항목 모두 오탐 (위치 단위가 항목 단위보다 앞섬)
-                loc_ok = col_ok = None
-                if f.vh and f.vh in fp_values:
-                    f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
-                else:
-                    hit = loc_rule(fp_locs, f)
-                    if hit:
-                        f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                    for s, e, note in seg.notes:
+                        if s <= f.start < e + 1 and note not in f.evidence:
+                            f.evidence.append(note)
+                    if f.grade == "sure" and any(str(x).startswith("글자 인식 보정") for x in f.evidence):
+                        f.grade = "likely"                   # 글자 인식이 잘못 읽은 글자를 고친 값 — '확실'까지는 올리지 않음 (D-153)
+                        if GRADE_ORDER[f.grade] < min_order:
+                            continue
+                    f.location, f.column = seg.locate(f.start, f.end)
+                    f.record_id = seg.record_id
+                    # 오탐 처리: 값 허용 목록(지문) 또는 이 파일·이 위치 — 검출 건수에서 빼고 표시만 남긴다
+                    # 판단 순서: 값 항상 제외 > 이 위치 오탐 > 이 위치 맞음 > 이 파일의 이 항목 모두 오탐 (위치 단위가 항목 단위보다 앞섬)
+                    loc_ok = col_ok = None
+                    if f.vh and f.vh in fp_values:
+                        f.fp = "오탐(항상 제외)" + (f" — {fp_values[f.vh]}" if fp_values[f.vh] else "")
                     else:
-                        loc_ok = loc_rule(ok_locs, f)
-                        # 위치 > 열 > 항목 순서 (D-201)
-                        r_c = col_rule(fp_cols, f) if fp_cols and not loc_ok else None
-                        col_ok = col_rule(ok_cols, f) if ok_cols and not loc_ok and r_c is None else None
-                        r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok and r_c is None and col_ok is None else None
-                        if r_c is not None:
-                            f.fp = "오탐(이 열의 이 항목 모두)" + (f" — {r_c}" if r_c else "")
-                        elif r_t is not None:
-                            f.fp = "오탐(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
-                if f.fp:
-                    res["fp_count"] += 1
-                    res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
+                        hit = loc_rule(fp_locs, f)
+                        if hit:
+                            f.fp = "오탐(이 위치)" + (f" — {hit['reason']}" if hit.get("reason") else "")
+                        else:
+                            loc_ok = loc_rule(ok_locs, f)
+                            # 위치 > 열 > 항목 순서 (D-201)
+                            r_c = col_rule(fp_cols, f) if fp_cols and not loc_ok else None
+                            col_ok = col_rule(ok_cols, f) if ok_cols and not loc_ok and r_c is None else None
+                            r_t = type_rule(fp_types, f.type_id) if fp_types and not loc_ok and r_c is None and col_ok is None else None
+                            if r_c is not None:
+                                f.fp = "오탐(이 열의 이 항목 모두)" + (f" — {r_c}" if r_c else "")
+                            elif r_t is not None:
+                                f.fp = "오탐(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
+                    if f.fp:
+                        res["fp_count"] += 1
+                        res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
+                        row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
+                        add_row(row, True) if box is None else box.add(row, True)
+                        continue
+                    # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
+                    if ok_values and f.vh and f.vh in ok_values:
+                        f.ok = "개인정보 맞음(어디서나)" + (f" — {ok_values[f.vh]}" if ok_values[f.vh] else "")
+                    elif ok_file_hit():
+                        f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
+                    elif loc_ok:
+                        f.ok = "개인정보 맞음(이 위치)" + (f" — {loc_ok['reason']}" if loc_ok.get("reason") else "")
+                    elif col_ok is not None:
+                        f.ok = "개인정보 맞음(이 열의 이 항목 모두)" + (f" — {col_ok}" if col_ok else "")
+                    elif ok_types and type_rule(ok_types, f.type_id) is not None:
+                        r_t = type_rule(ok_types, f.type_id)
+                        f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
+                    if f.ok:
+                        res["ok_count"] += 1
                     row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
-                    add_row(row, True) if box is None else box.add(row, True)
-                    continue
-                # 사람 검토 '개인정보 맞음' (D-84): 값(어디서나) / 이 파일 전체 / 이 파일·이 위치 — 등급은 그대로, 표시·상태만
-                if ok_values and f.vh and f.vh in ok_values:
-                    f.ok = "개인정보 맞음(어디서나)" + (f" — {ok_values[f.vh]}" if ok_values[f.vh] else "")
-                elif ok_file_hit():
-                    f.ok = "개인정보 맞음(파일 전체)" + (f" — {ok_file_hit()}" if ok_file_hit() is not True else "")
-                elif loc_ok:
-                    f.ok = "개인정보 맞음(이 위치)" + (f" — {loc_ok['reason']}" if loc_ok.get("reason") else "")
-                elif col_ok is not None:
-                    f.ok = "개인정보 맞음(이 열의 이 항목 모두)" + (f" — {col_ok}" if col_ok else "")
-                elif ok_types and type_rule(ok_types, f.type_id) is not None:
-                    r_t = type_rule(ok_types, f.type_id)
-                    f.ok = "개인정보 맞음(이 파일의 이 항목 모두)" + (f" — {r_t}" if r_t else "")
-                if f.ok:
-                    res["ok_count"] += 1
-                row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
-                if box is not None and f.type_id == "vehicle" and box.hold(row):
-                    continue                             # 사건번호일 수 있음 — 안의 파일이 끝나면 셈 (D-215)
-                res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
-                res["grade_counts"][f.grade] += 1
-                if f.group:
-                    loose.count(f)
-                if f.category == "A":
-                    res["a_count"] += 1
-                if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
-                    res["max_risk"] = f.risk
-                seen_types.add(f.type_id)
-                add_row(row, False) if box is None else box.add(row, False)
-            if table:
-                for t in seen_types:
-                    rows_by_type[t] = rows_by_type.get(t, 0) + 1
-                if loose.groups:
-                    loose.count_row(found, seen_types)
+                    if box is not None and f.type_id == "vehicle" and box.hold(row):
+                        continue                             # 사건번호일 수 있음 — 안의 파일이 끝나면 셈 (D-215)
+                    res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
+                    res["grade_counts"][f.grade] += 1
+                    if f.group:
+                        loose.count(f)
+                    if f.category == "A":
+                        res["a_count"] += 1
+                    if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
+                        res["max_risk"] = f.risk
+                    seen_types.add(f.type_id)
+                    add_row(row, False) if box is None else box.add(row, False)
+                if table:
+                    for t in seen_types:
+                        rows_by_type[t] = rows_by_type.get(t, 0) + 1
+                    if loose.groups:
+                        loose.count_row(found, seen_types)
+        except Exception as e:                       # 읽거나 찾다가 멈춤 — 그때까지 찾은 것은 버리지 않는다 (D-265)
+            halt = e.with_traceback(None)
         if box is not None:
             box.finish()
         elif not is_part:
             settle()
+        if halt is not None and not sum(res["counts"].values()) and not res["fp_count"]:
+            raise halt                                # 멈췄고 찾은 것도 없음 — '검사 못함'
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
@@ -709,10 +728,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                                   + "; ".join(f"{n}: {r}" for n, r in zip_report[:3]) + (" 외" if len(zip_report) > 3 else ""))
         if res["truncated"]:
             cut_message(res, cap)
-        if not res.get("partial"):
-            pt = ocr_partial(ocr_stats)              # 글자 인식이 빠진 화면·쪽·이미지가 있으면 '일부만 검사'로
-            if pt:
-                res["partial"] = pt
+        pt = {"reason": "stop", "why": _why(halt)} if halt is not None else None
+        if pt is None or isinstance(halt, OcrTimeout):
+            pt = res.get("partial") or ocr_partial(ocr_stats) or pt      # 글자 인식이 빠진 화면·쪽·이미지가 있으면 '일부만 검사'로
+        if pt:
+            res["partial"] = pt
+        if halt is not None and not isinstance(halt, CannotScan):
+            res["error_type"] = type(halt).__name__   # 기록 파일에 남길 오류 이름
         partial_message(res)
     except CannotScan as e:
         res["status"] = "cannot"
@@ -727,14 +749,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if name.endswith("_암호화.zip") or name.startswith("PI-Scan_암호화보관_"):
                 res["vault"] = True
                 res["message"] = "PI-Scan으로 암호화 보관한 파일 — 암호가 걸려 있어 검사하지 않음(정상)"
-    except MemoryError:
-        res["status"], res["message"] = "cannot", "메모리가 부족해 검사하지 못함"
-    except PermissionError:
-        res["status"], res["message"] = "cannot", "파일 접근 권한 없음 (다른 프로그램에서 열려 있을 수 있음)"
     except Exception as e:  # 손상 파일 등: 멈추지 않고 기록 (4.2)
-        res["status"] = "cannot"
-        res["message"] = f"{NO_SPACE} 검사하지 못함" if no_space(e) else f"파일이 손상되었거나 열 수 없음 ({type(e).__name__})"
-        res["error_type"] = type(e).__name__
+        res["status"], res["message"] = "cannot", _why(e)
+        if not isinstance(e, (MemoryError, PermissionError)):
+            res["error_type"] = type(e).__name__
     finally:
         if settle is not None:
             settle()                                      # 읽다가 멈춘 파일도 — 이미 정했으면 할 일이 없음 (D-241)
@@ -1597,8 +1615,8 @@ class Scanner:
         old = self._prev.get(p)
         if not old or old.get("status") in ("cannot", "removed") or "mtime_ns" not in old:
             return None
-        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old", "ocr_fail"):
-            return None                        # 글자 인식 응답 없음·끔은 그때뿐일 수 있어 다시 검사 (D-121)
+        if (old.get("partial") or {}).get("reason") in ("ocr_timeout", "ocr_off", "ocr_old", "ocr_fail", "stop"):
+            return None                        # 글자 인식 응답 없음·끔이나 읽다가 멈춘 것은 그때뿐일 수 있어 다시 검사 (D-121·D-265)
         if any(_INNER_FAIL.search(z.get("reason", "")) for z in old.get("zip_skipped") or []):
             return None                        # 읽지 못한 안의 파일이 있던 압축·메일도 그때뿐일 수 있음 (D-221)
         if old.get("pieces") or any(pieces.beside(p)):

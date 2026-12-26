@@ -226,7 +226,7 @@ class BrokenDocumentTest(Base):
         for p in self.boxes(self.FILES):
             with self.subTest(os.path.basename(p)), self.boom(MemoryError()):
                 r = self.scan(p)
-                self.assertEqual(r["status"], "cannot")
+                self.assertEqual(r["partial"], {"reason": "stop", "why": "메모리가 부족해 검사하지 못함"})      # 앞에서 찾은 것은 남긴다 (D-265)
                 self.assertIn("메모리", r["message"])
 
 
