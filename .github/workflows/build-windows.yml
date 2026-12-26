@@ -25,6 +25,19 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: 릴리스 태그와 판 번호가 같은지 확인 (릴리스를 게시했거나 release_tag 를 줬을 때, D-266)
+        # 다르면 다른 판의 설치 파일이 그 릴리스에 붙고 새 버전 알림도 틀린 판을 알린다 — 빌드하기 전에 멈춘다
+        if: github.event_name == 'release' || inputs.release_tag != ''
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          V=$(python -c "from pii import VERSION; print(VERSION)" | tr -d '\r')
+          if [ "${TAG#v}" != "$V" ]; then
+            echo "::error::릴리스 태그는 $TAG 인데 이 코드의 판 번호는 $V 입니다. 릴리스를 만들 때 고른 브랜치(Target)를 확인하세요."
+            exit 1
+          fi
+          echo "태그 $TAG, 판 번호 $V"
       - name: 빌드 도구 준비 (Inno Setup·Tesseract·학습 데이터·WebView2)
         shell: pwsh
         run: ./tools/setup_build_env.ps1 -NoWinget
