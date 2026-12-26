@@ -376,6 +376,7 @@ def make_many(d):
     for i in range(130):
         write(os.path.join(d, f"메모_{i:03d}.txt"), "".join(f"{'전과 있음, ' if (i, j) == (99, 1) else ''}담당 {j}번 연락처 010-5{i % 10}{j}{i % 7}-{(i * 37 + j * 11) % 10000:04d}\n" for j in range(2 + i % 3)))
     shutil.copy(os.path.join(SAMPLES, "01_고객명부.csv"), d)
+    write(os.path.join(d, "그림.png"), b"\x89PNG\r\n\x1a\n")            # 이미지를 끄고 검사해 '끈 형식' 알림을 본다
 
 
 def make_slow(d):
@@ -465,13 +466,28 @@ def scan_and_list(t, work):
     p.click("button:has-text('여러 개 고르기')")
     for n in ("다 쓴 메모.txt", "명부 1.csv", "명부 2.csv"):
         p.click(f"input[aria-label='{n} 고르기']")
-    t.shot("2a_many", "암호 보관으로", "지우기로", "그대로 두기")
+    t.shot("2a_many", "암호 보관으로", "지우기로", "그대로 두기", "개인정보 아님", "다시 검사")
     p.click("button:has-text('암호 보관으로')")
     t.wait("app.state.L.counts.lock === 3")
     foot = t.footer()
     p.click("footer button:has-text('되돌리기')")
     t.wait("app.state.L.counts.lock === 0")
-    check("여러 개를 골라 한꺼번에 정하고 [되돌리기]", "암호 보관 3" in foot and "되돌렸습니다" in t.said(), foot.replace("\n", " "))
+    check("여러 개를 골라 한꺼번에 정하고, [되돌리기]를 누르면 고른 것까지 돌아옴", "암호 보관 3" in foot and "되돌렸습니다" in t.said() and t.js("app.picked(app.state).length") == 3, foot.replace("\n", " "))
+    p.click(".bn button:has-text('다시 검사')")
+    t.wait("app.state.msg.includes('파일 3개를 다시 검사했습니다')")
+    n = c["todo"]
+    same = t.js("app.state.L.counts.todo") == n
+    for x in ("명부 1.csv", "명부 2.csv"):
+        p.click(f"input[aria-label='{x} 고르기']")
+    p.click(".bn button:has-text('개인정보 아님')")
+    p.wait_for_selector("[role=dialog]")
+    text = p.inner_text("[role=dialog]")
+    t.shot("2b_many_none", "취소", "모두 ‘아님’으로 답하기")
+    p.click("[role=dialog] button:has-text('모두 ‘아님’으로 답하기')")
+    t.wait(f"app.state.L.counts.todo === {n - 2} && app.state.L.counts.fin === 2")
+    p.click("footer button:has-text('되돌리기')")
+    t.wait(f"app.state.L.counts.todo === {n} && app.state.L.counts.fin === 0")
+    check("고른 파일을 한꺼번에 다시 검사하거나, 물어본 뒤 개인정보가 아닌 파일로 표시하고 되돌림", same and "파일 2개를 개인정보가 아닌 파일로" in text and "명부 1.csv" in text and "‘확실’하거나" in text, text.split("\n")[0])
     if t.js("app.state.multi"):
         p.keyboard.press("Escape")
 
@@ -481,6 +497,21 @@ def one_file(t):
     t.open("01_고객명부.csv")
     heads = t.js("app.state.F.groups.map((g) => g.type)")
     check("파일 하나: 찾은 것이 묶음으로 나옴", "주민등록번호" in heads and "건" in p.inner_text(".ct h2"), f"{p.inner_text('.ct h2')} · {len(heads)}묶음")
+    head = t.js("app.vFile(app.state).day")
+    # 같은 값이 있는 다른 파일을 열어 본다
+    t.open("상담 기록.txt")
+    i = t.js("app.state.f")
+    s = next(k for k in range(t.js("app.state.F.n")) if t.tidy("file", i, {"sel": [k]})["card"].get("n_others"))
+    t.js("app.peek({ sel: [a], ask: '' })", s)
+    t.wait(f"app.state.F.card && app.state.sel[0] === {s}")
+    p.click("button:has-text('어느 파일인지 보기')")
+    p.wait_for_selector("[role=dialog]")
+    t.shot("3g_same", "닫기")
+    val, to = t.js("[document.querySelector('.qv b').textContent, app.state.F.card.others[0].name]")
+    p.click("[role=dialog] li button")
+    t.wait("!app.state.box && !app.moving && app.state.F.card")
+    check("파일의 형식과 크기가 보이고, 같은 값이 있는 다른 파일로 바로 감", "CSV" in head and "KB" in head and t.js("[document.querySelector('.qv b').textContent, app.state.F.name]") == [val, to], f"{head} · {to}")
+    t.open("01_고객명부.csv")
     t.shot("3_file", "계속 쓸 파일", "다 쓴 파일", "그대로 두기", "직접 고친 뒤 다시 검사", "다음 파일 보기", "확인하고 실행하기")
     # 의심만 있는 파일: 맞는지부터 묻는다
     t.open("회신할 주소.txt")
@@ -499,11 +530,12 @@ def one_file(t):
     t.js("window.dispatchEvent(new Event('blur'))")
     time.sleep(0.2)
     check("다른 창으로 옮겨 가면 원래 값을 바로 가림", t.js("app.state.shown === null && document.querySelector('.qv b').textContent.includes('*')"))
+    second = t.js("app.state.sel[0]")
     p.keyboard.press("x")
-    t.wait("app.state.F.left === 6 && app.state.sel.length === 1")
+    t.wait(f"app.state.F.left === 6 && app.state.sel.length === 1 && app.state.sel[0] !== {second}")
     p.keyboard.press("Control+z")
     t.wait("app.state.F.left === 7")
-    check("Ctrl+Z 로 방금 한 답을 되돌림", "되돌렸습니다" in t.said(), t.said())
+    check("Ctrl+Z 로 방금 한 답을 되돌리면 그 값이 다시 골라짐", "되돌렸습니다" in t.said() and t.js("app.state.sel.join()") == str(second), t.said())
     at = t.js("app.state.F.groups[0].k")
     t.js("app.peek({ sel: [], next: { key: a } })", at)                       # 묶음의 물음으로 돌아가기
     t.wait("app.state.ask && !app.state.sel.length")
@@ -575,14 +607,14 @@ def table(t):
     total = t.js("app.state.T.total")
     rows = p.locator(".d tbody tr")
     check("찾은 것 모두: 한 쪽에 50줄", total > 1500 and rows.count() == 50 and f"{total:,}건" in p.inner_text("h1"), p.inner_text("h1"))
-    t.shot("4_table", "이전 쪽", "다음 쪽", "같은 값 묶기", "파일 살펴보기", "확인하고 실행하기")
-    p.click("button:has-text('다음 쪽')")
+    t.shot("4_table", "처음", "이전", "다음", "마지막", "같은 값 묶기", "파일 살펴보기", "확인하고 실행하기")
+    p.click("button:has-text('다음 ›')")
     t.wait("app.state.T.offset === 50")
-    second = p.inner_text("main")
+    second = p.inner_text("nav[aria-label='표 쪽']")
     n = {x["id"]: x["n"] for x in t.js("app.state.T.types")}
     p.click("[aria-label='항목으로 거르기'] button:has-text('외국인등록번호')")
     t.wait(f"app.state.T.total === {n['frn']}")
-    check("쪽을 넘기고, 항목으로 거르면 첫 쪽부터", "51~100번째" in second and t.js("app.state.T.offset") == 0 and "한꺼번에 답하기" in p.inner_text("main"), f"외국인등록번호 {n['frn']}건")
+    check("쪽을 넘기고, 항목으로 거르면 첫 쪽부터", ("\n2\n" in f"\n{second}\n" or f"2 / {-(-total // 50)}쪽" in second) and t.js("app.state.T.offset") == 0 and "한꺼번에 답하기" in p.inner_text("main"), f"외국인등록번호 {n['frn']}건")
     # 칸 너비 (D-208): 끌면 바뀌고, Home 이면 처음으로
     w = "[...document.querySelectorAll('.d thead th')].map((e) => Math.round(e.getBoundingClientRect().width))"
     w0 = t.js(w)
@@ -745,8 +777,12 @@ def run_plan(t, work, out):
         fh.write(f"추가 연락처 {mobile(900)}\n")
     other = os.path.join(out, "다른_폴더의_파일.txt")
     os.link(paths["함께 쓰는 메모.txt"], other)
+    p.fill("aside input[type=text][maxlength]", "화면 시험에서 지움")
     p.click(go)
     t.wait("app.state.scr === 'done' && app.state.result", 120)
+    hist = t.js("call('get_history')")
+    why = [h["action"] for h in hist if "화면 시험에서 지움" in h["detail"]]
+    check("실행할 때 적은 까닭이 지운 것과 보관한 것의 조치 이력에 남음", sorted(why) == ["encrypt", "encrypt", "wipe", "wipe"], why)
     left = {n: os.path.exists(x) for n, x in paths.items()}
     zips = [os.path.exists(paths[n][:-4] + "_암호화.zip") for n in ("명부 1.csv", "명부 2.csv")]
     text = p.inner_text("main")
@@ -823,16 +859,25 @@ def settings_and_help(t):
 def many_files(t, d):
     """파일 131개·검출 1,889건: 쪽 넘김, 늦게 온 답."""
     p = t.page
+    t.js("saveSettings({ file_groups: S.info.file_groups.map((x) => x.id).filter((x) => x !== 'image') })")
     t.scan([d])
     c = t.js("app.state.L.counts")
-    p.click("button:has-text('다음 100개')")
+    t.nav("마침과 보고서")
+    p.click(".nt button:has-text('끈 형식')")
+    off = p.inner_text("[role=dialog]")
+    t.shot("9c_facts", "닫기")
+    p.click("[role=dialog] button:has-text('닫기')")
+    check("설정에서 끈 형식의 파일은 검사하지 않았다고 알림", "끈 형식의 파일 1개" in off and "이미지 1개" in off, off.replace("\n", " / "))
+    t.js("saveSettings({ file_groups: null })")
+    t.list()
+    p.click("nav[aria-label='목록 쪽'] button:has-text('다음 ›')")
     t.wait("app.state.L.offset === 100")
-    mid = p.inner_text("nav[aria-label='목록 쪽']")
+    mid = t.js("[document.querySelector(\"nav[aria-label='목록 쪽'] [aria-current=page]\").textContent, app.state.L.offset + 1, app.state.L.offset + app.state.L.rows.length].join()")
     t.shot("9_many")
     p.select_option("select[aria-label='차례']", "many")
     t.wait("app.state.L.offset === 0 && app.state.L.rows[0].name === '01_고객명부.csv'")
     n = t.js("app.state.L.rows.map((x) => x.n)")
-    check("목록: 100개씩 넘기고, 차례를 바꾸면 첫 쪽부터", c["todo"] == 131 and c["found"] == 1889 and "101" in mid and "131" in mid and n == sorted(n, reverse=True), f"{mid.strip()} · {c['found']}건")
+    check("목록: 100개씩 넘기고, 차례를 바꾸면 첫 쪽부터", c["todo"] == 131 and c["found"] == 1889 and mid == "2,101,131" and n == sorted(n, reverse=True), f"{mid} · {c['found']}건")
     # 앞에 물은 것의 답이 늦게 와도 뒤에 고른 것을 덮지 않음 (D-217·D-225)
     late = t.js("""(async () => {
       const real = call, L = app.state.L.rows; let first = true;
@@ -844,7 +889,14 @@ def many_files(t, d):
     t.wait("app.state.scr === 'table'")
     t.js("app.turnTo(99999)")
     t.wait("app.state.T.offset === 1850")
-    check("표의 끝을 넘기면 마지막 쪽", "1,851~1,889번째" in p.inner_text("main") and p.is_disabled("button:has-text('다음 쪽')"))
+    pg = t.js("app.vTable(app.state).pg.list.map((x) => (x.gap ? '…' : x.n)).join(' ')")
+    check("표의 끝을 넘기면 마지막 쪽", t.js("app.state.T.rows.length") == 39 and p.is_disabled("button:has-text('다음 ›')") and p.is_disabled("button:has-text('마지막')"))
+    p.click("button:has-text('처음')")
+    t.wait("app.state.T.offset === 0")
+    t.js("app.turnTo(500)")
+    t.wait("app.state.T.offset === 500")
+    pg = pg, t.js("app.vTable(app.state).pg.list.map((x) => (x.gap ? '…' : x.n)).join(' ')")
+    check("쪽 번호: 번호 칸의 수가 늘 같음", pg == ("1 … 34 35 36 37 38", "1 … 10 11 12 … 38"), pg)
     p.click("[aria-label='항목으로 거르기'] button:has-text('민감정보(범죄경력)')")
     t.wait("app.state.T.total === 1")
     check("민감정보로 거르면 그것만 보임 (D-224)", t.js("app.state.T.rows[0].file") == "메모_099.txt")

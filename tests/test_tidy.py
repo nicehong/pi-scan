@@ -212,6 +212,54 @@ class AnswerTest(Base):
         self.ok(t.reopen(i))                                                   # 다시 정하기: 그 파일의 답도 모두 지운다
         self.assertEqual(self.said("의심.txt"), "--")
 
+    def test_many_files_at_once(self):
+        """고른 파일을 한꺼번에 ‘개인정보가 아닌 파일’로: 먼저 무엇이 들어 있는지 알리고, 모두 ‘아님’으로 답하고, 한 번에 되돌린다."""
+        self.w("명단.csv", self.people())
+        self.w("의심.txt", "문의 abcd12@example.kr\n다른 글\nqwer34@example.kr\n")
+        self.w("의심2.txt", "문의 zxcv56@example.kr\n")
+        t = self.start()
+        weak, all_ = [self.at("의심2.txt"), self.at("의심.txt"), self.at("의심.txt")], [f["index"] for f in self.sc.files]
+        a = t.about(weak)
+        self.assertEqual((a["files"], a["n"], a["firm"], a["firm_files"], a["list"]), (2, 3, 0, 0, [{"name": "의심.txt", "n": 2}, {"name": "의심2.txt", "n": 1}]))
+        a = t.about(all_)
+        self.assertEqual((a["files"], a["firm_files"], a["list"][0]["name"]), (3, 1, "명단.csv"))
+        self.assertGreaterEqual(a["firm"], 15)
+        before = [look(f) for f in self.sc.files]
+        r = self.ok(t.answer_files(weak, "no"))
+        self.assertEqual((r["n"], sorted(r["moved"]), t.counts()["fin"]), (3, ["의심.txt", "의심2.txt"], 2))
+        self.ok(t.undo())
+        self.assertEqual([look(f) for f in self.sc.files], before)
+
+    def test_other_files_with_the_same_value(self):
+        same = "담당 박서연 010-2345-6789\n"
+        self.w("가.txt", same)
+        self.w("나.txt", "담당 최지훈 010-4567-8901\n" + same + "다시 010-2345-6789\n")
+        self.w("다.txt", "담당 최지훈 010-4567-8901\n")
+        t = self.start()
+        i, s = self.at("가.txt"), next(k for k, x in enumerate(self.f("가.txt")["findings"]) if x["type_id"] == "mobile")
+        c = t.file(i, {"sel": [s]})["card"]
+        self.assertEqual((c["same"], c["n_others"], [(x["name"], x["n"]) for x in c["others"]]), ("다른 파일 1개", 1, [("나.txt", 2)]))
+        o = c["others"][0]
+        self.assertEqual((o["i"], self.sc.files[o["i"]]["findings"][o["s"]]["vh"]), (self.at("나.txt"), self.f("가.txt")["findings"][s]["vh"]))
+        c = t.file(o["i"], {"sel": [o["s"]]})["card"]
+        self.assertEqual(c["same"], "이 파일에 2곳 · 다른 파일 1개")
+
+    def test_what_kind_of_file(self):
+        self.w("의심.txt", "문의 abcd12@example.kr\n" + "가" * 1024)
+        t = self.start()
+        d = t.file(self.at("의심.txt"), {})
+        self.assertEqual((d["kind"], d["size"]), ("텍스트", "3KB"))
+        self.assertEqual([T.size_text(n) for n in (0, 1023, 1024, 1536 * 1024, 5 * 1024 ** 3)], ["0바이트", "1,023바이트", "1KB", "1.5MB", "5.0GB"])
+
+    def test_cut_archive_says_how_much_is_shown(self):
+        """안의 문서마다 앞쪽만 적은 압축은 건수를 모두 센 것임을 알린다."""
+        self.zip("모음.zip", {f"{n}.csv": "번호,연락처\n" + "".join(f"{i},010-4567-{1000 + i}\n" for i in range(150)) for n in "가나"})
+        t = self.start(max_findings_per_file=100)
+        i = self.at("모음.zip")
+        self.assertEqual((self.f("모음.zip")["truncated"], self.f("모음.zip")["total"]), (True, 300))
+        note = next(x for x in t.file(i, {})["notes"] if "앞쪽" in x["t"])
+        self.assertEqual(note["t"], "안의 파일 2개는 찾은 것이 많아 앞쪽 100건씩만 적었습니다")
+
     def test_questions_go_on_within_the_group(self):
         """의심만 있는 파일은 묻는 것부터. 답하면 같은 묶음의 다음 것으로, 다 답하면 물음이 끝난다."""
         self.w("의심.txt", "문의 abcd12@example.kr\n다른 글\nqwer34@example.kr\n")
@@ -481,7 +529,7 @@ class RunTest(Base):
         row = next(x for x in d["rows"] if x["name"] == "다.csv")
         self.assertEqual(row["what"], "암호를 걸어 보관 · 다_암호화.zip")
         self.assertIn("주민등록번호", row["had"])
-        self.assertIn("보존 기간", A.history()[-1]["detail"])
+        self.assertEqual([x["action"] for x in A.history() if x["detail"].endswith("보존 기간")], ["wipe", "wipe", "encrypt"])       # 적은 까닭은 지운 파일에도 남는다
 
     def test_unread_file_can_be_deleted(self):
         """읽지 못한 파일을 지우면 끝낸 파일로 가고, 읽지 못한 파일 칸에 남지 않는다."""
@@ -493,6 +541,46 @@ class RunTest(Base):
         self.assertEqual(self.finish_run()["ok"], 1)
         self.assertEqual((t.files("unread")["rows"], t.counts()["unread"], t.counts()["unread_set"]), ([], 0, 0))
         self.assertEqual([(x["name"], x["ran"]) for x in t.files("fin")["rows"]], [("깨짐.docx", True)])
+
+    def test_only_doubtful_files_are_told_first(self):
+        """‘의심’만 나온 파일은 실행하기 전에 먼저 알린다. 하나라도 맞다고 답했으면 알리지 않는다 (D-212)."""
+        self.w("명단.csv", self.people())
+        self.w("의심.txt", "문의 abcd12@example.kr\n다른 글\nqwer34@example.kr\n")
+        t = self.start()
+        self.plan(**{"del": ["명단.csv", "의심.txt"]})
+        self.assertEqual([(x["name"], x["doubt"]) for x in t.run_info()["del"]], [("명단.csv", False), ("의심.txt", True)])
+        self.assertEqual([x["t"] for x in t.run_notes()], ["의심.txt 파일에서는 ‘의심’만 나왔습니다."])
+        self.ok(t.answer_file(self.at("의심.txt"), {"items": [0]}, "ok"))
+        self.assertEqual(t.run_notes(), [])
+
+    def test_progress_and_time_left(self):
+        """진행 막대는 파일의 크기와 할 일의 양으로 재고, 단계는 쉬운 말로 알리고, 남은 시간을 어림한다."""
+        for n, k in (("작음.csv", 3), ("큼.csv", 9000), ("보관.csv", 3000)):
+            self.w(n, self.people(k))
+        t = self.start()
+        self.plan(**{"del": ["작음.csv", "큼.csv"], "lock": ["보관.csv"]})
+        seen, wipe, lock = [], A.wipe_file, A.encrypt_files
+
+        def note():
+            s = t.run_status()
+            seen.append((s["name"], s["stage"], s["frac"], s["wait"]))
+
+        def half_way(path, on_bytes=None, **k):
+            t.job["at"] = time.monotonic() - 10                                      # 10초 동안 한 것으로 본다
+            on_bytes(os.path.getsize(path) // 2)
+            note()
+            return wipe(path, on_bytes=on_bytes, **k)
+
+        def told(paths, password, bundle, reason, progress=None, **k):
+            return lock(paths, password, bundle, reason, progress=lambda info: (progress(info), note()), **k)
+        with mock.patch.object(A, "wipe_file", half_way), mock.patch.object(A, "encrypt_files", told):
+            self.ok(t.run_start(t.run_info()["sig"], True, True, PW))
+            self.assertEqual(self.finish_run()["ok"], 3)
+        self.assertEqual([x[2] for x in seen], sorted(x[2] for x in seen))             # 막대는 뒤로 가지 않는다
+        name, stage, frac, wait = next(x for x in seen if x[0] == "큼.csv")
+        self.assertEqual((stage, .2 < frac < .7, abs(wait - 10 * (1 - frac) / frac) <= 1), ("덮어쓰고 지우는 중", True, True))
+        self.assertLessEqual({"암호를 걸어 압축하는 중", "압축 파일을 열어 내용을 확인하는 중"}, {x[1] for x in seen if x[0] == "보관.csv"})
+        self.assertEqual((t.run_status()["k"], t.run_status()["frac"]), (3, 1.0))
 
     def test_changed_failed_and_shared(self):
         a, b, c = (self.w(n, self.people(k)) for k, n in enumerate(("바뀜.csv", "연결.csv", "막힘.csv"), 3))

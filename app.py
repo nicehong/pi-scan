@@ -787,7 +787,7 @@ class Api:
         return {"ok": True, "path": out}
 
     # ---------------------------------------------------------------- 정리하는 흐름 (D-258)
-    _TIDY = frozenset(("counts", "files", "ids", "hard", "file", "answer_file", "answer_row", "answer_table", "decide", "finish", "reopen", "unsay", "undo", "refresh", "check",
+    _TIDY = frozenset(("counts", "files", "ids", "hard", "file", "about", "answer_file", "answer_files", "answer_row", "answer_table", "decide", "finish", "reopen", "unsay", "undo", "refresh", "check",
                        "recheck", "table", "row", "run_info", "run_notes", "run_start", "run_status", "run_stop", "done"))
 
     def tidy(self, what, *args):
@@ -853,7 +853,7 @@ class Api:
             done = {}
             try:
                 if gone:
-                    done = (A.wipe_file if action == "wipe" else A.recycle_file)(path, seen=seen[i])
+                    done = (A.wipe_file if action == "wipe" else A.recycle_file)(path, seen=seen[i], reason=reason)
                     self._mark_removed(i, path, gone.format(t=time.strftime("%H:%M")))
                 elif action in ("keep", "false_positive"):
                     A.mark_file(path, action, reason, seen=seen[i])

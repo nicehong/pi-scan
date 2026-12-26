@@ -57,6 +57,7 @@ class Main extends View {
   constructor() {
     super();
     this.no = {};                                     // 부른 일마다 차례 번호: 늦게 온 답이 새 답을 덮지 않게
+    this.marks = {};                                  // 되돌릴 것마다 그때 고른 것 (undone)
     this.setRoot = (el) => { this.root = el; };
     this.state = {
       scr: "start", has: false, sum: null, msg: "", again: false, undo: null, box: "", opt: "", text: "",
@@ -69,6 +70,7 @@ class Main extends View {
   blank() {
     return { tab: "todo", sort: "risk", q: "", dir: "", from: 0, multi: false, pick: {}, L: null, f: -1, F: null, T: null, shown: null, ...(this.blankFile ? this.blankFile() : {}), ...(this.blankTable ? this.blankTable() : {}), ...(this.blankRun ? this.blankRun() : {}) };
   }
+  anew() { this.lastCounts = null; this.marks = {}; }
   componentDidMount() {
     window.addEventListener("blur", () => this.cover());
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.cover(); });
@@ -129,14 +131,23 @@ class Main extends View {
   tell(msg) { this.setState({ msg, again: true }); }
   // 답하거나 정한 뒤: 아래 막대에 알리고 화면을 새로 받는다. toggle 이면 같은 단추로 취소할 수 있으므로 [되돌리기]를 보이지 않는다
   async after(r, msg, toggle, x) {
-    const scr = this.state.scr, d = await this.data(scr, x || {});
+    const { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope } = this.state;
+    if (r.undo && r.id === undefined && !this.marks[r.undo.id]) this.marks[r.undo.id] = { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope };      // 되돌릴 때 고른 것까지 돌려놓게 적어 둔다
+    const d = await this.data(scr, x || {});
     this.setState({ msg, again: !!toggle, undo: r.undo || null, ...x, ...(this.state.scr === scr ? d : {}) });
   }
   async undo() {
     if (this.state.on && !this.state.undo) return;
     const r = await this.ask("tidy", "undo"); if (!r) return;
     this.hide();
-    await this.after(r, `되돌렸습니다: ${r.label}`, true, this.undone ? this.undone(r) : {});
+    await this.after(r, `되돌렸습니다: ${r.label}`, true, this.undone(this.marks[r.id]));
+  }
+  // 되돌리면 답한 것과 정한 것뿐 아니라 그때 고른 것과 [여러 개 고르기]까지 돌아온다. 그사이 다른 화면으로 옮겼으면 고른 것만 푼다
+  undone(w) {
+    const s = this.state, here = !!w && w.scr === s.scr;
+    if (s.scr === "file") return here && w.f === s.f ? { sel: w.sel, pin: w.pin, many: w.many, ask: w.ask } : { sel: [], ask: "", many: false };
+    if (s.scr === "table") return here && w.cur ? { cur: w.cur, scope: w.scope } : {};
+    return here && w.multi && w.tab === s.tab ? { multi: true, pick: w.pick } : {};
   }
 
   // ---------------------------------------------------------------- 원래 값 (15초 동안만, D-230)
@@ -174,6 +185,15 @@ class Main extends View {
   shut() { this.setState({ box: "", opt: "", text: "" }); }
 
   // ---------------------------------------------------------------- 화면 자료
+  // 쪽 번호: 처음 · 이전 · 1 … 4 5 6 … 23 · 다음 · 마지막 (사용자 결정 2026-12-02). 번호 칸의 수가 늘 같아서, 넘기는 동안 [다음]의 자리가 움직이지 않는다
+  pages(offset, size, total, go) {
+    const last = Math.ceil(total / size), cur = Math.floor(offset / size) + 1; if (last < 2) return null;
+    const a = last < 8 ? [1, last] : cur < 5 ? [1, 5] : cur > last - 4 ? [last - 4, last] : [cur - 1, cur + 1], L = [], to = (n) => () => go((n - 1) * size);
+    for (let n = a[0]; n <= a[1]; n++) L.push(n);
+    if (a[0] > 1) L.unshift(1, 0);
+    if (a[1] < last) L.push(-1, last);
+    return { list: L.map((n) => ({ key: n, gap: n < 1, no: n > 0, n: N(n), name: `${N(n)}쪽`, cur: n === cur ? "page" : "false", go: to(n) })), text: `${N(cur)} / ${N(last)}쪽`, top: cur === 1, end: cur === last, first: to(1), prev: to(cur - 1), next: to(cur + 1), last: to(last) };
+  }
   renderVals() {
     const s = this.state, is = {};
     ["start", "file", "table", "run", "done"].forEach((k) => { is[k] = s.scr === k; });
@@ -284,21 +304,21 @@ class Main extends View {
     toast(r.missing ? `지난번에 검사한 곳 가운데 ${r.missing}곳은 찾을 수 없어 빼고 검사합니다.` : "읽은 파일은 건너뛰고 나머지를 검사합니다.", 5000);
   }
   began() {
-    this.lastCounts = null; this.order = []; this.seenAt = 0; this.cost = 0; this.lastDone = -1; this.flips = 0;
+    this.anew(); this.order = []; this.seenAt = 0; this.cost = 0; this.lastDone = -1; this.flips = 0;
     this.setState({ ...this.blank(), scr: "list", has: true, on: true, paused: false, stopping: false, p: null, calm: 0, sum: null, msg: "", undo: null, box: "", opt: "" });
     this.load();
     if (!window.pywebview) { clearInterval(this.poll); this.poll = setInterval(pollEvents, 250); }
   }
   async openLast(quiet) {
     const r = await this.ask("open_last_result"); if (!r) return false;
-    this.lastCounts = null;
+    this.anew();
     this.setState({ ...this.blank(), has: true, sum: r.summary, msg: "", undo: null });
     if (!quiet) await this.go(S.settings.last_view === "table" ? "table" : "list", { tab: "todo" });
     return true;
   }
   async forget() {
     const r = await this.ask("forget_last_result"); if (!r) return;
-    this.lastCounts = null;
+    this.anew();
     this.setState({ ...this.blank(), scr: "start", has: false, sum: null, last: null, msg: "", undo: null, box: "", targets: [], same: false });
     toast("지난 결과를 지웠습니다.");
   }

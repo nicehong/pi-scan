@@ -30,12 +30,14 @@ TABLE = 50         # 표의 한 쪽
 LIST = 100         # 목록의 한 쪽
 SHOW = 200         # 실행 화면에 줄로 보여 줄 파일 수
 FACTS = 300        # 알림 창 하나에 적는 줄 수
+SAME = 100         # 같은 값이 있는 다른 파일로 보여 줄 수
 VIEW_ROWS = 300_000                             # 묶음을 기억해 둘 줄 수의 합
 WAY = {"del": "지우기", "lock": "암호 보관"}
 DID = {"wipe": "완전 삭제", "recycle": "휴지통으로 보냄", "encrypt": "암호를 걸어 보관", "fix": "직접 고친 뒤 다시 검사", "gone": "직접 지움",
        "keep": "그대로 두기", "seen": "직접 확인함", "fp": "개인정보가 아닌 파일"}
 RAN = ("wipe", "recycle", "encrypt", "fix", "gone")        # 파일이 바뀐 것 — 되돌릴 수 없다
 WORD = {"ok": "ok", "no": "fp", "": ""}          # 화면의 답 → 답 기록의 말
+DOING = {"compress": "암호를 걸어 압축하는 중", "verify": "압축 파일을 열어 내용을 확인하는 중", "wipe": "원본을 지우는 중", "done": "마무리하는 중"}
 BUSY = {"error": "실행이 끝난 뒤 할 수 있습니다."}
 SCANNING = {"error": "검사가 끝난 뒤 할 수 있습니다."}
 
@@ -48,6 +50,10 @@ def day_text(ts) -> str:
 def ago_text(ts, now=None) -> str:
     n = (dt.date.fromtimestamp(now or time.time()) - dt.date.fromtimestamp(ts)).days
     return "오늘" if n < 1 else "어제" if n == 1 else f"{n}일 전" if n < 31 else f"{n // 30}달 전" if n < 365 else f"{n // 365}년 전"
+
+
+def size_text(n) -> str:
+    return f"{n:,}바이트" if n < 1024 else f"{n / 1024:,.0f}KB" if n < 1024 ** 2 else f"{n / 1024 ** 2:,.1f}MB" if n < 1024 ** 3 else f"{n / 1024 ** 3:,.1f}GB"
 
 
 def _when() -> str:
@@ -307,7 +313,7 @@ class Tidy:
         if sel:
             offset = int(v.place(sel[0])[0].key) // R.PAGE * R.PAGE
         grades = Counter(x["grade"] for x in rows)
-        d = dict(self._base(f), place=at, n=f["total"] + f.get("fp_count", 0), listed=len(rows), docs=f.get("docs") or 0, hit=v.docs, only=only,
+        d = dict(self._base(f), kind=f.get("format") or "", size=size_text(f.get("size") or 0), place=at, n=f["total"] + f.get("fp_count", 0), listed=len(rows), docs=f.get("docs") or 0, hit=v.docs, only=only,
                  grades=[{"g": g, "n": grades[g]} for g in ("sure", "likely", "suspect") if grades[g]], left=sum(1 for x in rows if x["grade"] == "suspect" and not R.said(x)),
                  firm=sum(1 for x in rows if x["grade"] != "suspect" and R.said(x) != "no"),
                  pos=n, of=of, prev=prev, next=nx, groups=v.rows_view(rows, opened, q.get("show"), offset, sel), n_groups=len(v.groups), offset=offset,
@@ -327,20 +333,21 @@ class Tidy:
             s = sel[0]
             c["law"] = type_basis(c["tid"])
             here, others = self._same(f, rows[s])
-            names = ", ".join(f"{self.sc.files[j]['name']} {n}건" for j, n in others[:3]) + (" 등" if len(others) > 3 else "")
-            c["same"] = " · ".join(([f"이 파일에 {here:,}곳"] if here > 1 else []) + ([f"다른 파일 {len(others):,}개 ({names})"] if others else []))
+            c["same"] = " · ".join(([f"이 파일에 {here:,}곳"] if here > 1 else []) + ([f"다른 파일 {len(others):,}개"] if others else []))
+            c["others"] = [{"i": j, "s": k, "name": self.sc.files[j]["name"], "path": self.sc.files[j]["path"], "n": n} for j, n, k in others[:SAME]]
+            c["n_others"] = len(others)
         return c
 
     def _same(self, f, x) -> tuple:
-        """같은 값이 (이 파일에 몇 곳, [(다른 파일 번호, 건수)…]). 값 지문에는 항목도 들어 있다."""
+        """같은 값이 (이 파일에 몇 곳, [(다른 파일 번호, 건수, 그 파일의 첫 검출 번호)…]). 값 지문에는 항목도 들어 있다."""
         v, k, here, others = x.vh, gkey(x), 0, []
         for g in list(self.sc.files):
             rows = self.sc._compact_findings(g)
-            n = sum(1 for y in rows if y.vh == v) if v else sum(1 for y in rows if gkey(y) == k)
+            hit = [j for j, y in enumerate(rows) if (y.vh == v if v else gkey(y) == k)]
             if g["index"] == f["index"]:
-                here = n
-            elif n:
-                others.append((g["index"], n))
+                here = len(hit)
+            elif hit:
+                others.append((g["index"], len(hit), hit[0]))
         return here, others
 
     @staticmethod
@@ -372,7 +379,9 @@ class Tidy:
         if f.get("sensitive"):
             add("민감정보가 함께 있습니다: " + ", ".join(f["sensitive"]), ["건강·사상 같은 정보가 개인을 알아볼 수 있는 정보와 같은 곳에 있습니다. 접근 권한을 최소로 해 주세요."])
         if f.get("truncated"):
-            add(f"찾은 것이 많아 앞쪽 {len(f['findings']):,}건만 적었습니다", ["건수는 모두 센 것입니다. 나눠서 검사하면 나머지도 볼 수 있습니다."])
+            cap = re.search(r"앞쪽 ([\d,]+)건씩", f.get("message") or "")          # 안의 문서마다 앞쪽만 적은 압축 (D-215)
+            add(f"안의 파일 {f.get('cut_files') or 1:,}개는 찾은 것이 많아 앞쪽 {cap[1]}건씩만 적었습니다" if cap else f"찾은 것이 많아 앞쪽 {len(f['findings']):,}건만 적었습니다",
+                ["건수는 모두 센 것입니다. 파일을 나눠 검사하면 나머지도 볼 수 있습니다."])
         if f.get("zip_skipped"):
             L = f["zip_skipped"]
             add(f"{'메일' if f.get('ext') in MAIL_EXT else '압축'} 안에서 검사하지 못한 파일 {len(L):,}개", [f"{x['name']} — {x['reason']}" for x in L[:300]] + ([f"그 밖에 {len(L) - 300:,}개"] if len(L) > 300 else []), True)
@@ -400,6 +409,17 @@ class Tidy:
             seqs = [s for a in what.get("items") or () for s in v.place(int(a))[0].items[v.place(int(a))[1]][1]]
         return self._answer([(f["index"], seqs)], verdict, reason=reason)
 
+    def about(self, indices) -> dict:
+        """고른 파일을 한꺼번에 ‘개인정보가 아닌 파일’로 표시하기 전에 알릴 것: 찾은 것이 많은 파일부터 이름과 건수, 그 가운데 ‘확실’·‘가능성 높음’인 것의 수."""
+        L = sorted(self._pick(indices), key=lambda f: (-len(f["findings"]), f["name"]))
+        firm = {f["index"]: sum(1 for x in self.sc._compact_findings(f) if x.grade != "suspect" and not is_fp(x)) for f in L}
+        return {"n": sum(len(f["findings"]) for f in L), "firm": sum(firm.values()), "firm_files": sum(1 for n in firm.values() if n), "files": len(L),
+                "list": [{"name": f["name"], "n": len(f["findings"])} for f in L[:8]]}
+
+    def answer_files(self, indices, verdict: str) -> dict:
+        """고른 파일들에서 찾은 것 모두에 답한다."""
+        return self._answer([(f["index"], range(len(f["findings"]))) for f in self._pick(indices)], verdict)
+
     def answer_row(self, i: int, s: int, verdict: str, scope: str = "one", grouped: bool = False) -> dict:
         """표에서 고른 줄에 한 답. scope: one 이 한 건 / col 같은 열 / doc 이 파일의 같은 값 / every 모든 파일의 같은 값 / kind 이 파일의 같은 항목."""
         f = self.sc.files[int(i)]
@@ -407,7 +427,7 @@ class Tidy:
         parts = [(f["index"], self._reach(f, int(s), scope))]
         if scope == "every" and not verdict:                    # 답을 지우는 것은 파일마다
             k = gkey(f["findings"][int(s)])
-            parts += [(j, [n for n, y in enumerate(self.sc.files[j]["findings"]) if gkey(y) == k]) for j, _ in self._same(f, f["findings"][int(s)])[1]]
+            parts += [(j, [n for n, y in enumerate(self.sc.files[j]["findings"]) if gkey(y) == k]) for j, *_ in self._same(f, f["findings"][int(s)])[1]]
         refs = self._cells[1]["refs"] if len(self._cells) > 1 else []          # 답하기 전에 보고 있던 표의 차례
         out = self._answer(parts, verdict, scope)
         if out.get("ok") and verdict:
@@ -593,7 +613,7 @@ class Tidy:
 
     # ------------------------------------------------------------ 파일을 어떻게 할지 정하기 (파일은 실행할 때만 바뀜)
     def _pick(self, indices) -> list:
-        return [self.sc.files[int(i)] for i in indices or () if 0 <= int(i) < len(self.sc.files)]
+        return [self.sc.files[i] for i in dict.fromkeys(map(int, indices or ())) if 0 <= i < len(self.sc.files)]
 
     def _who(self, L) -> str:
         return f"{L[0]['name']} 파일" if len(L) == 1 else f"파일 {len(L):,}개"
@@ -943,7 +963,7 @@ class Tidy:
         here, others = self._same(f, x)
         col = col_key(x["location"])
         scopes = [("one", "이 한 건에만", 1), ("col", "이 문서의 같은 열" if col else "이 문서의 같은 항목", len(self._reach(f, int(s), "col"))),
-                  ("doc", "이 파일의 같은 값", here), ("every", "모든 파일의 같은 값", here + sum(n for _, n in others)),
+                  ("doc", "이 파일의 같은 값", here), ("every", "모든 파일의 같은 값", here + sum(n for _, n, _ in others)),
                   ("kind", "이 파일의 같은 항목", len(self._reach(f, int(s), "kind")))]
         return {"i": f["index"], "s": int(s), "file": f["name"], "at": x["location"], "t": x["masked"], "type": x["type_name"], "why": " · ".join(x["evidence"]),
                 "law": type_basis(x["type_id"]), "a": R.said(x), "scopes": [{"v": v, "name": n if not k else f"{n} {c:,}건"} for k, (v, n, c) in enumerate(scopes) if not k or c > 1]}
@@ -969,11 +989,16 @@ class Tidy:
 
     def _run_row(self, f) -> dict:
         un, docs = R.place(f) == "unread" and not f["total"], f.get("docs") or 0
-        return dict(self._base(f), had="알 수 없음" if un else R.contents_short(f["counts"]), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0,
+        return dict(self._base(f), had="알 수 없음" if un else R.contents_short(f["counts"]), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
                     zipname=os.path.splitext(f["name"])[0] + "_암호화.zip")
 
+    @staticmethod
+    def _doubt(f) -> bool:
+        """‘의심’만 나왔고 아직 맞다고 답한 것이 없는 파일 (D-212)"""
+        return f["status"] == "need_check" and f["total"] > 0
+
     def run_notes(self) -> list:
-        """누르기 전에 알릴 것: 저장 장치, 연결 폴더, 조각, 내용을 함께 쓰는 파일. 저장 장치를 물어보느라 오래 걸릴 수 있어 따로 부른다."""
+        """누르기 전에 알릴 것: ‘의심’만 나온 파일, 저장 장치, 연결 폴더, 조각, 내용을 함께 쓰는 파일. 저장 장치를 물어보느라 오래 걸릴 수 있어 따로 부른다."""
         L = self._planned()
         kinds, memo, cache = {}, {}, {}
         for f in L[:5000]:
@@ -982,6 +1007,10 @@ class Tidy:
                 cache[d] = A.disk_kind(A.real_place(f["path"], memo) or f["path"])
             kinds[f["index"]] = cache[d]
         out = []
+        weak = [f for f in L if self._doubt(f)]
+        if weak:
+            out.append({"t": f"{weak[0]['name']} 파일에서는 ‘의심’만 나왔습니다." if len(weak) == 1 else f"파일 {len(weak):,}개에서는 ‘의심’만 나왔습니다.",
+                        "more": "개인정보가 아닐 수 있습니다. 아직 확인하지 않았으면 [빼기]를 누르고 먼저 살펴봐 주세요."})
         ssd, net = ([f for f in L if kinds.get(f["index"]) == k] for k in ("ssd", "network"))
         if ssd:
             who = {"del": "지울 파일", "lock": "보관할 파일"}
@@ -1019,8 +1048,10 @@ class Tidy:
             msg = msg or A.check_password(password or "")
             if msg:
                 return {"error": msg}
+        # 막대에서 파일마다 차지하는 몫: 덮어쓰기는 크기의 3배, 보관은 4배(압축·확인·원본 확인·지우기)를 읽고 쓴다. 작은 파일도 여닫는 시간이 든다
+        work = {f["index"]: 200_000 + (f["size"] or 0) * (4 if f["plan"] == "lock" else 3 if wipe else 0) for f in L}
         self.job = {"running": True, "stop": threading.Event(), "lock": threading.Lock(), "phase": "work", "total": len(L), "res": {}, "now": None, "stage": "",
-                    "part": 0.0, "result": None, "shown": [f["index"] for w in ("del", "lock") for f in [f for f in L if f["plan"] == w][:SHOW]]}
+                    "part": 0.0, "work": work, "pack": set() if each else {f["index"] for f in locks}, "at": time.monotonic(), "result": None, "shown": [f["index"] for w in ("del", "lock") for f in [f for f in L if f["plan"] == w][:SHOW]]}
         th = self.job["thread"] = threading.Thread(target=self._run, args=(self.job, dels, locks, bool(wipe), bool(each), password, reason), daemon=True, name="pi-scan-run")
         th.start()
         return {"ok": True, "total": len(L)}
@@ -1052,7 +1083,8 @@ class Tidy:
 
     def _done_one(self, job, f, s: str, error: str = ""):
         job["res"][f["index"]] = {"i": f["index"], "name": f["name"], "path": f["path"], "s": s, **({"error": error} if error else {})}
-        job["part"] = 0.0
+        if f["index"] not in job["pack"]:                      # 하나로 묶을 때는 묶음 전체의 진행이라 파일 하나가 끝나도 그대로 둔다
+            job["part"] = 0.0
         if s == "chg":                                         # 검사한 뒤 바뀐 파일: 지금 내용을 보고 다시 정하게 정한 것을 푼다
             self.sc.patch(f["index"], plan=None)
 
@@ -1064,13 +1096,13 @@ class Tidy:
         for f in files:
             if job["stop"].is_set():
                 break
-            job["now"], job["stage"], job["part"] = f["index"], "덮어쓴 뒤 지우기" if wipe else "휴지통으로 보내기", 0.0
+            job["now"], job["stage"], job["part"] = f["index"], "덮어쓰고 지우는 중" if wipe else "휴지통으로 보내는 중", 0.0
             size, seen = max(1, f["size"] or 0), A.scan_mark(f)
 
             def on_bytes(n):
                 job["part"] = min(1.0, job["part"] + n / size)
             try:
-                r = A.wipe_file(f["path"], on_bytes=on_bytes, seen=seen) if wipe else A.recycle_file(f["path"], seen=seen)
+                r = A.wipe_file(f["path"], on_bytes=on_bytes, seen=seen, reason=reason) if wipe else A.recycle_file(f["path"], seen=seen, reason=reason)
             except A.ScannedChanged as e:
                 A.log_action(did, f["path"], "보류", str(e))
                 self._done_one(job, f, "chg", str(e))
@@ -1107,7 +1139,7 @@ class Tidy:
             f = by.get(info["path"])
             if f and f["index"] != job["now"]:
                 job["now"], first["done"] = f["index"], info["done"]
-            job["stage"] = info["stage_label"]
+            job["stage"] = DOING.get(info["stage"], "")
             job["part"] = min(1.0, (info["done"] - first["done"]) / (4 * max(1, (f or {}).get("size") or 1))) if each else info["done"] / max(1, info["total"])
 
         def enter():
@@ -1164,9 +1196,13 @@ class Tidy:
         if not job:
             return {"running": False}
         res = dict(job["res"])
-        now = job["now"]
+        now, part, work, pack = job["now"], job["part"], job["work"], job["pack"]
+        done = sum(n for i, n in work.items() if i in res and i not in pack)
+        done += part * (sum(work[i] for i in pack) if now in pack else 0 if now is None or now in res else work[now])
+        frac, spent = min(1.0, done / max(1, sum(work.values()))), time.monotonic() - job["at"]
         d = {"running": job["running"], "stopping": job["stop"].is_set() and job["running"], "total": job["total"], "k": len(res),
-             "now": now, "name": self.sc.files[now]["name"] if now is not None else "", "stage": job["stage"], "part": round(job["part"], 3),
+             "now": now, "name": self.sc.files[now]["name"] if now is not None else "", "stage": job["stage"], "part": round(part, 3),
+             "frac": round(frac, 4), "wait": round(spent * (1 - frac) / frac) if frac > .02 and spent > 2 else 0,          # 남은 시간(초). 아직 어림할 수 없으면 0
              "res": {str(i): res[i]["s"] for i in job["shown"] if i in res}}
         if not job["running"]:
             d["result"] = job["result"]

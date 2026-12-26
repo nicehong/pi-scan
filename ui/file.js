@@ -27,7 +27,6 @@ Object.assign(Main.prototype, {
   step(by) { const r = this.state.F, to = by > 0 ? r.next : r.prev; return to === null || to === undefined ? this.go("list", { tab: "todo" }) : this.enter(to); },
   // 정하거나 끝내면 고른 것을 푼다
   settled() { return { sel: [], ask: "", fix: false, many: false }; },
-  undone() { return this.state.scr === "file" ? { sel: [], ask: "", many: false } : {}; },
   shutLook() { this.hide(); return this.peek({ sel: [], ask: "" }); },
   // 고른 값이 칸 밖에 있으면 보이는 곳까지만 옮긴다
   keepSeen() {
@@ -96,7 +95,7 @@ Object.assign(Main.prototype, {
     const two = [...(canLock() ? [["lock", "암호 보관", "계속 쓸 파일 — 암호 보관", "암호 압축 파일로 바꾸고 원본은 지웁니다.", "비밀번호는 실행할 때 정합니다.", `실행하면 ${r.name.replace(/\.[^.]+$/, "")}_암호화.zip 파일로 바뀝니다.`]] : []),
       ["del", "지우기", "다 쓴 파일 — 지우기", zip ? `안의 문서 ${N(zip)}개가 모두 지워집니다.` : "실행하면 되돌릴 수 없습니다.", zip ? `개인정보가 나온 것은 ${N(r.hit)}개입니다.` : "지우기 전에 한 번 더 확인합니다.", zip ? `실행하면 문서 ${N(zip)}개가 모두 지워집니다.` : "실행하면 이 파일이 지워집니다."]]
       .map((a) => { const on = w === a[0], set = WAY[a[0]][1]; return { key: a[0], short: a[1], on, say: on ? set : a[1], name: on ? `${a[2].split(" — ")[0]} — ${set}` : a[2], sub: on ? again : a[3], more: on ? a[5] : a[4], pick: () => this.decide([r.i], on ? "" : a[0]) }; });
-    const three = [["keep", "그대로 두기", "까닭을 적어 둡니다.", r.hard ? "암호화해야 하는 정보가 있습니다." : "파일은 바뀌지 않습니다.", () => this.setState({ box: "keep", text: "", pick: {}, hard: r.hard })],
+    const three = [["keep", "그대로 두기", "까닭을 적어 둡니다.", r.hard ? "암호화할 정보가 있습니다." : "파일은 바뀌지 않습니다.", () => this.setState({ box: "keep", text: "", pick: {}, hard: r.hard })],
       ["none", "개인정보가 아닌 파일로 표시", "찾은 것이 모두 개인정보가 아닐 때.", "", () => (r.firm || r.unseen_total ? this.setState({ box: "none" }) : this.answer({ all: true }, "no"))],
       ["fix", "직접 고친 뒤 다시 검사", "개인정보만 직접 지우거나 가릴 때.", "", () => { this.hide(); this.peek({ fix: true, sel: [], ask: "", many: false }); }]].map((a) => ({ key: a[0], short: a[1], name: a[1], sub: a[2], more: a[3], pick: a[4] }));
     [...two, ...three].forEach((a, i) => { a.k = a.on ? "✓" : String(i + 1); });
@@ -123,19 +122,19 @@ Object.assign(Main.prototype, {
   // ---------------------------------------------------------------- 화면 자료
   vFile(s) {
     const r = s.F, end = r.end, eye = s.shown && s.shown.f === r.i ? s.shown.i : -1, only = r.only, c = !s.fix && r.card && r.card.n ? r.card : null, [two, three] = this.ways(r), last = r.next === null || r.next === undefined, spot = !(end && end.gone);
-    const pages = Math.ceil(r.n_groups / 100), turn = (by) => () => { this.hide(); this.peek({ at: r.offset + by, sel: [], ask: "" }).then(() => { const p = this.root.querySelector(".fs"); if (p) p.scrollTop = 0; }); };
+    const turn = (at) => { this.hide(); return this.peek({ at, sel: [], ask: "" }).then(() => { const p = this.root.querySelector(".fs"); if (p) p.scrollTop = 0; }); };
     const steps = r.docs ? ["위의 [파일 열기]를 눌러 압축을 풉니다.", `왼쪽에 적힌 문서 ${N(r.hit)}개에서 개인정보를 지우거나 가립니다. 줄을 누르면 자세한 위치가 나옵니다.`, "같은 이름으로 다시 압축해 제자리에 둡니다.", "아래 단추를 눌러 다시 검사합니다."]
       : ["위의 [파일 열기]를 누릅니다.", "왼쪽에 적힌 곳을 찾아 개인정보를 지우거나 가립니다. 줄을 누르면 자세한 위치가 나옵니다.", "저장하고 닫습니다.", "아래 단추를 눌러 다시 검사합니다."];
     const notes = (r.notes || []).map((x) => ({ key: x.t, t: x.t, warn: !!x.warn, go: x.more.length ? () => this.setState({ box: "note", note: x }) : null, flat: !x.more.length }));
     if (r.stale) notes.push({ key: "stale", t: "답을 모두 적용하려면 이 파일을 다시 읽어야 합니다", warn: true, go: () => this.again([r.i]) });
     return {
-      name: r.name, at: r.at + (r.docs ? ` · 압축 파일 · 문서 ${N(r.docs)}개 중 ${N(r.hit)}개에서 ${N(r.n)}건` : ""), day: r.day ? ` · ${r.day}에 마지막으로 고침` : "", tip: r.path, lost: !spot, openFile: () => this.ask("open_file", r.path), openDir: () => this.ask("open_folder", r.path),
+      name: r.name, at: r.at + (r.docs ? ` · 압축 파일 · 문서 ${N(r.docs)}개 중 ${N(r.hit)}개에서 ${N(r.n)}건` : ""), day: `${r.docs || !r.kind ? "" : ` · ${r.kind}`} · ${r.size}${r.day ? ` · ${r.day}에 마지막으로 고침` : ""}`, tip: r.path, lost: !spot, openFile: () => this.ask("open_file", r.path), openDir: () => this.ask("open_folder", r.path),
       leave: () => this.leave(), leaveName: s.up === "table" ? "‹ 표" : "‹ 목록", pos: r.pos ? `${N(r.of)}개 중 ${N(r.pos)}번째` : r.place === "unread" ? "읽지 못한 파일" : "끝낸 파일", noPrev: r.prev === null || r.prev === undefined, noNext: last, prev: () => this.step(-1), next: () => this.step(1), go: () => this.step(1),
       count: `찾은 것 ${N(r.n)}건`, sures: r.grades.map((x) => ({ g: GR[x.g], name: SURE[x.g], n: N(x.n) })), notes: notes.length ? notes : null, canPick: !end && !s.fix && r.listed > 1, multi: s.many, multiName: s.many ? "고르기 끝내기" : "여러 개 고르기", toTable: () => this.toTable(), hasRows: r.listed > 0,
       setMulti: () => { this.hide(); this.peek({ many: !s.many, sel: [], ask: "", opened: s.many || s.opened.length || !r.groups.length ? s.opened : [r.groups[0].k] }); },
       hint: s.many ? "함께 답할 값을 고르세요. 줄 앞의 네모를 누르면 그 줄에서 찾은 것을 모두 고릅니다." : (s.fix || !canSee() ? "줄을 누르면 자세한 위치가 나옵니다." : "줄을 누르면 원래 값이 보이고, 여러 건이면 먼저 펼쳐집니다.") + (!end && r.left ? " ‘의심’은 맞는지 답할 수 있습니다." : ""),
       groups: r.groups.map((g) => this.vGroup(g, s, r, eye)), rest: r.docs && r.docs > r.hit ? `나머지 문서 ${N(r.docs - r.hit)}개에서는 개인정보가 나오지 않았습니다. 지우기와 암호 보관은 압축 파일 전체에 적용됩니다.` : r.docs ? "지우기와 암호 보관은 압축 파일 전체에 적용됩니다." : "",
-      pages: pages > 1 ? `${N(r.n_groups)}묶음 가운데 ${N(r.offset + 1)} ~ ${N(r.offset + r.groups.length)}번째` : "", noUp: !r.offset, noDown: r.offset + 100 >= r.n_groups, up: turn(-100), down: turn(100),
+      pg: this.pages(r.offset, 100, r.n_groups, turn),
       look: c ? this.vLook(c, s, r, eye) : null, mini: c && !end ? (only && !r.plan ? "맞는지 따지지 않고 바로 정하려면" : "이 파일을 어떻게 할까요?") : "", toWays: () => this.shutLook(), two, three, one: two.length < 2 ? "grid-template-columns: 1fr" : "",
       choose: !c && !end && !s.fix, nextOn: !!r.plan, nextName: `${r.plan ? "" : "나중에 정하고 "}${last ? "목록 보기" : "다음 파일 보기"}`, goName: last ? "목록 보기" : "다음 파일 보기",
       fixing: s.fix && !end, fixTitle: r.docs ? "압축을 풀어 고친 뒤 다시 검사" : "직접 고친 뒤 다시 검사", steps: steps.map((t, i) => ({ i: i + 1, t })), unfix: () => this.peek({ fix: false }), recheck: () => this.recheck(),
@@ -166,7 +165,7 @@ Object.assign(Main.prototype, {
   // 오른쪽 위 칸: 고른 값(하나·여럿)이나 묶음을 보여 주고 맞는지 묻는다
   vLook(c, s, r, eye) {
     const end = r.end, one = c.one, grp = !s.sel.length, see = one && eye === s.sel[0], gone = !!(end && end.gone) || !canSee(), asked = !!s.ask && (grp || (c.doubt && !c.a)), many = c.values > 6 ? 5 : 6, vals = one ? [] : c.vals.slice(0, many), rest = c.n - vals.reduce((a, x) => a + x.n, 0);
-    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo"]] : []), ...(asked ? [] : [["관련 법", c.law, "lo"]])] : [])];
+    const info = [["찾은 곳", c.where], ["근거", c.why], ...(one ? [["함께 있는 것", c.near || `같은 ${c.row}에 다른 개인정보 없음`, "lo"], ...(c.sens ? [["민감정보", c.sens, "lo"]] : []), ...(c.same ? [["같은 값", c.same, "lo", c.n_others ? () => this.setState({ box: "same" }) : null]] : []), ...(asked ? [] : [["관련 법", c.law, "lo"]])] : [])];
     return {
       g: one ? GR[c.g] : grp ? "q" : "", cap: one ? (c.doubt ? `의심 ${c.of > 1 ? `${N(c.of)}개 가운데 ${N(c.nth)}번째` : "1건"}` : SURE[c.g]) : grp ? `의심 ${N(c.n)}건` : `${N(c.n)}건을 골랐습니다`, shutName: asked ? "모르겠어요, 넘어가기" : one ? "닫기" : "고른 것 풀기", shut: () => (asked ? this.pass() : this.shutLook()),
       one, calm: !c.doubt, eye: see, gone, val: see ? s.shown.value : one ? c.t : "", seeName: gone ? "볼 수 없음" : see ? "지금 가리기" : "원래 값 보기", see: () => this.toggleEye(s.sel[0]),
@@ -174,7 +173,7 @@ Object.assign(Main.prototype, {
       vals: one ? null : vals.map((x) => ({ key: x.i, t: x.t, tip: grp ? "이 값만 보기" : "고른 것에서 빼기", go: () => { if (!grp) return this.peek({ sel: s.sel.filter((i) => i !== x.i) }); this.reveal(r.i, x.i); return this.peek({ sel: [x.i], pin: x.i }); } })), cols: `grid-template-columns: repeat(${vals.every((x) => wide(x.t, 14, 9, 6) < 90) ? 3 : 2}, minmax(0, 1fr))`, over: rest > 0 ? `외 ${N(rest)}건` : "",
       ask: end ? (one ? c.type : "") : c.a ? (c.a === "ok" ? "맞다고 답했습니다" : "아니라고 답했습니다") : c.ask, btns: end ? [] : c.a ? [{ key: "", name: "답 지우기", sub: "", go: () => this.say("") }]
         : [{ key: "O", name: one ? c.yes : `${N(c.n)}건 모두 ${c.yes}`, sub: "개인정보", go: () => this.say("ok") }, { key: "X", name: one ? c.no : `${N(c.n)}건 모두 ${c.no}`, sub: "개인정보 아님", go: () => this.say("no") }, ...(grp ? [{ key: "", name: "하나씩 보고 답하기", sub: "", go: () => this.peek({ sel: [], next: { key: s.ask, after: -1 } }) }] : [])],
-      subC: !one && wide(`${N(c.n)}건 모두 ${c.no}`, 14, 8, 4) > 150 ? "sm xs" : "sm", around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : !canSee() ? "원래 값 보기를 꺼 두었습니다" : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2") })),
+      subC: !one && wide(`${N(c.n)}건 모두 ${c.no}`, 14, 8, 4) > 150 ? "sm xs" : "sm", around: see && !!(s.shown.before || s.shown.after), pre: see ? s.shown.before : "", post: see ? s.shown.after : "", dark: see ? (s.shown.before || s.shown.after ? "" : "앞뒤에 다른 글이 없습니다") : !canSee() ? "원래 값 보기를 꺼 두었습니다" : gone ? "지우거나 고친 파일이라 볼 수 없습니다" : "값을 누르면 15초 동안 보입니다", info: info.map((x) => ({ key: x[0], a: x[0], b: x[1], c: x[2] || (one ? "" : "s2"), go: x[3] })),
       note: end || !asked ? "" : r.only ? "모두 아니면 ‘개인정보가 아닌 파일’로 끝냅니다. 하나라도 맞으면 파일을 어떻게 할지 정합니다." : "모르면 넘어가도 됩니다. 보고서에는 ‘확인 안 함’으로 적습니다."
     };
   },
@@ -186,7 +185,13 @@ Object.assign(Main.prototype, {
   },
   box_none(s, no, main) {
     const r = s.F;
-    return { title: "찾은 것이 모두 개인정보가 아닌가요?", sub: `${r.name} 파일에서 찾은 ${N(r.n)}건에 모두 ‘아님’으로 답하고 끝낸 파일로 옮깁니다. 같은 값은 다음 검사에서도 묻지 않습니다.`, warn: r.firm ? `‘확실’하거나 ‘가능성 높음’인 것이 ${N(r.firm)}건 있습니다. 하나라도 개인정보이면 [취소]를 눌러 주세요.` : r.unseen_total ? "화면에 아직 나오지 않은 것도 있습니다." : "", btns: [no, main("모두 ‘아님’으로 답하기", () => this.answer({ all: true }, "no"))] };
+    return { title: "찾은 것이 모두 개인정보가 아닌가요?", sub: `${r.name} 파일에서 찾은 ${N(r.n)}건에 모두 ‘아님’으로 답하고 끝낸 파일로 옮깁니다. 파일 내용이 바뀌기 전까지 다시 묻지 않습니다.`, warn: r.firm ? `‘확실’하거나 ‘가능성 높음’인 것이 ${N(r.firm)}건 있습니다. 하나라도 개인정보이면 [취소]를 눌러 주세요.` : r.unseen_total ? "화면에 아직 나오지 않은 것도 있습니다." : "", btns: [no, main("모두 ‘아님’으로 답하기", () => this.answer({ all: true }, "no"))] };
+  },
+  // 같은 값이 있는 다른 파일: 누르면 그 파일의 같은 값이 열린다
+  box_same(s) {
+    const c = s.F.card, more = c.n_others - c.others.length;
+    return { title: `같은 값이 있는 다른 파일 ${N(c.n_others)}개`, sub: "파일을 누르면 그 파일을 열어 같은 값을 보여 줍니다.", files: c.others.map((x) => ({ key: x.i, a: x.name, tip: x.path, b: `${N(x.n)}곳`, go: () => { this.hide(); this.enter(x.i, { first: false, to: x.s, pin: x.s }); } })),
+      rest: more > 0 ? `그 밖에 ${N(more)}개가 더 있습니다.` : "", btns: [{ name: "닫기", main: true, go: () => this.shut() }] };
   },
   box_note(s) { return { title: s.note.t, sub: s.note.sub || "", lines: s.note.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: true, go: () => this.shut() }] }; }
 });

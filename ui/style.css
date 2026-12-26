@@ -204,6 +204,10 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .wk>aside>.fx { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0 }
 .fx>* { flex: none }
 .fx>.oz { flex: 0 1 auto; min-height: 88px; overflow: auto; margin: -3px -5px; padding: 3px 5px }
+.fx>.go { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--ln) }
+.wy { display: block }
+*+.wy { margin-top: 12px }
+.wy .in { display: block; width: 100%; margin-top: 4px }
 .pn { display: flex; align-items: center; flex: none; height: 44px; margin-left: 8px; border: 1px solid var(--bd); border-radius: 8px; background: var(--sf); overflow: hidden }
 .pn>span { color: var(--in2); font-size: 14px; white-space: nowrap }
 .pn button { display: flex; align-items: center; justify-content: center; width: 40px; height: 100%; padding: 0; border: 0; background: none }
@@ -355,6 +359,7 @@ button.cd:hover { border-color: var(--ib) }
 .ln[data-off="true"] { color: var(--in3); cursor: not-allowed }
 .ln[data-new="true"] { background: linear-gradient(90deg, transparent, var(--ti) 12%, var(--ti) 88%, transparent) }
 .bn>.b { min-width: 132px }
+.v .bn.up>.b { min-width: 0; width: 120px; padding: 0 }
 .bn.up { position: sticky; top: calc(8px - var(--pt)); z-index: 4; box-shadow: 0 -10px 0 var(--bg),0 8px 18px rgb(0 0 0 / .1) }
 .bn[data-calm="true"] { border-color: var(--lc); background: var(--sf) }
 /* 검사 막대: 파일을 찾는 동안에는 전체 개수를 몰라 비율 대신 움직이는 띠 */
@@ -382,12 +387,26 @@ button.cd:hover { border-color: var(--ib) }
 .bl2 li { padding: 7px 0; overflow-wrap: anywhere }
 .bl2 li+li { border-top: 1px solid var(--ln) }
 .q em { flex: none; font-size: 12px; font-style: normal; color: var(--in2) }
-/* 쪽 넘기기 */
-.pr { display: flex; align-items: center; justify-content: center; gap: 12px }
-.pr .b { width: 104px; padding: 0 }
+/* 쪽 번호. 좁은 곳에서는 번호 대신 '3 / 38쪽' 만 보인다 */
+.pr { display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 14px }
+.no { min-width: 36px; min-height: 36px; padding: 0 6px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--in2)!important; text-align: center }
+span.no { min-height: 0 }
+.no:hover { border-color: var(--bd) }
+span.no:hover { border-color: transparent }
+.no[aria-current="page"] { border-color: var(--ac); background: var(--ti); color: var(--ac)!important; font-weight: 600!important }
+.nw { display: none; min-width: 76px; color: var(--in2); text-align: center; white-space: nowrap }
+/* 창 안의 파일 목록: 줄을 누르면 그 파일이 열린다 */
+.fl2 { max-height: min(360px,46vh); margin-top: 16px!important; padding: 2px 0!important; overflow: auto }
+.fl2 button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 16px; border: 0; background: none; text-align: left }
+.fl2 button:hover { background: var(--hd) }
+.fl2 .sub { flex: none }
+.fl2 .ar { flex: none; margin: 0 }
 
 @media (max-width: 1279px) {
   .xs { display: none!important }
+  .tv .no { display: none }
+  .tv .nw { display: inline }
+  .v .bn.up>.b { width: 100px; font-size: 14px }
   .ns { display: inline }
   .bl { display: block }
   .fr>.f { display: none }
@@ -463,6 +482,8 @@ button.cd:hover { border-color: var(--ib) }
 }
 @media (max-width: 999px) {
   .x9 { display: none }
+  .no { display: none }
+  .nw { display: inline }
   .gr { grid-template-columns: minmax(0,1fr) 112px 104px 84px }
   .gr>.ar, .gr>span>.sm { display: none }
   .ct p.s4 { visibility: hidden }
@@ -487,6 +508,7 @@ button.cd:hover { border-color: var(--ib) }
   .d[data-one="true"] tr>:nth-child(6), .d[data-one="false"] tr>:nth-child(2), .tp select.in { display: none }
 }
 @media (max-height: 799px) {
+  .rc .xh { display: none }
   .op .sm>.xs { display: none!important }
 }
 @media (max-height: 739px) {
