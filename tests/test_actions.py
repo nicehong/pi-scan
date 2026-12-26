@@ -59,7 +59,7 @@ class ActionsTest(unittest.TestCase):
         self.api.act_files([files["a.txt"]["index"]], "wipe", "보존 기간이 끝남")
         self.api.act_files([files["b.txt"]["index"]], "recycle", "잘못 받은 파일")
         h = self.api.get_history()
-        self.assertEqual([(x["action"], x["detail"].split(" — ")[-1]) for x in h[:2]], [("recycle", "잘못 받은 파일"), ("wipe", "보존 기간이 끝남")])
+        self.assertEqual([(x["action"], x["detail"].split(" — ")[-1].split(" · 실제 위치")[0]) for x in h[:2]], [("recycle", "잘못 받은 파일"), ("wipe", "보존 기간이 끝남")])
 
     def test_wipe_refuses_readonly(self):
         p = self._w("b.txt", "연락처 010-5234-5678")
