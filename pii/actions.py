@@ -1266,14 +1266,25 @@ def check_password(pw: str) -> str:
     return ""
 
 
-def _unique(path: str) -> str:
-    """아직 없는 이름. 긴 경로도 열 때와 같은 방법으로 물어본다 — 있는데 없다고 하면 앞서 만든 암호 압축 파일을 덮어쓴다 (D-249)."""
+def _unique(path: str, taken=(), look: bool = True) -> str:
+    """아직 없는 이름. 긴 경로도 열 때와 같은 방법으로 물어본다 — 있는데 없다고 하면 앞서 만든 암호 압축 파일을 덮어쓴다 (D-249).
+    taken: 앞의 파일이 쓰기로 한 경로(소문자로). look: 디스크도 볼지."""
     stem, ext = os.path.splitext(path)
     n = 1
-    while os.path.lexists(long_path(path)):
+    while path.lower() in taken or (look and os.path.lexists(long_path(path))):
         n += 1
         path = f"{stem}({n}){ext}"
     return path
+
+
+def zip_path(path: str, taken=(), look: bool = True) -> str:
+    """이 파일을 암호 보관하면 만들 압축 파일. 실행 화면에도 이 이름을 적는다 (D-260)."""
+    return _unique(os.path.splitext(os.path.abspath(path))[0] + "_암호화.zip", taken, look)
+
+
+def pack_path(first: str, name: str = "") -> str:
+    """하나로 묶으면 만들 압축 파일: 첫 파일의 폴더에. name: 실행 화면에 적은 이름 — 없으면 지금 시각으로 짓는다."""
+    return _unique(os.path.join(os.path.dirname(os.path.abspath(first)), name or time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")))
 
 
 class Cancelled(Exception):
@@ -1295,7 +1306,7 @@ def encrypt_enabled() -> bool:
 
 
 def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str = "",
-                  progress=None, cancel=None, enter_wipe=None, leave_wipe=None, on_result=None) -> list:
+                  progress=None, cancel=None, enter_wipe=None, leave_wipe=None, on_result=None, name: str = "") -> list:
     """AES-256 암호 zip으로 보관한 뒤 원본을 완전 삭제한다 (안전성 확보조치 기준 제7조제5항).
     zip을 다시 열어 내용 지문(SHA-256)이 원본과 같을 때만 원본을 지운다. 비밀번호는 저장·기록하지 않는다.
 
@@ -1304,6 +1315,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
     cancel(): True를 돌려주면 압축·검증 단계에서 멈추고 만들던 zip을 지운다. 원본은 그대로 둔다.
       원본 삭제 단계에 들어간 묶음은 끝까지 지운다(검증이 끝난 뒤라 중간에 멈추면 일부만 지워지므로).
     on_result(r): 파일 하나가 끝날 때마다 그 결과를 바로 알린다.
+    name: 하나로 묶을 때의 이름(실행 화면에 적은 것). 그 사이 하나만 남았어도 이 이름으로 만든다.
     반환(paths 와 같은 차례): [{"path", "ok", "zip"|"error", "cancelled"?, "shared"?}] — shared: 원본 내용이 남은 다른 파일 (D-239)"""
     if not encrypt_enabled():
         raise ActionError(ENCRYPT_OFF_MSG)
@@ -1352,11 +1364,7 @@ def encrypt_files(paths: list, password: str, bundle: bool = False, reason: str 
                 add({"path": p, "ok": False, "cancelled": True, "error": "취소해 암호화하지 않았습니다"})
             continue
         first = group[0]
-        folder = os.path.dirname(os.path.abspath(first))
-        if bundle and len(group) > 1:
-            out = _unique(os.path.join(folder, time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")))
-        else:
-            out = _unique(os.path.splitext(os.path.abspath(first))[0] + "_암호화.zip")
+        out = pack_path(first, name) if bundle and (name or len(group) > 1) else zip_path(first)
         names, digests, marks = {}, {}, {}
         start_done = st["done"]
         try:

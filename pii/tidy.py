@@ -100,6 +100,7 @@ class Tidy:
         self.order: list = []         # 목록에 마지막으로 보인 차례 — 답하는 동안 '다음 파일'이 바뀌지 않게
         self._views: dict = {}
         self._pl = self._cells = (None,)
+        self._pack = ""               # 하나로 묶을 때 만들 파일의 이름 — 실행 화면에 적은 것
 
     @property
     def running(self) -> bool:
@@ -1006,17 +1007,25 @@ class Tidy:
     def run_info(self) -> dict:
         """실행 화면: 지울 것과 보관할 것. sig 는 화면에서 본 것과 실행할 것이 같은지 확인하는 표시."""
         L = self._planned()
-        out = {"sig": self._sig(L), "encrypt": A.encrypt_enabled(), "bundle": time.strftime("PI-Scan_암호화보관_%Y%m%d_%H%M.zip")}
+        out = {"sig": self._sig(L), "encrypt": A.encrypt_enabled(), "bundle": ""}
         for way in ("del", "lock"):
             mine = [f for f in L if f["plan"] == way]
             out["n_" + way] = len(mine)
             out[way] = [self._run_row(f) for f in mine[:SHOW]]
+        # 만들 압축 파일의 이름은 여기에 적은 그대로 만든다. 느린 네트워크 폴더에서 화면이 늦게 열리지 않게, 1초가 지나면 같은 이름이 이미 있는지는 보지 않는다
+        taken, end = set(), time.monotonic() + 1
+        for r in out["lock"]:
+            p = A.zip_path(self.sc.files[r["i"]]["path"], taken, time.monotonic() < end)
+            taken.add(p.lower())
+            r["zipname"] = os.path.basename(p)
+        if out["n_lock"] > 1:
+            out["bundle"] = os.path.basename(A.pack_path(self.sc.files[out["lock"][0]["i"]]["path"]))
+        self._pack = out["bundle"]
         return out
 
     def _run_row(self, f) -> dict:
         un, docs = R.place(f) == "unread" and not f["total"], f.get("docs") or 0
-        return dict(self._base(f), had="알 수 없음" if un else "", kinds=[] if un else sum(R.contents(f["counts"], R.tags(f)), []), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
-                    zipname=os.path.splitext(f["name"])[0] + "_암호화.zip")
+        return dict(self._base(f), had="알 수 없음" if un else "", kinds=[] if un else sum(R.contents(f["counts"], R.tags(f)), []), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f))
 
     @staticmethod
     def _doubt(f) -> bool:
@@ -1185,7 +1194,7 @@ class Tidy:
             with job["lock"]:
                 job["phase"] = "work"
         try:
-            res = A.encrypt_files([f["path"] for f in ready], password, not each, reason, progress=progress, cancel=job["stop"].is_set,
+            res = A.encrypt_files([f["path"] for f in ready], password, not each, reason, name="" if each else self._pack, progress=progress, cancel=job["stop"].is_set,
                                   enter_wipe=enter, leave_wipe=leave, on_result=lambda r: self._locked(job, by[r["path"]], r))
         except A.ActionError as e:
             for f in ready:

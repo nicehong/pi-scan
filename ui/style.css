@@ -150,6 +150,8 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .v select.in { appearance: none; padding-right: 32px; border-color: var(--bd); background: var(--sf) var(--cv) no-repeat right 12px center/12px; text-overflow: ellipsis; cursor: pointer }
 .v select.in:hover { border-color: var(--ib) }
 .in.s { height: 36px; font-size: 14px }
+.fz { flex: 0 1 clamp(120px,12.5vw,180px) }
+.fz[aria-label^="파일"] { flex-basis: clamp(150px,12.5vw,180px) }
 .fd { position: relative; flex: 0 1 200px; min-width: 120px }
 .fd svg { position: absolute; left: 13px; top: 50%; margin-top: -8px; color: var(--in2); pointer-events: none }
 .fd .in { display: block; width: 100%; padding-left: 36px; border-color: var(--bd) }
@@ -440,6 +442,8 @@ span.no:hover { border-color: transparent }
   .ct { padding-top: 10px; padding-bottom: 10px }
   .st { gap: 8px }
   .st>.cd { padding: 7px 10px 8px }
+  .st p:first-child { font-size: 14px }
+  .st b { margin-right: 6px }
   .tc { gap: 16px }
   .bt { min-height: 54px; padding: 4px 8px 4px 16px }
   .tc>.cd { padding: 12px 20px 8px }
@@ -447,6 +451,12 @@ span.no:hover { border-color: transparent }
   .tc label.ln { min-height: 52px }
   .c4>li { padding: 10px 14px 12px }
   .an { width: 100px }
+}
+/* 한 줄에 겨우 들어가는 너비: 같은 크기로는 안내 글이 잘리므로 글이 긴 칸에 더 준다 */
+@media (min-width: 1000px) and (max-width: 1139px) {
+  .fr>select { flex-basis: 132px }
+  .fr>[aria-label="폴더"] { flex-basis: 108px }
+  .fr>.fd { flex-basis: 158px }
 }
 @media (max-width: 999px) {
   .x9 { display: none }

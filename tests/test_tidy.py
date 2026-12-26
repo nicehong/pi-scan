@@ -539,6 +539,50 @@ class RunTest(Base):
         for way, names in ways.items():
             self.ok(self.t.decide([self.at(n) for n in names], way or "del"))
 
+    def zips(self) -> dict:
+        return {f["name"]: os.path.basename(f["end"]["zip"]) for f in self.sc.files if (f.get("end") or {}).get("zip")}
+
+    def test_zip_names_are_the_ones_shown(self):
+        """실행 화면에 적은 보관 파일의 이름이 실제로 만든 이름과 같다: 앞 이름이 같은 파일, 이미 있는 보관본 (D-260)"""
+        for i, n in enumerate(("명단.csv", "명단.txt", "연락처.csv")):
+            self.w(n, self.people(3 + i))
+        self.w("연락처_암호화.zip", "앞서 만든 보관본")
+        t = self.start()
+        self.plan(lock=["명단.csv", "명단.txt", "연락처.csv"])
+        info = t.run_info()
+        shown = {x["name"]: x["zipname"] for x in info["lock"]}
+        self.assertEqual(shown, {"명단.csv": "명단_암호화.zip", "명단.txt": "명단_암호화(2).zip", "연락처.csv": "연락처_암호화(2).zip"})
+        self.ok(t.run_start(info["sig"], True, True, PW))
+        self.assertEqual(self.finish_run()["ok"], 3)
+        self.assertEqual(self.zips(), shown)
+
+    def test_bundle_name_is_the_one_shown(self):
+        """하나로 묶을 때도 적은 이름 그대로: 비밀번호를 적는 사이에 분이 바뀌거나, 그 사이 파일 하나가 없어지거나, 하나만 남겨도 (D-260)"""
+        say = time.strftime
+
+        def later(form, *a):                                    # 실행할 때는 화면을 연 때와 분이 다르다
+            return say(form.replace("%H%M", "9999"), *a)
+        for gone in (False, True):
+            for n in ("가.csv", "나.csv"):
+                self.w(n, self.people(3 + (n == "나.csv")))
+            t = self.start()
+            self.plan(lock=["가.csv", "나.csv"])
+            info = t.run_info()
+            if gone:
+                os.remove(self.f("가.csv")["path"])
+            with mock.patch.object(time, "strftime", later):
+                self.ok(t.run_start(info["sig"], True, False, PW))
+                self.finish_run()
+            self.assertEqual(set(self.zips().values()), {info["bundle"]})
+            self.assertEqual(len(self.zips()), 1 if gone else 2)
+        self.w("다.csv", self.people(5))
+        t = self.start()
+        self.plan(lock=["다.csv"])
+        info = t.run_info()
+        self.ok(t.run_start(info["sig"], True, False, PW))
+        self.finish_run()
+        self.assertEqual(self.zips(), {"다.csv": info["lock"][0]["zipname"]})
+
     def test_run_deletes_then_locks(self):
         for n in ("가.csv", "나.csv", "다.csv", "라.csv"):
             self.w(n, self.people(3 + "가나다라".index(n[0])))

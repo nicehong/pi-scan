@@ -249,6 +249,13 @@ LAYOUT = r"""(must) => {
   }
   for (const e of all.filter((x) => 'mid' in x.dataset)) if (at(e.lastElementChild).right > at(e.closest('td,th,li,.tt,.gr') || e).right + 1.5) out.push(`이름 끝이 잘림: ${name(e)}`);
     else if (e.children.length > 1 && e.firstElementChild.scrollWidth > e.firstElementChild.clientWidth && e.firstElementChild.clientWidth < 28) out.push(`이름 앞이 보이지 않음: ${name(e)}`);
+  // 고르기 칸과 찾는 칸의 처음 글은 다 보여야 한다 (사용자의 폴더와 파일 이름을 고른 칸은 길 수 있어 재지 않는다). 16: 찾는 칸의 지우는 단추 자리
+  const pen = document.createElement('canvas').getContext('2d');
+  for (const e of all.filter((x) => (x.tagName === 'SELECT' && !x.value) || (x.tagName === 'INPUT' && x.placeholder && !x.value))) {
+    const s = css(e), t = e.tagName === 'SELECT' ? e.selectedOptions[0].text : e.placeholder; pen.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+    if (pen.measureText(t).width + parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) + 2 + (e.type === 'search' ? 16 : 0) > at(e).width + 1) out.push(`안내 글이 잘림: ${t}`);
+  }
+  for (const e of document.querySelectorAll('.st p:first-child')) if (e.scrollWidth > e.clientWidth) out.push(`수 칸의 이름이 잘림: ${e.textContent}`);
   // 칸 너비 (D-260): 글을 모두 적을 자리가 있는 표에서는 잘린 글이 없어야 한다
   const fits = {}; document.querySelectorAll('[data-fit]').forEach((t) => (fits[t.dataset.fit] = fits[t.dataset.fit] || []).push(t));
   for (const [k, T] of Object.entries(fits)) {
