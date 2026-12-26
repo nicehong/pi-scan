@@ -877,11 +877,14 @@ class Tidy:
         ty, g, sens, ans = (q.get(k) or "" for k in ("type", "grade", "sens", "answer"))
         only = "" if q.get("file") in (None, "") else int(q["file"])
         text, group, sort = (q.get("text") or "").strip().lower(), bool(q.get("group")), q.get("sort") or "file"
-        key = self.sc._gen, len(self.sc.files), ty, g, sens, ans, only, text, group, sort
+        busy = self.sc.running
+        key = self.sc._gen, len(self.sc.files), ty, g, sens, ans, only, text, group, sort, busy
         if self._cells[0] == key:
             return self._cells[1]
         with self.sc.lock:
             files = list(self.sc.files)
+        if not busy:                                       # 검사하는 동안에는 끝난 차례로(보던 쪽에 줄이 끼어들지 않게). 그 차례는 검사할 때마다 뒤섞이므로 끝나면 폴더와 이름 차례로
+            files.sort(key=lambda f: f["path"].lower())
         types, grades, tags, base, found, cut, one, per_file = Counter(), Counter(), Counter(), 0, 0, 0, 0, []
         ends: dict = {}
         refs: list = []
@@ -969,11 +972,11 @@ class Tidy:
         x = rows[s]
         doc, at = split(x["location"])
         head = column(x["location"])[0] or (f"'{x['column']}' 열" if x.get("column") else "")
-        near = [f"{rows[j]['type_name']} {rows[j]['masked']}" for j in self.view(f).records[R.FileView._record(x)] if j != s]
+        near = [rows[j] for j in self.view(f).records[R.FileView._record(x)] if j != s]
         n = sum(1 for y in rows if y["type_id"] == x["type_id"] and gkey(y) == gkey(x)) if group else 1
         return {"i": f["index"], "s": s, "file": f["name"], "doc": re.split(r"[\\/]| › ", doc)[-1] if doc else "", "at": short(at), "col": head, "tip": x["location"],
                 "tid": x["type_id"], "type": x["type_name"], "sens": ", ".join(x.get("sensitive_tags") or ()), "t": x["masked"], "g": x["grade"], "sure": R.SURE[x["grade"]],
-                "near": " · ".join(near[:R.NEAR]), "few": " · ".join(near[:2]) + (f" 외 {len(near) - 2}" if len(near) > 2 else ""), "main": R.main_reason(x["evidence"]),
+                "near": [f"{y['type_name']} {y['masked']}" for y in near[:R.NEAR]], "kin": [y["type_name"] for y in near[:R.NEAR]], "beside": len(near), "main": R.main_reason(x["evidence"]),
                 "why": " · ".join(x["evidence"]), "a": R.said(x), "n": n, "open": R.place(f) in ("todo", "unread", "fin") and f["status"] != "removed"}
 
     def row(self, i: int, s: int, grouped: bool = False) -> dict:
@@ -1012,7 +1015,7 @@ class Tidy:
 
     def _run_row(self, f) -> dict:
         un, docs = R.place(f) == "unread" and not f["total"], f.get("docs") or 0
-        return dict(self._base(f), had="알 수 없음" if un else R.contents_short(f["counts"]), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
+        return dict(self._base(f), had="알 수 없음" if un else R.contents_short(f["counts"]), kinds=[] if un else R.named(f["counts"]), n=f["total"], unread=un, docs=docs, pieces=f.get("pieces") or 0, doubt=self._doubt(f),
                     zipname=os.path.splitext(f["name"])[0] + "_암호화.zip")
 
     @staticmethod
@@ -1269,11 +1272,12 @@ class Tidy:
             e = ended(f)
             what, had = DID.get(e["what"], e["what"]), e.get("had")
             more = os.path.basename(e["zip"]) if e.get("zip") else "나온 것 없음" if e["what"] == "fix" else e.get("why") or ""
-            text = "알 수 없음" if e.get("unread") else R.contents_short(had) if had else R.contents_short(f.get("fp_types") or {}) if e["what"] == "fp" else ""
-            return dict(d, what=what + (f" · {more}" if more else ""), wait="", had=("고치기 전 " if e["what"] == "fix" and text else "") + text + (" (의심)" if e.get("doubt") and text else ""),
+            counts = {} if e.get("unread") else had or (f.get("fp_types") if e["what"] == "fp" else None) or {}
+            pre, post = "고치기 전 " if e["what"] == "fix" and counts else "", " (의심)" if e.get("doubt") and counts else ""
+            return dict(d, what=what + (f" · {more}" if more else ""), did=what, more=more, wait="", had="알 수 없음" if e.get("unread") else pre + R.contents_short(counts) + post, kinds=R.named(counts), pre=pre, post=post,
                         ans="검사하지 못함" if e.get("unread") else R.answers_text(*self._said(f, e)) if e["what"] in ("keep", "fp") else "")
         if p == "unread":
-            return dict(d, what="", wait=WAY[f["plan"]] + " 예정" if f.get("plan") else "읽지 못함 · " + R.unread(f)[0], had="알 수 없음", ans="검사하지 못함")
-        ok, no = f.get("ok_count", 0), f.get("fp_count", 0)
+            return dict(d, what="", wait=WAY[f["plan"]] + " 예정" if f.get("plan") else "읽지 못함 · " + R.unread(f)[0], had="알 수 없음", kinds=[], ans="검사하지 못함")
+        ok, no, post = f.get("ok_count", 0), f.get("fp_count", 0), " (의심)" if f["status"] == "need_check" else ""
         return dict(d, what="", wait={"del": "지울 예정", "lock": "암호 보관 예정"}.get(f.get("plan"), "아직 정하지 않음"),
-                    had=R.contents_short(f["counts"]) + (" (의심)" if f["status"] == "need_check" else ""), ans=R.answers_text(ok, no, f["total"] - ok))
+                    had=R.contents_short(f["counts"]) + post, kinds=R.named(f["counts"]), pre="", post=post, ans=R.answers_text(ok, no, f["total"] - ok))

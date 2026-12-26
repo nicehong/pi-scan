@@ -143,7 +143,7 @@ DEFAULTS = {
     "theme": "auto",                      # 화면 테마: auto(시스템 따라가기) / light / dark
     "neg_keywords": [],                   # 오탐 문맥 단어: 이 단어 옆 번호는 검출하지 않음 (D-31)
     "allow_reveal": True,                 # [검출 값 보기] 허용 — 한 건씩 파일에서 다시 읽어 잠시 보여 줌 (D-45)
-    "col_widths": {},                     # 결과 표의 칸 너비(px) {칸: 너비} — 칸 제목 경계를 끌어 바꾸면 기억, 없으면 자동
+    "col_widths": {},                     # '찾은 것 모두'에서 사용자가 끌어 정한 칸 너비(px) {칸: 너비} — 없는 칸은 적힌 글에 맞춘다 (D-260)
     "list_width": 360,                    # 화면 왼쪽 파일 목록 너비(px) — 손잡이를 끌어 바꾸면 기억
     "file_groups": None,                  # 검사할 파일 형식 묶음(None = 전부) — 설정 › 파일 형식 (D-48)
     "sniff_content": True,                # 확장자 변조·모르는 확장자(.dat·.bak·확장자 없음 등)를 내용으로 판별해 검사 (D-149)
@@ -174,7 +174,7 @@ def defaults() -> dict:
     return d
 
 
-COL_KEYS = ("file", "loc", "type", "val", "grade", "why")       # 너비를 바꿀 수 있는 표의 칸 ('함께 있는 것'은 남는 너비를 씀)
+COL_KEYS = ("f", "at", "ty", "v", "g", "near")       # 너비를 바꿀 수 있는 표의 칸 (ui/table.js COLS). 0.5.x 의 칸 이름은 배치가 달라 쓰지 않는다
 
 
 def normalize(s: dict | None) -> dict:

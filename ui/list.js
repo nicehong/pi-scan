@@ -51,9 +51,10 @@ Object.assign(Main.prototype, {
   // 정리할 파일 한 줄. 줄 어디를 눌러도 파일이 열린다
   vRow(x, s, multi) {
     const risk = !!x.risk, pick = () => this.setState({ pick: { ...this.state.pick, [x.i]: !this.state.pick[x.i] } });
+    const cut = x.partial ? "일부만 읽음" : "", top = amounts(x.top), low = !risk ? words([cut, "누르면 맞는지 보고 답할 수 있습니다"]) : x.low.length ? amounts(x.low, { post: cut && ` · ${cut}` }) : words([cut]);
     return {
       key: x.i, name: x.name, pre: x.docs ? "압축 파일 · " : "", at: (x.docs ? `문서 ${N(x.docs)}개 중 ${N(x.hit)}개에서 ${N(x.n)}건` : x.at) + (x.answered ? ` · ${N(x.answered)}건 답함` : ""), tip: x.path, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick,
-      row: multi ? pick : () => this.enter(x.i), openName: `${x.name} ${multi ? "고르거나 빼기" : "살펴보기"}`, top: x.top, low: [risk ? x.low : "누르면 맞는지 보고 답할 수 있습니다", x.partial ? "일부만 읽음" : ""].filter(Boolean).join(" · "),
+      row: multi ? pick : () => this.enter(x.i), openName: `${x.name} ${multi ? "고르거나 빼기" : "살펴보기"}`, top, low: low.list.length ? low : null,
       risk, bars: BARS[x.risk], riskName: x.risk, weight: BARS[x.risk] > 2 ? "font-weight: 600" : "", check: !risk, mod: x.day || "", ago: x.ago || "",
       ways: (canLock() ? ["lock", "del"] : ["del"]).map((w) => ({ key: w, name: WAY[w][x.plan === w ? 1 : 0], on: x.plan === w, label: `${x.name} ${WAY[w][0]}`, tip: x.plan === w ? "한 번 더 누르면 취소합니다" : "", go: () => this.decide([x.i], x.plan === w ? "" : w) }))
     };

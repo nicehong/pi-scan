@@ -58,15 +58,21 @@ def say(pairs) -> str:
     return " · ".join(f"{TYPE_NAMES.get(t, t)} {n:,}" for t, n in pairs)
 
 
+def named(counts: dict) -> list:
+    """위험한 것부터 [항목 이름, 수] — 화면이 칸에 들어가는 데까지 적고 나머지는 수만 적는다."""
+    return [[TYPE_NAMES.get(t, t), n] for t, n in kinds(counts)]
+
+
 def contents(res: dict) -> tuple:
-    """파일에 들어 있는 것 두 줄: 가장 위험한 항목들과 민감정보, 그리고 나머지. '아님'으로 답한 것은 세지 않는다."""
+    """파일에 들어 있는 것 두 줄([항목 이름, 수]의 나열): 가장 위험한 항목들과 민감정보, 그리고 나머지. '아님'으로 답한 것은 세지 않는다."""
     L = kinds(res["counts"])
     if not L:
-        return "", ""
+        return [], []
     top = type_key(L[0][0])[0]
     tags = Counter(t for x in res["findings"] if not x.get("fp") for t in x.get("sensitive_tags") or ())
-    first = [say(a for a in L if type_key(a[0])[0] == top)] + [f"민감정보({t}) {n:,}" for t, n in tags.most_common(2)]
-    return " · ".join(first), say(a for a in L if type_key(a[0])[0] != top)
+    first, sens = named({t: n for t, n in L if type_key(t)[0] == top}), [[f"민감정보({t})", n] for t, n in tags.most_common(2)]
+    # 칸이 좁으면 뒤에서부터 '그 밖에'로 줄이므로, 가장 위험한 항목(주민등록번호 등)이 없으면 민감정보를 앞에 적는다
+    return first + sens if -top == max(RISK_ORDER.values()) else sens + first, named({t: n for t, n in L if type_key(t)[0] != top})
 
 
 def contents_short(counts: dict) -> str:

@@ -565,8 +565,10 @@ class RunTest(Base):
         d = t.done()
         self.assertEqual((d["end"], d["ends"]["wipe"], d["ends"]["encrypt"], d["todo"]), (3, 2, 1, 1))
         row = next(x for x in d["rows"] if x["name"] == "다.csv")
-        self.assertEqual(row["what"], "암호를 걸어 보관 · 다_암호화.zip")
+        self.assertEqual((row["what"], row["did"], row["more"]), ("암호를 걸어 보관 · 다_암호화.zip", "암호를 걸어 보관", "다_암호화.zip"))
         self.assertIn("주민등록번호", row["had"])
+        self.assertEqual(row["kinds"], R.named(row_had := T.ended(self.f("다.csv"))["had"]))                 # 화면이 칸에 들어가는 데까지 적는다 (D-260)
+        self.assertEqual(sum(n for _, n in row["kinds"]), sum(row_had.values()))
         self.assertEqual([x["action"] for x in A.history() if x["detail"].endswith("보존 기간")], ["wipe", "wipe", "encrypt"])       # 적은 까닭은 지운 파일에도 남는다
 
     def test_unread_file_can_be_deleted(self):
@@ -793,6 +795,23 @@ class TableTest(Base):
         self.assertEqual((r["n"], t.table({"type": "email", "answer": "ok"})["total"]), (32, 32))
         self.ok(t.undo())
         self.assertEqual(t.table({"answer": "ok"})["total"], 0)
+
+    def test_files_come_in_the_same_order_every_time(self):
+        """검사가 끝난 차례는 할 때마다 뒤섞인다. 표는 폴더와 이름 차례로 (D-260)."""
+        self.assertEqual(list(dict.fromkeys(x["file"] for off in (0, 50, 100) for x in self.t.table({}, off)["rows"])), ["명단.csv", "의심.txt"])
+        self.sc.files.reverse()
+        for i, f in enumerate(self.sc.files):
+            f["index"] = i
+        self.sc._gen += 1
+        self.assertEqual(self.t.table({})["rows"][0]["file"], "명단.csv")
+
+    def test_what_is_beside(self):
+        """함께 있는 것: 값까지 적은 것과 이름만 적은 것을 함께 준다. 자리가 모자라는 줄은 이름만 적는다 (D-260)."""
+        x = next(x for x in self.t.table({"type": "email", "file": self.at("명단.csv")})["rows"])
+        self.assertEqual((x["kin"], x["beside"]), (["성명", "휴대전화번호"], 2))
+        self.assertTrue(all(a.startswith(b + " ") for a, b in zip(x["near"], x["kin"])))
+        x = self.t.table({"file": self.at("의심.txt")})["rows"][0]
+        self.assertEqual((x["near"], x["kin"], x["beside"]), ([], [], 0))
 
     def test_answer_goes_on_to_the_next_row(self):
         """표에서 답하면 다음의 아직 답하지 않은 줄을 알려 준다. 끝까지 답했으면 앞쪽에 남은 줄."""

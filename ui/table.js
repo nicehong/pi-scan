@@ -2,7 +2,7 @@
    아무 줄이나 누르면 원래 값이 그 자리에 15초 동안 보이고, 고른 줄의 근거·관련 법·답하는 단추가 아래에 나온다. */
 "use strict";
 const NOF = { text: "", type: "", grade: "", sens: "", answer: "", file: "" };       // 거르기 없음
-const COLS = { file: "파일", loc: "문서와 위치", type: "항목", val: "가린 값", grade: "확실한 정도", why: "근거" };      // 너비를 바꿀 수 있는 칸. '함께 있는 것'은 남는 너비를 쓴다
+const COLS = ["f", "at", "ty", "v", "g", "near"];                                       // 너비를 바꿀 수 있는 칸 (칸 제목의 data-col). 나머지는 적힌 글에 맞춘다
 
 Object.assign(Main.prototype, {
   blankTable() { return { T: null, RW: null, back: null, ...this.freshTable({}) }; },
@@ -13,6 +13,7 @@ Object.assign(Main.prototype, {
     if (r.error) { toast(r.error); return null; }
     const at = r.rows.find((x) => s.cur && x.i === s.cur[0] && x.s === s.cur[1]) || r.rows[0], row = at ? await this.late("R", "tidy", "row", at.i, at.s, s.group) : {};
     if (!row || row.error) return null;
+    this.held = null;                                 // 끌어서 바꾼 칸의 왼쪽을 붙들어 두던 것을 푼다
     return { T: r, RW: at ? row : null, cur: at ? [at.i, at.s] : null, page: r.offset, scope: at && row.scopes.some((x) => x.v === s.scope) ? s.scope : "one" };
   },
   async scan_(x) { this.hide(); const d = await this.getTable({ ...this.state, ...x }); if (d && this.state.scr === "table") this.setState({ ...x, ...d }); return d; },
@@ -55,32 +56,33 @@ Object.assign(Main.prototype, {
   eyeRow(x) { const s = this.state; return s.shown && s.shown.f === x.i && s.shown.i === x.s ? this.hide() : this.reveal(x.i, x.s, true); },
 
   // ---------------------------------------------------------------- 칸 너비 (D-208): 칸 제목의 오른쪽 끝을 끌어 바꾸고 두 번 누르면 내용에 맞춘다
-  widths() { return this.cols || S.settings.col_widths || {}; },
-  setCol(k, v, save) {
-    this.cols = v === null ? {} : { ...this.widths(), [k]: Math.round(Math.max(60, v)) }; this.setState({});
-    clearTimeout(this.colT); if (save) this.colT = setTimeout(() => { const c = this.cols; saveSettings({ col_widths: c }).then(() => { if (this.cols === c) this.cols = null; }); }, 300);
+  // 정하지 않은 칸은 runtime.js 의 fit 이 적힌 글에 맞춘다. 끄는 동안에는 왼쪽 칸들을 그대로 붙들어(held), 경계가 끄는 자리를 따라오고 오른쪽 칸들만 늘고 준다
+  widths() { return { ...(this.cols || S.settings.col_widths || {}), ...(this.held || {}) }; },
+  setCol(th, v) {
+    const name = (x) => (x.querySelector(".cg") || { dataset: {} }).dataset.col, px = (x) => Math.round(x.getBoundingClientRect().width), L = [...th.parentElement.children].filter(px), at = L.indexOf(th), mine = this.cols || S.settings.col_widths || {};
+    const spare = L.slice(at + 1).reduce((a, x) => a + (mine[name(x)] ? 0 : Math.max(0, px(x) - x.__least)), 0);          // 오른쪽 칸들이 내줄 수 있는 만큼까지만 넓어진다
+    this.held = Object.fromEntries(L.slice(0, at).map((x) => [name(x), px(x)]));
+    this.saveCols({ ...mine, [name(th)]: Math.round(Math.max(60, Math.min(v, px(th) + spare))) });
   },
-  // 이 칸이 가질 수 있는 가장 큰 너비: 남는 너비를 쓰는 '함께 있는 것'을 좁힌 만큼까지
-  room(th) { const free = th.parentElement.querySelector("[data-c=near]"), w = free ? free.getBoundingClientRect().width : 0; return th.getBoundingClientRect().width + (w ? Math.max(0, w - 90) : 160); },
+  saveCols(c) {
+    this.cols = c; this.setState({});
+    clearTimeout(this.colT); this.colT = setTimeout(() => saveSettings({ col_widths: c }).then(() => { if (this.cols === c) this.cols = null; }), 300);
+  },
   gripDown(e) {
     if (e.button) return; e.preventDefault(); e.stopPropagation();
-    const g = e.currentTarget, k = g.dataset.col, th = g.parentElement, x0 = e.clientX, w0 = th.getBoundingClientRect().width, max = this.room(th); let moved = false;
+    const g = e.currentTarget, th = g.parentElement, x0 = e.clientX, w0 = th.getBoundingClientRect().width; let moved = false;
     g.setPointerCapture(e.pointerId);
-    const move = (ev) => { if (!moved && Math.abs(ev.clientX - x0) < 3) return; moved = true; this.setCol(k, Math.min(max, w0 + ev.clientX - x0)); };
-    const up = () => { g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); g.removeEventListener("pointercancel", up); if (moved) this.setCol(k, this.widths()[k], true); };
+    const move = (ev) => { if (!moved && Math.abs(ev.clientX - x0) < 3) return; moved = true; this.setCol(th, w0 + ev.clientX - x0); };
+    const up = () => { g.removeEventListener("pointermove", move); g.removeEventListener("pointerup", up); g.removeEventListener("pointercancel", up); };
     g.addEventListener("pointermove", move); g.addEventListener("pointerup", up); g.addEventListener("pointercancel", up);
   },
-  gripFit(e) {
-    const g = e.currentTarget, th = g.parentElement, i = [...th.parentElement.children].indexOf(th); let m = 60;
-    th.closest("table").querySelectorAll("tbody tr").forEach((tr) => { const c = tr.children[i], x = c && (c.querySelector(".e, .gg") || c); if (x) m = Math.max(m, x.scrollWidth + 18); });
-    this.setCol(g.dataset.col, Math.min(this.room(th), m + (g.dataset.col === "val" ? 8 : 0)), true);
-  },
+  gripFit(e) { const th = e.currentTarget.parentElement; this.setCol(th, th.__wide); },
   gripKey(e) {
-    if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); return this.setCol("", null, true); }         // 모든 칸을 처음 너비로
+    if (e.key === "Home") { e.preventDefault(); e.stopPropagation(); this.held = null; e.currentTarget.closest("table").__fit = null; return this.saveCols({}); }         // 모든 칸을 다시 적힌 글에 맞춘다
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return undefined;
     e.preventDefault(); e.stopPropagation();
-    const g = e.currentTarget, th = g.parentElement, by = (e.shiftKey ? 60 : 20) * (e.key === "ArrowRight" ? 1 : -1);
-    return this.setCol(g.dataset.col, Math.min(this.room(th), th.getBoundingClientRect().width + by), true);
+    const th = e.currentTarget.parentElement;
+    return this.setCol(th, th.getBoundingClientRect().width + (e.shiftKey ? 60 : 20) * (e.key === "ArrowRight" ? 1 : -1));
   },
 
   // ---------------------------------------------------------------- 화면 자료
@@ -89,7 +91,7 @@ Object.assign(Main.prototype, {
     const cur = s.cur && r.rows.find((x) => x.i === s.cur[0] && x.s === s.cur[1]), eye = !!cur && eyeOf(cur), name = one ? ((r.files.find((f) => f.i === t.file) || (r.rows[0] && { name: r.rows[0].file }) || {}).name || "고른 파일") : "";
     const pick = (k, label, by, opts, v, go) => ({ key: k, label: `${label}${by} 거르기`, value: v === undefined ? String(t[k]) : v, set: (e) => (go ? go(e.target.value) : this.sieve({ [k]: k === "file" && e.target.value !== "" ? Number(e.target.value) : e.target.value })), opts: opts.map((o) => ({ key: o[0], v: String(o[0]), n: o[1] })) });
     const files = r.files.map((f) => [f.i, `${f.name} (${N(f.n)})`]); if (one && !r.files.some((f) => f.i === t.file)) files.unshift([t.file, name]);
-    const w = this.widths(), W = {}; Object.keys(COLS).forEach((k) => { W[k] = w[k] ? `width: ${w[k]}px` : ""; });
+    const w = this.widths(), W = Object.fromEntries(COLS.map((k) => [k, w[k] || null]));
     const at = R ? R.at.replace(/ \(열 '[^']*'\)$/, "") : "", col = R ? (R.at.match(/ \(열 '[^']*'\)$/) || [""])[0] : "";
     const more = r.found > r.base, kept = more ? "적어 둔 것" : "찾은 것";          // 많이 나온 파일은 앞쪽만 적어 둔다: 찾은 수와 표의 수를 함께 말한다
     return {
@@ -103,7 +105,7 @@ Object.assign(Main.prototype, {
         { ...pick("order", "", "", [["file", "파일 차례로"], ["risk", "위험한 것부터"]], s.order, (v) => this.scan_({ order: v, page: 0, cur: null })), label: "차례" }],
       group: s.group, setGroup: () => this.scan_({ group: !s.group, page: 0, cur: null, scope: "one" }), pg: this.pages(r.offset, r.size, r.total, (n) => this.turnTo(n)),
       bulk: on && r.yet > 0, bulkText: !r.total ? "" : !on ? "항목이나 파일로 거르면 한꺼번에 답할 수 있습니다" : r.yet ? `아직 답하지 않은 ${N(r.yet)}건에 한꺼번에 답하기` : "보고 있는 것에 모두 답했습니다", allOk: () => this.bulk("ok"), allNo: () => (r.yet_files > 1 || r.yet > r.size || r.yet_sure ? this.setState({ box: "bulkno" }) : this.bulk("no")),
-      rows: r.rows.map((x) => { const c = !!cur && x === cur, e = eyeOf(x); return { key: `${x.i}/${x.s}`, on: c, cur: String(c), pick: () => (e ? this.hide() : this.choose(x, true)), file: x.file, at: [x.doc, x.at, x.col].filter(Boolean).join(" · "), tip: x.tip, type: x.type, sens: x.sens, t: e ? s.shown.value : x.t, x: x.n > 1 ? `×${N(x.n)}` : "", eye: e, g: GR[x.g], sure: x.sure, near: x.near || "없음", few: x.few || "없음", why: x.why, main: x.main,
+      rows: r.rows.map((x) => { const c = !!cur && x === cur, e = eyeOf(x); return { key: `${x.i}/${x.s}`, on: c, cur: String(c), pick: () => (e ? this.hide() : this.choose(x, true)), file: x.file, at: [x.doc, x.at, x.col].filter(Boolean).join(" · "), tip: x.tip, type: x.type, sens: x.sens, t: e ? s.shown.value : x.t, x: x.n > 1 ? `×${N(x.n)}` : "", eye: e, g: GR[x.g], sure: x.sure, near: x.near.join(" · ") || "없음", few: { list: x.near.length ? x.near : ["없음"], first: 2, brief: x.near.length ? x.kin : null, more: x.beside > x.near.length, tail: (n) => ` 외 ${N(x.beside - n)}` }, why: x.why, main: x.main,
         ok: x.a === "ok", no: x.a === "no", dead: !x.open, yes: (ev) => { ev.stopPropagation(); this.say1(x, "ok"); }, nope: (ev) => { ev.stopPropagation(); this.say1(x, "no"); } }; }), none: !r.total, noneText: on ? "조건에 맞는 것이 없습니다. 거르기를 지우면 모두 나옵니다." : s.on ? "아직 찾은 것이 없습니다. 나오는 대로 보여 드립니다." : "찾은 것이 없습니다.",
       cur: cur && R ? at : "", col, val: cur ? (eye ? s.shown.value : cur.t) : "", why: R ? `근거: ${R.why}` : "", law: R ? (eye ? `앞뒤 글: ${s.shown.before}${s.shown.value}${s.shown.after}` : `관련 법: ${R.law}`) : "", dead: !cur || !cur.open, shut: !cur || !cur.open || blind, seeName: blind ? "볼 수 없음" : eye ? "지금 가리기" : "원래 값 보기", seeTip: blind ? NOSEE : "", scope: s.scope, setScope: (e) => this.setState({ scope: e.target.value }), scopes: R ? R.scopes.map((x) => ({ key: x.v, v: x.v, n: x.name })) : [],
       ok: () => this.mark("ok"), no: () => this.mark("no"), reveal: () => this.eyeRow(cur), open: () => this.look(cur)

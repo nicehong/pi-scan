@@ -249,6 +249,14 @@ LAYOUT = r"""(must) => {
   }
   for (const e of all.filter((x) => 'mid' in x.dataset)) if (at(e.lastElementChild).right > at(e.closest('td,th,li,.tt,.gr') || e).right + 1.5) out.push(`이름 끝이 잘림: ${name(e)}`);
     else if (e.children.length > 1 && e.firstElementChild.scrollWidth > e.firstElementChild.clientWidth && e.firstElementChild.clientWidth < 28) out.push(`이름 앞이 보이지 않음: ${name(e)}`);
+  // 칸 너비 (D-260): 글을 모두 적을 자리가 있는 표에서는 잘린 글이 없어야 한다
+  const fits = {}; document.querySelectorAll('[data-fit]').forEach((t) => (fits[t.dataset.fit] = fits[t.dataset.fit] || []).push(t));
+  for (const [k, T] of Object.entries(fits)) {
+    const f = T[0].__fit, sum = (A) => A.reduce((a, x) => a + x, 0);
+    if (!f) { out.push(`칸 너비를 맞추지 않은 표: ${k}`); continue; }
+    if (sum(f.w) < sum(f.need.map((x) => x.full)) || T[0].querySelector('[data-w]:not([data-w=""])')) continue;
+    for (const e of T.flatMap((t) => [...t.querySelectorAll('.e,.w2,[data-mid]>span:first-child')]).filter(seen)) if (e.scrollWidth > e.clientWidth + 1) out.push(`자리가 남는데 글이 잘림: ${name(e)}`);
+  }
   const L = all.filter((e) => /^(BUTTON|INPUT|SELECT)$/.test(e.tagName));
   L.forEach((a, i) => L.slice(i + 1).forEach((b) => {
     if (a.contains(b) || b.contains(a) || a.closest('tr,li') !== b.closest('tr,li') || pane(a) !== pane(b)) return;
@@ -645,10 +653,13 @@ def table(t):
     p.click("[aria-label='항목으로 거르기'] button:has-text('외국인등록번호')")
     t.wait(f"app.state.T.total === {n['frn']}")
     check("쪽을 넘기고, 항목으로 거르면 첫 쪽부터", ("\n2\n" in f"\n{second}\n" or f"2 / {-(-total // 50)}쪽" in second) and t.js("app.state.T.offset") == 0 and "한꺼번에 답하기" in p.inner_text("main"), f"외국인등록번호 {n['frn']}건")
-    # 칸 너비 (D-208): 끌면 바뀌고, Home 이면 처음으로
+    # 칸 너비 (D-208·D-260): 끌면 그 칸만 바뀌고 왼쪽 칸은 그대로, Home 이면 다시 글에 맞춤
     w = "[...document.querySelectorAll('.d thead th')].map((e) => Math.round(e.getBoundingClientRect().width))"
+    p.focus(".cg[data-col=ty]")
+    p.keyboard.press("Home")
+    time.sleep(0.6)
     w0 = t.js(w)
-    g = p.locator(".cg[data-col=type]").bounding_box()
+    g = p.locator(".cg[data-col=ty]").bounding_box()
     x, y = g["x"] + g["width"] / 2, g["y"] + g["height"] / 2
     p.mouse.move(x, y)
     p.mouse.down()
@@ -657,10 +668,11 @@ def table(t):
     p.mouse.up()
     time.sleep(0.6)
     w1 = t.js(w)
-    p.focus(".cg[data-col=type]")
+    kept = t.js("S.settings.col_widths")
+    p.focus(".cg[data-col=ty]")
     p.keyboard.press("Home")
     time.sleep(0.6)
-    check("칸 너비: 끌면 바뀌고 Home 이면 처음으로", abs(w1[2] - w0[2] - 30) <= 2 and t.js(w) == w0, f"{w0} → {w1}")
+    check("칸 너비: 끌면 그 칸만 바뀌고 Home 이면 다시 글에 맞춤", abs(w1[2] - w0[2] - 30) <= 2 and w1[:2] == w0[:2] and abs(sum(w1) - sum(w0)) <= 2 and kept == {"ty": w1[2]} and t.js(w) == w0, f"{w0} → {w1} {kept}")
     p.click("button:has-text('거르기 지우기')")
     t.wait(f"app.state.T.total === {total}")
     p.click("[aria-label='항목으로 거르기'] button:has-text('민감정보(건강)')")
@@ -833,6 +845,9 @@ def run_plan(t, work, out):
     check("정한 대로 실행: 지울 것은 지우고, 보관할 것은 암호 압축 파일로 바꿈", left == {"다 쓴 메모.txt": False, "바뀔 메모.txt": True, "함께 쓰는 메모.txt": False, "명부 1.csv": False, "명부 2.csv": False, "참석 연락처.csv": True}
           and zips == [True, True], f"{left} {zips}")
     check("검사한 뒤 바뀐 파일은 건드리지 않고 알림", "바뀔 메모.txt 파일은 건드리지 않았습니다" in text)
+    cells = {r[0]: r[1:] for r in t.js("[...document.querySelectorAll('[data-fit=done] tbody tr')].map((r) => [r.querySelector('[data-mid]').textContent, r.querySelector('.nf .sm').textContent, ...[...r.cells].slice(1).map((c) => c.textContent)])")}
+    one = cells["명부 1.csv"]
+    check("마침 표: 파일의 폴더와 들어 있던 것을 모두 적음", one[0] and "암호를 걸어 보관" in one[1] and one[2] == "휴대전화번호 5 · 성명 5", one)
     with open(other, encoding="utf-8") as fh:
         same = NAMES[2] in fh.read()
     p.click("button:has-text('어디에 남았는지 보기')")

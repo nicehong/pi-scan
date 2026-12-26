@@ -6,7 +6,7 @@
   --ln: #E7EAEF; --lc: #DDE1E7; --bd: #C3C9D2; --ib: #858F9E; --ac: #1F3FA8; --ah: #162E7A;
   --on: #FFFFFF; --ti: #E8EDFB; --ch: #EDF0F4; --br: #D3D8DF; --wb: #FFF3DA; --wl: #E3C27C;
   --wi: #744700; --dg: #B42318; --dh: #8E1B12; --dt: #FDF1EF; --do: #FFFFFF; --dim: rgba(16,20,30,.5);
-  --pd: clamp(24px, 3vw, 40px); --sw: clamp(336px, 31.25vw, 400px); --cv: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5' fill='none' stroke='%234A5361' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); color-scheme: light;
+  --pd: max(clamp(24px, 3vw, 40px), calc(50vw - 800px)); --sw: clamp(336px, 31.25vw, 400px); --cv: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2.5 4.5 3.5 3.5 3.5-3.5' fill='none' stroke='%234A5361' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); color-scheme: light;
 }
 :root[data-theme="dark"] {
   --bg: #0E1116; --sf: #171B22; --hd: #1C2129; --ink: #E9ECF1; --in2: #B3BBC7; --in3: #98A1AE;
@@ -103,6 +103,10 @@ label.ln { cursor: pointer }
 .tb.s b { margin-left: 2px }
 .tb:hover { border-color: var(--ib) }
 .tb[aria-pressed="true"] { border-color: var(--ac); background: var(--ti); color: var(--ac); font-weight: 600!important }
+/* 칸 너비는 여기에 적지 않는다: 적힌 글을 재어 runtime.js 의 fit 이 나눈다 (D-260). data-m 은 재는 동안 — 글을 한 줄로 끝까지 편다 */
+.t[data-m], .t[data-m] thead, .t[data-m] tbody { display: block; width: max-content!important }
+.t[data-m] tr, .fs[data-m] .gr { display: grid; width: max-content; grid-template-columns: repeat(9,max-content) }
+.t[data-m] th, .t[data-m] td { width: auto!important; white-space: nowrap }
 .t { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--sf); border: 1px solid var(--lc); border-radius: 12px; overflow: clip }
 .t th, .t td { padding: 0 12px; text-align: left; border-bottom: 1px solid var(--ln) }
 .t thead th, .t thead td { height: 38px; border-bottom-color: var(--lc); background: var(--hd); color: var(--in3); font-size: 13px; font-weight: 500 }
@@ -115,20 +119,6 @@ label.ln { cursor: pointer }
 .l td { font-size: 14px }
 .l tr[data-go="true"] { cursor: pointer }
 .l tr[data-go="true"]:hover td, .l tr[data-go="true"]:hover th { background: var(--hd) }
-.l [data-c="f"] { width: 23.5% }
-.l [data-c="has"] { width: 29% }
-.l [data-c="r"] { width: 12% }
-.l [data-c="mod"] { width: 12.5% }
-.l [data-c="go"] { width: 46px }
-.l [data-c="rn"], .l [data-c="rw"] { width: 31% }
-.l [data-c="rd"] { width: 27.5% }
-.l [data-c="uf"] { width: 21% }
-.l[data-multi="true"] [data-c="uf"] { width: 23.5% }
-.l [data-c="uw"] { width: 24% }
-.l [data-c="ud"] { width: 316px }
-.l [data-c="d1"] { width: 18% }
-.l [data-c="d2"] { width: 28% }
-.l [data-c="d4"] { width: 20% }
 .l.i tbody td, .l.i tbody th { height: 39px; padding-top: 0; padding-bottom: 0 }
 .l[data-multi="true"] [data-c="go"] { display: none }
 .nm { display: block; width: fit-content; max-width: 100%; padding: 0; border: 0; background: none; font-weight: 600!important; text-align: left }
@@ -150,25 +140,11 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .cg::after { content: ""; position: absolute; top: 10px; bottom: 10px; left: 5px; width: 1px; background: var(--bd) }
 .cg:hover::after, .cg:focus-visible::after, .cg:active::after { top: 4px; bottom: 4px; left: 5px; width: 2px; background: var(--ac) }
 .d tbody tr:hover td, .d tbody tr:hover th { background: var(--hd) }
-.d { --e: calc((100vw - 1360px)/7) }
-.d[data-one="true"] { --e: calc((100vw - 1360px)/6) }
-.d [data-c="f"] { width: max(144px,calc(144px + var(--e))) }
-.d [data-c="at"] { width: calc(252px + var(--e)) }
-.d [data-c="ty"] { width: calc(130px + var(--e)) }
-.d [data-c="v"] { width: max(148px,calc(184px + var(--e))) }
-.d [data-c="g"] { width: calc(104px + var(--e)) }
-.d [data-c="w"] { width: calc(130px + var(--e)) }
-.d[data-one="true"] [data-c="at"] { width: calc(278px + var(--e)) }
-.d[data-one="true"] [data-c="ty"] { width: calc(140px + var(--e)) }
-.d[data-one="true"] [data-c="v"] { width: calc(192px + var(--e)) }
-.d[data-one="true"] [data-c="g"] { width: calc(120px + var(--e)) }
-.d[data-one="true"] [data-c="w"] { width: calc(148px + var(--e)) }
-.d [data-c="an"] { width: 128px }
 .vl { display: block; width: fit-content; max-width: 100%; padding: 0 8px; border-radius: 6px; background: var(--ch); line-height: 24px }
 .d .vl { margin-left: -8px; max-width: calc(100% + 8px) }
 .v [data-eye="true"] { background: var(--ac)!important; color: var(--on)!important }
 .v [data-eye="true"], .v [data-hide="true"] { -webkit-user-select: none; user-select: none }
-.an { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px }
+.an { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; width: 112px }
 .v .an .b { min-height: 26px; padding: 0; border-radius: 6px; font-size: 13px }
 .in { height: 44px; padding: 0 14px; border: 1px solid var(--ib); border-radius: 8px; background: var(--sf); min-width: 0 }
 .v select.in { appearance: none; padding-right: 32px; border-color: var(--bd); background: var(--sf) var(--cv) no-repeat right 12px center/12px; text-overflow: ellipsis; cursor: pointer }
@@ -180,6 +156,9 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .ck { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--ac) }
 .w1 { display: flex; align-items: center; gap: 8px; padding: 11px 20px; border: 1px solid var(--wl); border-radius: 12px; background: var(--wb); color: var(--wi) }
 .v .w2.e { display: block; width: fit-content }
+/* 한 줄에 파일 이름과 폴더: 좁으면 폴더부터 줄인다 */
+.nf { display: flex; align-items: baseline; gap: 10px; min-width: 0 }
+.nf>.sm { flex: 0 99 auto; min-width: 0 }
 .w2 { display: inline-block; max-width: 100%; padding: 0 10px; border: 1px solid var(--wl); border-radius: 12px; background: var(--wb); color: var(--wi); font-size: 13px; font-weight: 500; line-height: 22px; white-space: nowrap }
 .g { display: inline-block; width: 11px; height: 11px; flex: none; border: 1.5px solid currentColor; border-radius: 50% }
 .g[data-g="s"] { background: currentColor }
@@ -226,7 +205,7 @@ tr:hover .nm, .gr:hover .nm { text-decoration: underline; text-underline-offset:
 .v .pn button:focus-visible { outline-offset: -3px }
 .ct { flex: none; padding: 14px 20px 12px }
 .fs { flex: 0 1 auto; min-height: 0; overflow: auto }
-.gr { display: grid; grid-template-columns: minmax(0,206fr) minmax(0,130fr) minmax(0,184fr) minmax(0,100fr) minmax(0,122fr) 12px; gap: 0 12px; align-items: center; min-height: 40px; padding: 0 20px; font-size: 14px }
+.gr { display: grid; grid-template-columns: var(--gr); gap: 0 12px; align-items: center; min-height: 40px; padding: 0 20px; font-size: 14px }
 .gh { position: sticky; top: 0; z-index: 1; min-height: 36px; border: solid var(--lc); border-width: 1px 0; background: var(--hd); color: var(--in3); font-size: 13px; font-weight: 500 }
 .h+.h { border-top: 1px solid var(--ln) }
 .h>.gr { cursor: pointer }
@@ -419,7 +398,7 @@ span.no:hover { border-color: transparent }
   .v .bn.up>.b { width: 100px; font-size: 14px }
   .ns { display: inline }
   .bl { display: block }
-  .fr>.f { display: none }
+  .fr:has(select)>.f { display: none }
   .fr>select, .fr>.fd { flex: 1 1 126px; min-width: 0 }
   .v .fr .in { font-size: 14px }
   .v .tp .b.s { width: 92px }
@@ -427,20 +406,9 @@ span.no:hover { border-color: transparent }
   .tb.s { padding: 0 9px; font-size: 13px }
   .v select.in.s { padding-left: 10px; font-size: 13px }
   .t th, .t td { padding: 0 8px }
-  .l [data-c="d1"] { width: 20% }
-  .l [data-c="d2"] { width: 24% }
-  .l [data-c="d4"] { width: 23% }
   .l tbody td, .l tbody th { height: 48px; padding-top: 3px; padding-bottom: 3px }
   .l th:first-child, .l td:first-child { padding-left: 16px }
   .l th:last-child, .l td:last-child { padding-right: 14px }
-  .l [data-c="f"] { width: 19.4% }
-  .l [data-c="has"] { width: 30.4% }
-  .l [data-c="r"] { width: 11% }
-  .l [data-c="mod"] { width: 13.9% }
-  .l [data-c="go"] { width: 32px }
-  .l [data-c="rn"], .l [data-c="rw"] { width: 27% }
-  .l[data-multi="true"] [data-c="f"] { width: 23.4% }
-  .l[data-multi="true"] [data-c="has"] { width: 30% }
   .l.i tbody td, .l.i tbody th { height: 37px }
   .pg { --pt: 16px; gap: 12px }
   .v h1 { font-size: 25px; line-height: 32px }
@@ -466,7 +434,7 @@ span.no:hover { border-color: transparent }
   .q button { gap: 7px; padding: 0 8px }
   .q label { padding-left: 8px }
   .q label+button { gap: 5px; padding: 0 6px 0 5px }
-  .gr { grid-template-columns: minmax(0,174fr) minmax(0,112fr) minmax(0,160fr) 88px 12px; gap: 0 8px; padding: 0 16px; font-size: 13px }
+  .gr { gap: 0 8px; padding: 0 16px; font-size: 13px }
   .wk>aside .op { gap: 10px; padding-left: 10px; padding-right: 10px }
   .gx, .ct { padding-left: 16px; padding-right: 16px }
   .ct { padding-top: 10px; padding-bottom: 10px }
@@ -478,44 +446,19 @@ span.no:hover { border-color: transparent }
   .ln { min-height: 50px }
   .tc label.ln { min-height: 52px }
   .c4>li { padding: 10px 14px 12px }
-  .d { --e: max(0px,calc((100vw - 1090px)/6)) }
-  .d[data-one="true"] { --e: calc((100vw - 1028px)/5) }
-  .d [data-c="f"] { width: calc(144px + var(--e)) }
-  .d [data-c="ty"] { width: calc(114px + var(--e)) }
-  .d [data-c="v"] { width: calc(192px + var(--e)) }
-  .d [data-c="g"] { width: calc(100px + var(--e)) }
-  .d [data-c="w"] { width: calc(114px + var(--e)) }
-  .d[data-one="true"] [data-c="ty"] { width: calc(126px + var(--e)) }
-  .d[data-one="true"] [data-c="v"] { width: calc(204px + var(--e)) }
-  .d[data-one="true"] [data-c="g"] { width: calc(112px + var(--e)) }
-  .d[data-one="true"] [data-c="w"] { width: calc(130px + var(--e)) }
-  .d [data-c="at"], .d[data-one="true"] [data-c="at"] { width: auto }
-  .d [data-c="an"] { width: 112px }
-  .d[data-one="true"] [data-c="an"] { width: 120px }
+  .an { width: 100px }
 }
 @media (max-width: 999px) {
   .x9 { display: none }
   .no { display: none }
   .nw { display: inline }
-  .gr { grid-template-columns: minmax(0,1fr) 112px 104px 84px }
   .gr>.ar, .gr>span>.sm { display: none }
   .ct p.s4 { visibility: hidden }
   .v .ct>p.sm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
   .dz { gap: 6px; padding: 0 8px }
   .dz .b { width: 88px!important; padding: 0!important }
   .l [data-c="go"], .l .r { display: none }
-  .l [data-c="f"], .l[data-multi="true"] [data-c="f"] { width: 21% }
-  .l [data-c="has"], .l[data-multi="true"] [data-c="has"] { width: auto }
-  .l [data-c="r"] { width: 84px }
-  .l [data-c="rw"] { width: 46% }                          /* '실행하면' 칸이 없을 때: 지울 파일의 이름을 알아볼 수 있게 */
-  .l [data-c="mod"] { width: 132px }
-  .l[data-multi] thead th:nth-child(5) { width: 222px }
-  .fr>[role="group"] { flex: 1 0 100% }
-  .d[data-one] [data-c="ty"] { width: 114px }
-  .d[data-one] [data-c="v"] { width: 192px }
-  .d[data-one] [data-c="g"] { width: 100px }
-  .d[data-one] [data-c="w"] { width: 114px }
-  .d[data-one] [data-c="an"] { width: 112px }
+  .fr:has(select)>[role="group"] { flex: 1 0 100% }
   .d[data-one="false"] tr>:nth-child(7) { display: none }
 }
 @media (max-width: 759px) {

@@ -6,6 +6,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const N = (n) => Number(n || 0).toLocaleString("ko-KR");
+// 칸에 들어가는 데까지 적는 글 (runtime.js parts). all 은 다 적은 글이다. amounts 는 [항목 이름, 수]를 적고 못 적은 것은 '그 밖에 N'으로 줄인다
+const words = (L, x = {}) => { const list = L.filter(Boolean); return { pre: x.pre, post: x.post, brief: x.brief, tail: x.tail || (() => ""), list, all: `${x.pre || ""}${list.join(" · ")}${x.post || ""}` }; };
+const amounts = (L, x = {}) => (L.length ? words(L.map(([a, n]) => `${a} ${N(n)}`), { pre: x.pre, post: x.post, tail: (k) => ` · 그 밖에 ${N(L.slice(k).reduce((a, p) => a + p[1], 0))}` }) : words([x.had]));
 const baseName = (p) => String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 const dirName = (p) => { const s = String(p), i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/")); return i > 0 ? s.slice(0, i) : s; };
 const secText = (t) => {
