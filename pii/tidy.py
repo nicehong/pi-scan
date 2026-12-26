@@ -11,11 +11,12 @@ import os
 import re
 import threading
 import time
+import zlib
 from collections import Counter
 
 from . import actions as A
 from . import review as R
-from .answers import Answers
+from .answers import Answers, unlisted
 from .compact import gkey, is_fp
 from .detectors import GRADE_ORDER, TYPE_NAMES
 from .extractors import GROUP_NAME, MAIL_EXT
@@ -31,6 +32,7 @@ LIST = 100         # 목록의 한 쪽
 SHOW = 200         # 실행 화면에 줄로 보여 줄 파일 수
 FACTS = 300        # 알림 창 하나에 적는 줄 수
 SAME = 100         # 같은 값이 있는 다른 파일로 보여 줄 수
+QUICK = 2.0        # 답한 뒤 다시 읽어야 맞는 파일(찾은 것이 많아 줄로 다 적지 못한 것)을 그 자리에서 읽는 한도: 지난번에 걸린 시간을 더해 이 초까지
 VIEW_ROWS = 300_000                             # 묶음을 기억해 둘 줄 수의 합
 WAY = {"del": "지우기", "lock": "암호 보관"}
 DID = {"wipe": "완전 삭제", "recycle": "휴지통으로 보냄", "encrypt": "암호를 걸어 보관", "fix": "직접 고친 뒤 다시 검사", "gone": "직접 지움",
@@ -38,7 +40,9 @@ DID = {"wipe": "완전 삭제", "recycle": "휴지통으로 보냄", "encrypt": 
 RAN = ("wipe", "recycle", "encrypt", "fix", "gone")        # 파일이 바뀐 것 — 되돌릴 수 없다
 WORD = {"ok": "ok", "no": "fp", "": ""}          # 화면의 답 → 답 기록의 말
 DOING = {"compress": "암호를 걸어 압축하는 중", "verify": "압축 파일을 열어 내용을 확인하는 중", "wipe": "원본을 지우는 중", "done": "마무리하는 중"}
+SCOPES = ("one", "col", "doc", "every", "kind")
 BUSY = {"error": "실행이 끝난 뒤 할 수 있습니다."}
+MOVED = {"error": "그사이 이 파일의 결과가 바뀌어 답을 적지 않았습니다. 다시 보고 답해 주세요.", "gone": True}
 SCANNING = {"error": "검사가 끝난 뒤 할 수 있습니다."}
 
 
@@ -99,6 +103,7 @@ class Tidy:
         self.kept: dict = {}          # 그대로 두기로 한 파일의 앞 결과 — 취소하면 다시 검사하지 않고 되돌린다
         self.order: list = []         # 목록에 마지막으로 보인 차례 — 답하는 동안 '다음 파일'이 바뀌지 않게
         self._views: dict = {}
+        self._moves: dict = {}        # 마지막 답으로 적힌 줄이 달라진 파일 {번호: {앞의 검출 번호: 지금의 검출 번호}}
         self._pl = self._cells = (None,)
         self._pack = ""               # 하나로 묶을 때 만들 파일의 이름 — 실행 화면에 적은 것
 
@@ -124,7 +129,7 @@ class Tidy:
     @staticmethod
     def _found(f) -> int:
         """찾은 것의 수. 많이 나온 파일은 앞쪽만 적어 두므로(상세 상한) 적어 둔 줄보다 많을 수 있다."""
-        return f["total"] + f.get("fp_count", 0) if f.get("truncated") else len(f["findings"])
+        return f["total"] + f.get("fp_count", 0)
 
     def counts(self) -> dict:
         files, at = self._places()
@@ -173,8 +178,8 @@ class Tidy:
             out["folders"] = [{"path": d, "name": self._folder(d.rstrip("\\/")), "n": n} for d, n in dirs.most_common(200)] if len(dirs) > 1 else []
         if tab == "fin":
             out["ran"] = sum(1 for f in L if self._ran(f))
-        if tab == "unread":
-            out["facts"] = self.facts("dirs", "off")
+        if tab != "fin":
+            out["facts"] = self.facts(*(("dirs", "off") if tab == "unread" else ("answers", "stale")))
         if text and text.strip() and not L:
             out["other"] = self._elsewhere(tab, text.strip().lower())
         return out
@@ -192,15 +197,19 @@ class Tidy:
         files, at = self._places()
         dirs, off, out = self.sc.unreadable_dirs, self.sc.skipped_by_type, []
 
-        def add(k, n, t, sub, make, warn=False):
+        def add(k, n, t, sub, make, warn=False, act=""):
             if n and (not only or k in only):
                 L = make()
-                out.append({"k": k, "t": t.format(f"{n:,}"), "sub": sub, "warn": warn,
+                out.append({"k": k, "t": t.format(f"{n:,}"), "sub": sub, "warn": warn, "act": act,
                             "more": L[:FACTS] + ([f"그 밖에 {len(L) - FACTS:,}개가 더 있습니다. 엑셀로 저장하면 모두 볼 수 있습니다."] if len(L) > FACTS else [])})
 
         def of(test, say):
             L = [f for f, p in zip(files, at) if test(f, p)]
             return len(L), lambda: [f"{f['path']}{say(f)}" for f in L]
+        add("answers", self.sc.unread_answers, "전에 한 답을 이 결과에 적용하지 못했습니다", "답을 적어 둔 아래 파일을 읽지 못해, 전에 ‘맞음’이나 ‘아님’으로 답한 것이 답하지 않은 것으로 나올 수 있습니다. 답은 지워지지 않았습니다. "
+            "이 파일을 쓰고 있는 프로그램이 있으면 닫고 [다시 적용]을 눌러 주세요.", lambda: [A._path()], True, "다시 적용")
+        add("stale", len(self.sc.stale), "답을 모두 적용하려면 다시 읽어야 하는 파일 {}개", "찾은 것이 많아 앞쪽만 적어 둔 파일 등입니다. 적어 두지 않은 것에도 답을 적용하려면 파일을 다시 읽어야 하고, 그 전에는 건수가 맞지 않을 수 있습니다. "
+            "결과를 저장할 때에는 먼저 다시 읽습니다.", lambda: [files[i]["path"] for i in sorted(self.sc.stale)], True, "지금 다시 읽기")
         add("dirs", len(dirs), "열지 못한 폴더 {}곳", "이 폴더 안의 파일은 검사하지 못했습니다. 폴더를 열 수 있는 권한을 받은 뒤 다시 검사해 주세요.",
             lambda: [f"{d['path']} — {d['reason']}" for d in dirs], True)
         add("off", sum(off.values()), "설정에서 끈 형식의 파일 {}개", "검사하지 않았습니다. 설정의 ‘파일 형식’에서 켜고 다시 검사하면 읽습니다.",
@@ -273,9 +282,18 @@ class Tidy:
         return ok, no, f["total"] - ok
 
     # ------------------------------------------------------------ 파일 하나
+    @staticmethod
+    def _listing(f) -> tuple:
+        """적힌 줄이 무엇인지의 표. 답만 바뀌면 그대로고, 다시 읽었거나 검사할 때 뺀 줄이 나오고 들어가면 달라진다 (answers.lay)."""
+        return f["path"], f.get("mtime_ns"), len(f["findings"]), f.get("rescanned"), tuple(n for n, _ in f.get("hid") or ())
+
+    def _mark(self, f) -> str:
+        """_listing 을 짧게. 화면은 검출을 번호로 부르므로, 이것이 달라졌으면 같은 번호가 다른 줄일 수 있다."""
+        return f"{zlib.crc32(repr(self._listing(f)).encode()):08x}"
+
     def view(self, f) -> R.FileView:
-        """이 파일의 묶음. 답이 바뀌어도 줄은 그대로라 기억해 둔 것을 쓴다."""
-        sig = f["path"], f.get("mtime_ns"), len(f["findings"]), f.get("rescanned")
+        """이 파일의 묶음. 답이 바뀌어도 줄이 그대로면 기억해 둔 것을 쓴다."""
+        sig = self._listing(f)
         got = self._views.pop(f["index"], None)
         if not got or got[0] != sig:
             got = sig, R.FileView(f)
@@ -296,9 +314,14 @@ class Tidy:
 
     def file(self, i: int, q: dict = None) -> dict:
         """파일 하나의 화면. q: opened 펼친 묶음 · show {묶음: 보여 줄 수} · sel 고른 값 · ask 묻는 묶음 · next {key, after} 다음 물음을 찾아 줌 ·
-        enter 처음 열 때(의심만 있으면 물음부터) · to 표에서 고른 검출(그 묶음을 펼쳐 보여 줌) · skip 넘어간 값 · offset 묶음의 쪽."""
+        enter 처음 열 때(의심만 있으면 물음부터) · to 표에서 고른 검출(그 묶음을 펼쳐 보여 줌) · skip 넘어간 값 · offset 묶음의 쪽 ·
+        sig 이 번호들을 얻은 화면의 sig. 그 뒤 적힌 줄이 달라졌으면(moved) 번호로 된 것은 모두 버리고 처음 물음부터 찾는다."""
         q = q or {}
         f = self.sc.files[int(i)]
+        sig = self._mark(f)
+        moved = bool(q.get("sig")) and q["sig"] != sig
+        if moved:
+            q = {"next": {}} if q.get("next") else {}
         rows, v, at = f["findings"], self.view(f), R.place(f)
         open_ = at in ("todo", "unread")
         sel, key = [s for s in q.get("sel") or () if 0 <= s < len(rows)], str(q.get("ask") or "")
@@ -325,10 +348,12 @@ class Tidy:
                  firm=sum(1 for x in rows if x["grade"] != "suspect" and R.said(x) != "no"),
                  pos=n, of=of, prev=prev, next=nx, groups=v.rows_view(rows, opened, q.get("show"), offset, sel), n_groups=len(v.groups), offset=offset,
                  ask=key if key and v.group(key) else "", sel=sel, opened=sorted(opened), hard=self._hard([f]), stale=f["index"] in self.sc.stale, notes=self._notes(f),
-                 unseen_total=0, undo=self._last(), counts=self.counts(), sig=f"{len(rows)}/{f.get('mtime_ns')}/{f.get('rescanned')}")
+                 unseen_total=0, undo=self._last(), counts=self.counts(), sig=sig, moved=moved)
         d["unseen_total"] = len(rows) - sum(g["n"] - g["unseen"] for g in d["groups"])         # 화면에 나올 수 있는 것보다 많은 것
         d["card"] = self._card(f, v, sel, d["ask"])
-        if not open_:
+        if at in ("none", "empty"):
+            d["end"] = {"what": "나온 것이 없는 파일", "did": "", "why": "", "gone": False, "ran": True}
+        elif not open_:
             e = ended(f)
             d["end"] = {"what": DID.get(e["what"], e["what"]), "did": e["what"], "why": e.get("why") or "", "gone": f["status"] == "removed", "ran": self._ran(f)}
         return d
@@ -406,9 +431,11 @@ class Tidy:
 
     # ------------------------------------------------------------ 답
     def answer_file(self, i: int, what: dict, verdict: str, reason: str = "") -> dict:
-        """파일 화면에서 한 답. what: items 고른 값(첫 검출 번호) / group 묶음(left 면 아직 답하지 않은 것만) / all 모두.
+        """파일 화면에서 한 답. what: items 고른 값(첫 검출 번호) / group 묶음(left 면 아직 답하지 않은 것만) / all 모두 · sig 화면이 받은 file 의 sig.
         묶음이나 모두에 답할 때 unseen 은 화면에 나오지 않은 건수 — 몇 건을 보고 답했는지 답 기록과 결과 저장에 남긴다 (D-237)."""
         f = self.sc.files[int(i)]
+        if what.get("sig") and what["sig"] != self._mark(f):
+            return MOVED
         rows, v = f["findings"], self.view(f)
         if what.get("all"):
             seqs = list(range(len(rows)))
@@ -434,9 +461,14 @@ class Tidy:
         L = self._pick(indices)
         return self._answer([(f["index"], range(len(f["findings"]))) for f in L], verdict, reason=f"파일 {len(L):,}개의 {sum(len(f['findings']) for f in L):,}건에 한꺼번에 답함")
 
-    def answer_row(self, i: int, s: int, verdict: str, scope: str = "one", grouped: bool = False) -> dict:
-        """표에서 고른 줄에 한 답. scope: one 이 한 건 / col 같은 열 / doc 이 파일의 같은 값 / every 모든 파일의 같은 값 / kind 이 파일의 같은 항목."""
+    def answer_row(self, i: int, s: int, verdict: str, scope: str = "one", grouped: bool = False, sig: str = "") -> dict:
+        """표에서 고른 줄에 한 답. scope: one 이 한 건 / col 같은 열 / doc 이 파일의 같은 값 / every 모든 파일의 같은 값 / kind 이 파일의 같은 항목. sig: 표의 그 줄에 있던 sig.
+        돌려주는 것에 at 답한 줄의 지금 자리 (답을 지워 줄이 빠졌으면 없음) · next 아직 답하지 않은 다음 줄."""
+        if scope not in SCOPES:
+            return {"error": "알 수 없는 범위입니다."}          # 모르는 이름을 '이 한 건'으로 보지 않는다 (D-264)
         f = self.sc.files[int(i)]
+        if sig and sig != self._mark(f):
+            return MOVED
         scope = "doc" if grouped and scope == "one" else scope
         parts = [(f["index"], self._reach(f, int(s), scope))]
         if scope == "every" and not verdict:                    # 답을 지우는 것은 파일마다
@@ -444,18 +476,37 @@ class Tidy:
             parts += [(j, [n for n, y in enumerate(self.sc.files[j]["findings"]) if gkey(y) == k]) for j, *_ in self._same(f, f["findings"][int(s)])[1]]
         refs = self._cells[1]["refs"] if len(self._cells) > 1 else []          # 답하기 전에 보고 있던 표의 차례
         out = self._answer(parts, verdict, scope)
-        if out.get("ok") and verdict:
-            out["next"] = self._next_yet(refs, f["index"] << 32 | int(s), grouped)
+        if out.get("ok"):
+            out["at"] = self._now_at(f["index"], int(s))
+            if verdict:
+                out["next"] = self._next_yet(refs, f["index"] << 32 | int(s))
         return out
 
-    def _next_yet(self, refs, r: int, grouped: bool):
+    def _now_at(self, i: int, s: int):
+        """마지막 답을 하기 전의 검출 번호 → 지금의 자리 [파일 번호, 검출 번호]. 지금은 적혀 있지 않으면 None."""
+        s = self._moves[i].get(s) if i in self._moves else s
+        return None if s is None or s >= len(self.sc.files[i]["findings"]) else [i, s]
+
+    def _next_yet(self, refs, r: int):
         """표에서 답한 줄 다음의 아직 답하지 않은 줄 [파일 번호, 검출 번호]. 끝까지 없으면 처음부터 찾는다."""
         k = refs.index(r) if r in refs else -1
         for q in (*refs[k + 1:], *refs[:max(k, 0)]):
-            f = self.sc.files[q >> 32]
-            if (q & 0xFFFFFFFF) < len(f["findings"]) and not R.said(f["findings"][q & 0xFFFFFFFF]) and R.place(f) in ("todo", "unread"):
-                return [q >> 32, q & 0xFFFFFFFF]
+            at, f = self._now_at(q >> 32, q & 0xFFFFFFFF), self.sc.files[q >> 32]
+            if at and not R.said(f["findings"][at[1]]) and R.place(f) in ("todo", "unread"):
+                return at
         return None
+
+    def _moved(self, was: dict) -> dict:
+        """was {파일 번호: 앞 결과} 가운데 적힌 줄이 달라진 파일의 {앞의 검출 번호: 지금의 검출 번호}. 같은 자리의 같은 값이면 같은 줄로 본다."""
+        out = {}
+        for i, a in was.items():
+            b = self.sc.files[i]
+            if a is not b and self._listing(a) != self._listing(b):
+                at: dict = {}
+                for k, x in enumerate(b["findings"]):
+                    at.setdefault(self._item(x)[:2] + (gkey(x),), k)
+                out[i] = {s: at[k] for s, x in enumerate(a["findings"]) if (k := self._item(x)[:2] + (gkey(x),)) in at}
+        return out
 
     def _reach(self, f, s: int, scope: str) -> list:
         rows = f["findings"]
@@ -488,7 +539,7 @@ class Tidy:
         if verdict not in WORD or not any(want.values()):
             return {"error": "답할 것을 골라 주세요."}
         with self.lock:
-            files = self.sc.files
+            files, self._moves = self.sc.files, {}
             targets, bad, n, types = set(), [], 0, set()
             try:
                 with A.together():                              # 파일이 많아도 저장은 한 번
@@ -506,21 +557,33 @@ class Tidy:
                 return {"error": str(e) if isinstance(e, A.ActionError) else f"답을 적지 못했습니다 ({type(e).__name__})"}
             if not ch:
                 return dict(bad[0], bad=bad) if bad else {"ok": True, "n": n, "moved": [], "bad": [], "undo": self._last()}
-            was = {i: R.place(files[i]) for i in targets}
-            self.sc.apply_answers(sorted(targets))
+            was = {i: files[i] for i in targets | self.sc.stale}
+            self._settle(sorted(targets))
+            self._moves = self._moved(was)
+            back = sum(self._back(files[i]) - self._back(was[i]) for i in self._moves)
             plans, moved = {}, []
             for i in targets:
                 if R.place(files[i]) == "fin":
                     if files[i].get("plan"):
                         plans[i] = files[i]["plan"]
                         self.sc.patch(i, plan=None)
-                    if was[i] != "fin":
+                    if R.place(was[i]) != "fin":
                         moved.append(files[i]["name"])
             what = f"{TYPE_NAMES[next(iter(types))]} " if len(types) == 1 else ""
             label = f"{what}{n:,}건에 " + {"ok": "맞다고 답함", "no": "아니라고 답함", "": "답한 것을 지움"}[verdict]
             self._push(label, ch=ch, path=files[next(iter(want))]["path"], plans=plans, targets=sorted(targets))
             self.changed()
-            return {"ok": True, "n": n, "what": what.strip(), "moved": moved, "bad": bad, "undo": self._last()}
+            return {"ok": True, "n": n, "what": what.strip(), "moved": moved, "bad": bad, "back": back, "undo": self._last()}
+
+    @staticmethod
+    def _back(f) -> int:
+        """검사할 때 뺐지만 사람이 그 값에 답해 나온 줄의 수 (answers.lay)."""
+        return sum(1 for x in f["findings"] if x.get("gone"))
+
+    def _settle(self, indices) -> None:
+        """바뀐 답을 결과에 맞춘다. 다시 읽어야 맞는 파일은 금방 읽을 수 있으면 바로 읽고, 아니면 다시 읽을 파일로 남겨 화면에 알린다."""
+        self.sc.apply_answers(indices)
+        self.refresh(QUICK)
 
     @staticmethod
     def _bad(f, e, text: str) -> dict:
@@ -548,7 +611,7 @@ class Tidy:
             values = {(x["vh"], x["type_id"]): x["masked"] for x in pick}
             for (vh, t), masked in values.items():
                 (A.mark_value if no else A.confirm_value)(vh, t, masked, path, reason)
-            targets |= self._having({vh for vh, _ in values})
+            targets |= self._having({vh for vh, _ in values}) | self._cut(types)
         elif scope == "kind":
             for t in types:
                 type_rule(t)
@@ -596,9 +659,13 @@ class Tidy:
         return Answers(A.exceptions_for_scan(), f["size"], lambda: A.file_print(f["path"]))
 
     def _having(self, values: set) -> set:
-        """이 값 지문이 나온 파일 번호."""
+        """이 값 지문이 나온 파일 번호. 검사할 때 뺀 줄에만 있는 파일도 — 값에 답하면 그 줄이 나온다 (answers.shown)."""
         want = {bytes.fromhex(v) for v in values}
-        return {g["index"] for g in self.sc.files if any(x.vh in want for x in self.sc._compact_findings(g))}
+        return {g["index"] for g in self.sc.files if any(x.vh in want for x in self.sc._compact_findings(g)) or any(x["vh"] in values for _, x in g.get("hid") or ())}
+
+    def _cut(self, types) -> set:
+        """이 항목을 줄로 다 적지 못한 파일 번호 — 값에 한 답은 적지 않은 것에도 걸릴 수 있다 (answers.reapply 가 다시 읽을지 정한다)."""
+        return {g["index"] for g in self.sc.files if not unlisted(g).isdisjoint(types)}
 
     def _clear(self, f, seqs, seen, picked: dict) -> set:
         """답을 지운다. 그 답이 고른 것(picked {파일 번호: 검출 번호})에만 걸린 넓은 답(열·항목·값)이면 그 답째 지우고, 다른 것에도 걸리면 이 자리만 뺀다."""
@@ -610,7 +677,7 @@ class Tidy:
         for kind, key in wide:
             if kind in ("values", "ok_values"):
                 hit = self._having({key[0]})
-                targets |= hit
+                targets |= hit | self._cut({rows[s]["type_id"] for s in seqs})
                 if all(s in picked.get(i, ()) for i in hit for s, x in enumerate(self.sc.files[i]["findings"]) if x.get("vh") == key[0]):
                     A.remove_exception(kind, key[0])
                 continue
@@ -718,7 +785,7 @@ class Tidy:
             else:
                 rescan.append(i)
         ch = A.changes(before)
-        self.sc.apply_answers([i for i in put if i not in rescan])
+        self._settle([i for i in put if i not in rescan])
         if rescan:
             self.sc.rescan(rescan)
         return ch, put, rescan
@@ -767,7 +834,7 @@ class Tidy:
             if not ch:
                 return {"error": "이미 취소한 기록입니다."}
             touched = [] if put else list(range(len(files)))
-            self.sc.apply_answers(touched)
+            self._settle(touched)
             self._push(f"{self._who([files[i] for i in mine])}: 다시 정하기" if mine else "답한 기록 하나를 취소함", ch=ch, put=put, targets=touched)
             self.changed()
             return {"ok": True, "n": len(mine), "undo": self._last()}
@@ -804,22 +871,35 @@ class Tidy:
                 if old["status"] == "excepted":                 # '다시 정하기'를 되돌림 → 그대로 두기로 한 상태로
                     self.kept[i] = self.sc.files[i]
                 self.sc.put(i, old)
-            self.sc.apply_answers(sorted({*u["targets"], *(i for i, f in u["put"].items() if f["status"] != "excepted")}))
+            self._settle(sorted({*u["targets"], *(i for i, f in u["put"].items() if f["status"] != "excepted")}))
             for i, plan in u["plans"].items():
                 self.sc.patch(i, plan=plan)
             self.changed()
             return {"ok": True, "id": u["id"], "label": u["label"], "undo": self._last()}
 
-    def refresh(self) -> dict:
-        """답을 바꾼 뒤 건수가 정확하지 않은 파일(찾은 것이 많아 줄로 다 적지 못한 것)을 다시 검사한다."""
-        if self.running or self.sc.running:
-            return {"ok": True, "n": 0}
-        with self.lock:
-            L = sorted(self.sc.stale)
-            if L:
-                self.sc.rescan(L)
-                self.changed()
-            return {"ok": True, "n": len(L)}
+    @staticmethod
+    def _took(f) -> float:
+        """다시 읽는 데 걸릴 시간의 어림(초): 지난번에 걸린 시간. 모르면 1MB에 1초로 본다."""
+        return f.get("took") or f.get("elapsed") or f["size"] / 1024 ** 2
+
+    def refresh(self, within: float = None) -> dict:
+        """답을 모두 적용하려면 다시 읽어야 하는 파일(찾은 것이 많아 줄로 다 적지 못한 것)을 다시 읽는다. within: 걸릴 시간을 더해 이 초까지만.
+        검사할 때 읽지 못한 답 기록이 있으면 먼저 적용해 본다. 검사한 뒤 고쳤거나 없어진 파일은 앞의 결과와 답을 그대로 둔다 (Scanner.rescan 의 same)."""
+        n = 0
+        if within is None and self.sc.unread_answers and not (self.running or self.sc.running):
+            with self.lock:
+                self.sc.apply_answers()
+            n = not self.sc.unread_answers
+        for i in sorted(self.sc.stale, key=lambda i: self._took(self.sc.files[i])):
+            with self.lock:                                     # 한 파일마다 — 많으면 그 사이에 다른 답도 할 수 있게
+                if self.running or self.sc.running:
+                    break
+                if within is not None and (within := within - self._took(self.sc.files[i])) < 0:
+                    break
+                n += len(self.sc.rescan([i], same=True))
+        if n and within is None:
+            self.changed()
+        return {"ok": True, "n": int(n), "left": len(self.sc.stale), "unread": self.sc.unread_answers}
 
     # ------------------------------------------------------------ 직접 고친 뒤·읽지 못한 파일 다시 검사
     def recheck(self, indices) -> dict:
@@ -950,6 +1030,9 @@ class Tidy:
                 offset = refs.index(r) // TABLE * TABLE
         offset = max(0, min(int(offset or 0), (len(refs) - 1) // TABLE * TABLE if refs else 0))
         page = [self._cell(r, bool(q.get("group"))) for r in refs[offset: offset + TABLE]]
+        sigs = {i: self._mark(self.sc.files[i]) for i in {x["i"] for x in page}}
+        for x in page:
+            x["sig"] = sigs[x["i"]]
         yet = Counter()
         sure = 0
         filtered = any(q.get(k) not in (None, "") for k in ("type", "grade", "sens", "answer", "file", "text"))

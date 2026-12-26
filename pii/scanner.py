@@ -15,7 +15,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable, Optional
 
 from .context import apply_record_rules, load_sensitive
-from .detectors import CASE_ADMIN, Detector, TALK_NAME, TYPE_MAP, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
+from .detectors import Detector, TALK_NAME, TYPE_MAP, TYPE_NAMES, lot_header_line, id_talk, example_heading, example_title
 from .extractors import (ARCHIVE_EXT, FORMAT_NAME, IMAGE_EXT, MAIL_EXT, GROUP_NAME, GROUP_OF_EXT, SUB_EXT, SUPPORTED_EXT, TABLE_EXT, VIDEO_EXT, CannotScan,
                          allowed_ext, iter_segments)
 from .extractors import pieces
@@ -28,7 +28,7 @@ from .locs import col_key
 from .loose13 import BARE13, BARE_DROP, Loose13
 from . import links, session_store, tempfiles
 from .session_store import answers_for, exc_sig, fingerprint, of_size
-from .answers import Answers, all_listed, pii_file, reapply, unchanged
+from .answers import HID_MAX, Answers, lay, note_rest, picked, pii_file, rank, reapply, shown, unchanged, unlisted, weave
 from .compact import CFinding, compact_file, gkey, is_fp
 from .settings import GRADE_ORDER, normalize, resolve_workers
 
@@ -343,34 +343,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         det, sens = _detector(settings)
         drop0 = Counter(det.dropped)          # 작업자 프로세스에서 탐지기를 다시 쓰므로 이 파일에서 늘어난 만큼만 (D-157)
         judge = Answers(exc, st.st_size, sha.get).judge            # 사람의 답: 오탐·개인정보 맞음 (D-31·D-84·D-127·D-201·D-257)
-        fp_rows_hi = [None]          # 상세 칸을 오탐 줄이 채웠을 때 처리하지 않은 검출에 자리를 내줄 오탐 줄 찾기 시작점
-        maybe_n = [0]                # 아직 뺄 수 있는 줄(may_go)의 수 — 따로 cap 개까지 담아 두고 파일이 끝나면 정함 (D-251)
-
-        def add_row(row, is_fp):
-            """상세 상한(cap): 처리하지 않은 검출이 먼저 — 칸이 차면 오탐 줄을 뒤에서부터 빼고 넣는다 (D-127 N-1).
-            빼는 것은 오탐 줄의 상세 표시뿐이고 건수(fp_count)는 그대로."""
-            rows = res["findings"]
-            if may_go(row):
-                if maybe_n[0] < cap:
-                    maybe_n[0] += 1
-                    rows.append(row)
-                return
-            if len(rows) - maybe_n[0] < cap:
-                rows.append(row)
-                return
-            if is_fp:
-                return
-            j = len(rows) - 1 if fp_rows_hi[0] is None else min(fp_rows_hi[0], len(rows) - 1)
-            while j >= 0 and not rows[j].get("fp"):
-                j -= 1
-            if j < 0:
-                fp_rows_hi[0] = -1
-                res["truncated"] = True
-                return
-            del rows[j]
-            fp_rows_hi[0] = j - 1
-            rows.append(row)
-
         min_order = GRADE_ORDER[settings["min_grade"]]
         cap = int(settings.get("max_findings_per_file", 2000))
         table = ext in TABLE_EXT
@@ -385,8 +357,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         id_page = [None, 0, 0]                    # [쪽, 그 쪽에서 본 신분 번호 낱말(id_talk), 지난 단위 수] (D-210·D-251)
         video_report: list = []
         has_inner = ext in ARCHIVE_EXT or ext in MAIL_EXT         # 안의 파일(압축·메일 첨부)에서 건너뛴 것 기록
-        loose = Loose13(GRADE_ORDER["suspect"] >= min_order)       # 표지·붙임표 없는 13자리를 같은 꼴끼리 셈 (D-241)
-        box = _InnerRows(res, cap, max(cap, ARCHIVE_ROWS), loose) if has_inner else None
+        loose = Loose13(GRADE_ORDER["suspect"] >= min_order)       # 표지·붙임표 없는 13자리를 같은 꼴끼리, 사건번호 꼴을 번호판과 견주어 셈 (D-241·D-209)
+        year = time.localtime().tm_year % 100
         zip_stats: dict = {}
         src_settings = dict(settings, _zip_report=zip_report, _zip_stats=zip_stats) if has_inner else settings
         vstats: dict = {}
@@ -395,9 +367,6 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         # 큰 파일의 한 부분만 검사 (D-77·D-78, pii/partscan.py)
         is_part = any(settings.get(k) is not None for k in ("_zip_members", "_pdf_pages", "_seg_blocks", "_video_part"))
         vpart = settings.get("_video_part") is not None
-        if box is None and not is_part:                            # 나눠 검사한 부분은 합칠 때, 압축·메일은 안의 파일마다 정함
-            def settle():
-                settle_loose(res, loose, rows_by_type, cap)
         if settings.get("_pdf_pages") is not None:
             src_settings = dict(src_settings, _part_stats=zip_stats)
         blocks = settings.get("_seg_blocks")          # (내 번호, 부분 수, 묶음 크기): 읽기는 전부, 탐지는 내 묶음만
@@ -433,9 +402,11 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             zip_stats.update(resume.get("zip_stats") or {})
             ocr_stats.update(resume.get("ocr_fail") or {})
             loose.merge(resume.get("loose"))
-            maybe_n[0] = sum(map(may_go, res["findings"]))
             src_settings = dict(src_settings, _resume_ck=resume["ck"])
             res["resumed"] = True
+        box = _Rows(res, cap, loose, rows_by_type, has_inner)
+        if has_inner or not is_part:                               # 나눠 검사한 부분은 합칠 때, 압축·메일은 안의 파일마다 정함
+            settle = box.close
         # 동영상: 같은 장면 반복 검출 줄이기 (D-110) — 화면(zidx)별 검출 값 지문
         vdedup = video and bool(settings.get("video_adaptive", True)) and settings.get("_video_part") is None
         vfr = {"z": None, "n": 0, "seen": {}, "dup": 0}
@@ -446,7 +417,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         if settings.get("_resumable") and not is_part and (settings.get("_resume_local") is not None or progress.box is not None):
             def resume_sink(ck):
                 """멈춘 자리부터 이어서 할 수 있게 지금까지의 결과(가린 값·위치·건수, 원래 값 없음)와 위치를 남긴다."""
-                if box is not None:
+                if has_inner:
                     box.close()                         # '여기까지 끝남'은 안의 파일이 끝난 자리에만 있음
                 payload = {"ck": ck, "size": res["size"], "mtime_ns": res.get("mtime_ns"), "exc_sig": res["exc_sig"],
                            "res": {k: (list(res[k]) if isinstance(res[k], list) else (dict(res[k]) if isinstance(res[k], dict) else res[k]))
@@ -490,8 +461,10 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 progress(segs=segs)
             if seg.box != member:   # 압축·메일 안의 다른 파일로 넘어가면 앞 줄 문맥을 비운다 (메일 첨부 압축 안 파일도, D-182)
                 member = seg.box
-                if box is not None:
+                if has_inner:
                     box.close()
+                    if len(res["findings"]) > 2 * max(cap, ARCHIVE_ROWS):          # 메모리: 전체 상한의 두 배를 넘기 전에 줄임
+                        box.fit(max(cap, ARCHIVE_ROWS))
                 recent = []
                 ex_left[:] = _example_reset()
                 lot_hdr[:] = ["", 0]
@@ -547,7 +520,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if info["combo"]:
                 res["record_combos"] += 1
             sens_tags.update(info["sensitive"])
-            seen_types = set()
+            marks: dict = {}
             vframe = vdedup and seg.zidx >= 0 and seg.base.startswith("화면")
             if vframe and seg.zidx != vfr["z"]:                  # 동영상: 글자를 읽은 다음 화면
                 vfr["n"] += 1
@@ -578,36 +551,34 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
                 f.location, f.column = seg.locate(f.start, f.end)
                 f.record_id = seg.record_id
                 f.fp, f.ok = judge(f.type_id, f.location, f.vh)
+                by_hand = picked(f.fp or f.ok)           # 값이나 자리를 골라 한 답 — 뺄 줄이어도 남김 (D-264)
+                if f.type_id == "vehicle" and not any("키워드" in e for e in f.evidence):
+                    loose.plate(f, year)                 # 사건번호일 수 있음 — 다 읽으면 정함
+                if f.group:
+                    said = "fp" if f.fp else "ok" if f.ok else ""
+                    loose.count(f, said.upper() if by_hand else said)
+                box.add(_fdict(f, seg, seg.order if vpart else (segs if blocks else 0)))
                 if f.fp:                                 # 검출 건수에서 빼고 표시만 남긴다
                     res["fp_count"] += 1
                     res["fp_types"][f.type_id] = res["fp_types"].get(f.type_id, 0) + 1
-                    row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
-                    add_row(row, True) if box is None else box.add(row, True)
                     continue
                 if f.ok:                                 # 등급은 그대로, 표시·상태만
                     res["ok_count"] += 1
-                row = _fdict(f, seg, seg.order if vpart else (segs if blocks else 0))
-                if box is not None and f.type_id == "vehicle" and box.hold(row):
-                    continue                             # 사건번호일 수 있음 — 안의 파일이 끝나면 셈 (D-215)
                 res["counts"][f.type_id] = res["counts"].get(f.type_id, 0) + 1
                 res["grade_counts"][f.grade] += 1
-                if f.group:
-                    loose.count(f)
                 if f.category == "A":
                     res["a_count"] += 1
                 if not res["max_risk"] or RISK_ORDER[f.risk] > RISK_ORDER[res["max_risk"]]:
                     res["max_risk"] = f.risk
-                seen_types.add(f.type_id)
-                add_row(row, False) if box is None else box.add(row, False)
+                marks.setdefault(f.type_id, []).append(("!" if by_hand else "") + f.group if f.group else "")
             if table:
-                for t in seen_types:
+                for t in marks:
                     rows_by_type[t] = rows_by_type.get(t, 0) + 1
-                if loose.groups:
-                    loose.count_row(found, seen_types)
-        if box is not None:
-            box.finish()
-        elif not is_part:
+                loose.count_row(marks)
+        if settle is not None:
             settle()
+        if has_inner:
+            box.fit(max(cap, ARCHIVE_ROWS))
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)
@@ -648,10 +619,13 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             if pt:
                 res["partial"] = pt
         partial_message(res)
+        if not is_part:
+            note_rest(res, exc, sha.get)
     except CannotScan as e:
         res["status"] = "cannot"
         res["message"] = str(e)
-        res["findings"] = []
+        res["findings"], settle = [], None
+        res.pop("hid", None)
         if zip_report:                                    # 안의 파일을 하나도 읽지 못함 — 파일마다 까닭을 보여 줌 (D-248)
             res["zip_skipped"] = [{"name": n, "reason": r} for n, r in zip_report[:200]]
         from .extractors.base import EncryptedArchive
@@ -671,7 +645,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         res["error_type"] = type(e).__name__
     finally:
         if settle is not None:
-            settle()                                      # 읽다가 멈춘 파일도 — 이미 정했으면 할 일이 없음 (D-241)
+            settle()                                      # 읽다가 오류가 난 파일도 — 이미 정했으면 할 일이 없음 (D-241)
         drop_copy(spoof_dir)                              # 확장자 변조 파일의 임시 복사본 (D-149)
         if drop0 is not None:
             # 검출하지 않고 뺀 후보 — 사유별 개수만 (값·위치는 남기지 않음, 설명 가능성 D-157)
@@ -687,7 +661,7 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
         sp = res["spoof"]
         note = f"{SPOOF_NOTE} — 확장자 {sp['ext']}, 실제 형식 {FORMAT_NAME.get(sp['real'], sp['real'])}({sp['real']})로 검사"
         res["message"] = note + (f" · {res['message']}" if res.get("message") else "")
-    return _with_worker_meta(_finish(res, t0, cases=not has_inner), settings)
+    return _with_worker_meta(_finish(res, t0), settings)
 
 
 class FileProgress:
@@ -822,128 +796,68 @@ VIDEO_DUP_GAP = 3            # 동영상: 같은 값이 최근 이만큼 읽은 
 
 # 이어서 검사(D-109)에 남기는 결과 칸 — 모두 가린 값·건수·위치뿐 (원래 값 없음)
 RESUME_RES_KEYS = ("counts", "grade_counts", "findings", "truncated", "record_combos", "masked_count", "a_count",
-                   "max_risk", "fp_count", "ok_count", "fp_types", "dropped", "cut_files", "cut_total")
+                   "max_risk", "fp_count", "ok_count", "fp_types", "dropped", "cut_files", "cut_total", "hid", "hid_more")
 
 ARCHIVE_ROWS = 100_000       # 압축·메일 하나의 상세 상한(안의 파일을 모두 더해) — 안의 파일마다의 상한은 설정값 (D-215)
 
 
-def may_go(row: dict) -> bool:
-    """파일을 다 읽은 뒤 결과에서 빠질 수 있는 줄 — 상세 상한을 먼저 차지해 다른 검출을 밀어내지 않게 따로 셈 (loose13 의 갈래 a·b, D-251)"""
-    return row.get("_l", "B")[0] in "ab" and not row.get("fp") and not row.get("ok")
+class _Rows:
+    """검출 줄을 모았다가 파일 하나(압축·메일은 안의 파일 하나)를 다 읽으면 확정한다 (D-215·D-264).
+    건수는 상한과 관계없이 끝까지 세고, 줄은 앞쪽 cap 개까지 적는다 — 답하지 않은 것, 맞다고 한 것, 아니라고 한 것 차례로 자리를 준다.
+    다 읽은 뒤에 뺄 수도 있는 줄(표지 없는 13자리, 사건번호 꼴)은 묶음마다 따로 담아, 빠질 줄이 다른 줄을 밀어내지 않게 한다 (D-251)."""
 
-
-def fit_rows(rows: list, cap: int) -> tuple:
-    """상세 상한: 처리하지 않은 검출이 먼저, 남는 칸에 오탐 줄 — 순서는 그대로 (D-127 N-1). (남긴 줄, 처리하지 않은 검출이 잘렸는가).
-    여러 번 나눠 불러도 한 번에 부른 것과 같다 — 압축을 나눠 검사해도 결과가 같은 근거 (D-215)."""
-    if len(rows) <= cap:
-        return rows, False
-    room = cap - min(cap, sum(1 for x in rows if not x.get("fp")))
-    out, n = [], 0
-    for x in rows:
-        if x.get("fp"):
-            if room:
-                room -= 1
-                out.append(x)
-        else:
-            n += 1
-            if n <= cap:
-                out.append(x)
-    return out, n > cap
-
-
-class _InnerRows:
-    """압축·메일: 안의 파일 하나의 검출을 모았다가 그 파일이 끝나면 확정한다 (D-215).
-    상세 상한과 사건번호 목록 정리를 안의 파일마다 하고, 건수는 상한과 관계없이 끝까지 센다."""
-
-    def __init__(self, res: dict, cap: int, cap_all: int, loose: "Loose13"):
-        self.res, self.cap, self.cap_all, self.loose = res, cap, cap_all, loose
-        self.year = time.localtime().tm_year % 100
+    def __init__(self, res: dict, cap: int, loose: "Loose13", by_type: dict, inner: bool = False):
+        self.res, self.cap, self.loose, self.by_type, self.inner = res, cap, loose, by_type, inner
+        self.open = []                                     # 안의 파일 하나의 줄. 압축·메일이 아니면 결과의 줄에 바로 (이어서 검사용으로 남길 수 있게)
         self._new()
 
     def _new(self):
-        self.seq = self.live_n = self.plates = 0
-        self.live, self.maybe, self.fps, self.held = [], [], [], []      # [(차례, 줄)] — 저마다 앞쪽 cap 개까지
-        self.held_grades: dict = {}
+        self.before, self.top = (dict(self.res["counts"]), self.res["max_risk"]) if self.inner else ({}, "")
+        self.per = Counter(map(self._slot, () if self.inner else self.res["findings"]))
 
-    def _keep(self, box: list, row: dict):
-        self.seq += 1
-        if len(box) < self.cap:
-            box.append((self.seq, row))
+    def _slot(self, row: dict) -> tuple:
+        mark = row.get("_l")
+        return mark if mark and self.loose.may_drop(mark) and not picked(row.get("fp") or row.get("ok") or "") else "", rank(row)
 
-    def add(self, row: dict, is_fp: bool):
-        if not is_fp:
-            self.live_n += 1
-        self._keep(self.fps if is_fp else self.maybe if may_go(row) else self.live, row)
+    def add(self, row: dict) -> None:
+        k = self._slot(row)
+        if self.per[k] < self.cap:
+            self.per[k] += 1
+            (self.open if self.inner else self.res["findings"]).append(row)
 
-    def hold(self, row: dict) -> bool:
-        """차량 표지 없는 번호판 모양: 사건번호 꼴이면 맡아 두고 True (건수도 아직 세지 않음)."""
-        if row.get("ok") or any("키워드" in e for e in row["evidence"]):
-            return False
-        self.plates += 1
-        if not _case_like(row, self.year):
-            return False
-        self.held_grades[row["grade"]] = self.held_grades.get(row["grade"], 0) + 1
-        self._keep(self.held, row)
-        return True
-
-    def close(self):
-        """안의 파일 하나가 끝남."""
-        res, n = self.res, sum(self.held_grades.values())
-        was = sum(res["counts"].values())
-        fix = self.loose.close(res)
-        if fix is not None:                                # 표지·붙임표 없는 13자리의 등급 (D-241)
-            self.live, self.fps = ([(q, y) for q, x in rows if (y := fix(x)) is not None] for rows in (self.live + self.maybe, self.fps))
-            self.live = sorted(self.live, key=_first)[:self.cap]
-            gone = was - sum(res["counts"].values())       # 명단이 아니어서 뺀 것(D-251), 최소 등급보다 낮아진 것
-            if gone:
-                self.live_n -= gone
-                res["max_risk"] = _max_risk(res, res["findings"] + [x for _, x in self.live])
-        if n and n >= CASE_MIN and n >= CASE_SHARE * self.plates:
-            dd = res.setdefault("dropped", {})
-            dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + n
-        elif n:
-            res["counts"]["vehicle"] = res["counts"].get("vehicle", 0) + n
-            for g, c in self.held_grades.items():
-                res["grade_counts"][g] += c
-            self.live_n += n
-            self.live = sorted(self.live + self.held, key=_first)[:self.cap]
-            res["max_risk"] = max([res["max_risk"] or self.held[0][1]["risk"]] + [x["risk"] for _, x in self.held], key=RISK_ORDER.get)
-        if self.live_n > self.cap:
+    def close(self) -> None:
+        """다 읽음: 13자리의 등급과 사건번호 목록인지를 정하고, 적을 줄과 뺀 줄을 가른다. 이미 확정했으면 할 일이 없다."""
+        res, mine = self.res, self.open if self.inner else self.res["findings"]
+        fix, gone = self.loose.close(res, self.by_type)
+        rows = [fix(x) for x in mine] if fix else mine
+        if gone:                                           # 뺀 것이 있음 — 남은 것의 위험도로
+            left = {t: n for t, n in res["counts"].items() if n > self.before.get(t, 0)}
+            res["max_risk"] = max(self.top, _max_risk({"counts": left}, filter(shown, rows)), key=lambda r: RISK_ORDER.get(r, 0))
+            kept = Counter(x["type_id"] for x in rows if not shown(x))
+            if lost := {t for t, n in gone.items() if n > kept[t]}:
+                res["hid_more"] = sorted(lost.union(res.get("hid_more") or ()))
+        if not self.inner:
+            if fix or len(rows) > self.cap:
+                lay(res, rows, self.cap)
+        elif rows:
+            one, hid = {"hid_more": res.get("hid_more")}, res.get("hid") or []
+            lay(one, rows, self.cap, HID_MAX - len(hid))
+            if "hid" in one:
+                res["hid"] = hid + [[len(res["findings"]) + n, x] for n, x in one["hid"]]
+            if "hid_more" in one:
+                res["hid_more"] = one["hid_more"]
+            res["findings"].extend(one["findings"])
+        if sum(res["counts"].values()) - sum(self.before.values()) > self.cap:
             res["truncated"] = True
-            res["cut_files"] = res.get("cut_files", 0) + 1
-        rows = self.live + self.fps[:self.cap - len(self.live)]
-        rows.sort(key=_first)
-        res["findings"].extend(x for _, x in rows)
+            if self.inner:
+                res["cut_files"] = res.get("cut_files", 0) + 1
+        self.open = []
         self._new()
-        if len(res["findings"]) > 2 * self.cap_all:       # 메모리: 전체 상한의 두 배를 넘기 전에 줄임
-            self._fit()
 
-    def _fit(self):
-        self.res["findings"], cut = fit_rows(self.res["findings"], self.cap_all)
-        if cut:
+    def fit(self, cap_all: int) -> None:
+        """압축·메일 하나의 전체 상한 (안의 파일마다의 상한과 별도)"""
+        if lay(self.res, weave(self.res), cap_all):
             self.res["truncated"] = self.res["cut_total"] = True
-
-    def finish(self):
-        self.close()
-        self._fit()
-
-
-def _first(x):
-    return x[0]
-
-
-def settle_loose(res: dict, loose: "Loose13", rows_by_type: dict, cap: int) -> None:
-    """파일 하나를 다 읽음: 표지·붙임표 없이 적힌 13자리의 등급을 같은 꼴끼리 모아 보고 정한다 (D-241)."""
-    was = sum(res["counts"].values())
-    fix = loose.close(res, rows_by_type)
-    if fix is None:
-        return
-    res["findings"], _ = fit_rows([y for x in res["findings"] if (y := fix(x)) is not None], cap)
-    live = sum(res["counts"].values())
-    if live > cap:                                         # 뺄 수 있는 줄(may_go)은 따로 담았으므로 정한 뒤에 다시 봄
-        res["truncated"] = True
-    if live < was:                                         # 명단이 아니어서 뺀 것(D-251), 최소 등급보다 낮아진 것
-        res["max_risk"] = _max_risk(res, res["findings"])
 
 
 def _max_risk(res: dict, rows: list) -> str:
@@ -1010,42 +924,14 @@ def _track_id(state: list, seg) -> None:
 
 
 BARE13_SHAPE = re.compile(r"(?<!\d)\d{6}\s{0,2}\d{7}(?!\d)")
-_PLATE_CASE = re.compile(r"(\d\d)([가-힣])\*\*\d\d")
-CASE_MIN = 5                # 이 건수 이상이고
-CASE_SHARE = 0.8            # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록
 
 
-def _case_like(x: dict, this_year: int) -> bool:
-    """행정사건 번호 꼴('25구**34')인 차량번호 검출"""
-    m = _PLATE_CASE.fullmatch(x["masked"])
-    return bool(m and m.group(2) in CASE_ADMIN and (int(m.group(1)) <= this_year or int(m.group(1)) >= 48))
-
-
-def _drop_case_numbers(res: dict) -> None:
-    """차량 표지 없는 '번호판 모양' 값이 한 파일에 여러 건인데 글자가 거의 다 구·누·두면 법원 행정사건 번호다 (D-209, 사용자 결과 2026-12-22).
-    번호판 글자는 32가지가 고르게 섞여, 진짜 번호판 5건 이상이 이렇게 몰릴 확률은 십만 분의 1보다 작다."""
-    if res["counts"].get("vehicle", 0) < CASE_MIN or res.get("truncated"):
-        return
-    rows = [x for x in res["findings"]
-            if x["type_id"] == "vehicle" and not x.get("fp") and not x.get("ok") and not any("키워드" in e for e in x["evidence"])]
-    this_year = time.localtime().tm_year % 100
-    hit = [x for x in rows if _case_like(x, this_year)]
-    if len(hit) < CASE_MIN or len(hit) < CASE_SHARE * len(rows):
-        return
-    gone = {id(x) for x in hit}
-    res["findings"] = [x for x in res["findings"] if id(x) not in gone]
-    for x in hit:
-        res["counts"]["vehicle"] -= 1
-        res["grade_counts"][x["grade"]] -= 1
-    if not res["counts"]["vehicle"]:
-        del res["counts"]["vehicle"]
-    res["max_risk"] = max((x["risk"] for x in res["findings"] if not x.get("fp")), key=RISK_ORDER.get, default="")
-    dd = res.setdefault("dropped", {})
-    dd["법원 사건번호"] = dd.get("법원 사건번호", 0) + len(hit)
-    (res.get("type_rows") or {}).pop("vehicle", None)
-    if res.get("is_pii_file"):                             # '개인정보파일 가능성' 이유에서도 뺌
-        left = [p for p in (res.get("pii_file_reason") or "").split(", ") if not p.startswith(TYPE_NAMES["vehicle"])]
-        res["pii_file_reason"], res["is_pii_file"] = ", ".join(left), bool(left)
+def _size_time(path: str) -> Optional[tuple]:
+    try:
+        st = os.stat(long_path(path))
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
 
 
 def _stat_mark(path: str) -> dict:
@@ -1057,9 +943,7 @@ def _stat_mark(path: str) -> dict:
     return {"size": st.st_size, "mtime": st.st_mtime, "mtime_ns": st.st_mtime_ns}
 
 
-def _finish(res: dict, t0: float, cases: bool = True) -> dict:
-    if cases and "_part" not in res and res["status"] not in ("cannot", "excepted", "removed"):
-        _drop_case_numbers(res)
+def _finish(res: dict, t0: float) -> dict:
     if res["status"] not in ("cannot", "excepted", "removed"):
         g = res["grade_counts"]
         if g["sure"] or g["likely"]:
@@ -1093,12 +977,25 @@ def _worker_init(box_bytes=None, pause_ev=None):
             _cache["box_err"] = type(e).__name__
 
 
-def _load_exceptions() -> dict:
+def _load_exceptions() -> Optional[dict]:
+    """지금의 답. 답 기록을 읽을 수 없으면 None (답이 하나도 없는 것과 다르다)."""
+    from .actions import ActionError, exceptions_for_scan
     try:
-        from .actions import exceptions_for_scan
         return exceptions_for_scan()
+    except (ActionError, OSError) as e:
+        log.warning("답 기록을 읽지 못함 (%s)", type(e).__name__)
     except Exception:
-        log.exception("예외 목록을 읽지 못함")
+        log.exception("답 기록을 읽지 못함")
+    return None
+
+
+def _no_answers() -> dict:
+    """답 기록을 읽을 수 없을 때 검사에 넘길 것: 비밀키만 — 값 지문이 있어야 나중에 답을 적용할 수 있다."""
+    from .actions import local_key
+    try:
+        return {"key": local_key().hex()}
+    except Exception:
+        log.exception("비밀키를 읽지 못함")
         return {}
 
 
@@ -1227,6 +1124,7 @@ class Scanner:
         self.touched = getattr(self, "touched", 0) + 1      # 사람이 답하거나 정할 때마다 늘림 → 검사 중에도 보관 (D-257)
         self.keep_marks = False       # 이어서 검사: 파일마다 정해 둔 것(plan)과 끝낸 기록(end)을 그대로 둠
         self.stale: set = set()       # 답을 바꾼 뒤 다시 검사해야 건수가 정확해지는 파일 번호 (D-257)
+        self.unread_answers = False   # 답 기록을 읽지 못해 앞에서 한 답 없이 검사함 — 화면에 알리고, 읽을 수 있게 되면 그때 적용 (D-264)
         self.carried = 0              # 이어서 검사: 지난번에 지웠거나 보관해 이번 목록에 없는 파일의 기록 수
         self._vh_cache = None
 
@@ -1249,7 +1147,9 @@ class Scanner:
         self.options = normalize(settings)
         # 시험 전용 키(_test_…)는 정리 단계에서 버리지 않고 넘김 — 화면·설정 파일에는 없음 (D-123)
         self.options.update({k: v for k, v in settings.items() if isinstance(k, str) and k.startswith("_test_")})
-        self.options["_exceptions"] = _load_exceptions()
+        exc = _load_exceptions()
+        self.unread_answers = exc is None
+        self.options["_exceptions"] = _no_answers() if exc is None else exc
         self.fingerprint = fingerprint(self.options)
         self._previous = previous if self.options.get("reuse_unchanged", True) else None
         self.targets = list(paths)
@@ -1561,22 +1461,22 @@ class Scanner:
         for k in ("index", "rescanned", *(() if self.keep_marks else ("plan", "end"))):
             res.pop(k, None)
         res["reused"] = True
-        res["elapsed"] = 0.0
+        res["took"], res["elapsed"] = old.get("took") or old.get("elapsed") or 0.0, 0.0      # took: 읽는 데 걸린 시간 — 다시 읽을 때의 어림
         return res
 
     def _answered(self, old: dict) -> Optional[dict]:
         """지난 결과에 그 뒤 바뀐 답을 맞춘 것 (D-257). 파일을 다시 검사해야 알 수 있으면 None:
-        파일째 뺀 것이 걸려 있거나, 상세 상한에 걸려 줄로 적지 않은 검출이 있을 때."""
+        파일째 뺀 것이 걸려 있거나, 줄로 적지 않은 검출에 걸릴 수 있는 답이 바뀌었을 때 (answers.reapply)."""
         exc = self.options.get("_exceptions") or {}
-        if old.get("exc_sig") == exc_sig(exc, old["size"]):
+        if self.unread_answers or old.get("exc_sig") == exc_sig(exc, old["size"]):          # 지금 답 기록을 읽을 수 없으면 앞의 답이 든 그대로
             return old
-        if old["status"] == "excepted" or of_size(exc, old["size"]).get("files") or not all_listed(old):
+        if old["status"] == "excepted" or of_size(exc, old["size"]).get("files"):
             return None
         try:
-            return reapply(old, exc, _Sha(long_path(old["path"]), exc.get("key", "")).get,
-                           int(self.options.get("pii_file_min_rows", 10)))[0]
+            new, exact = reapply(old, exc, _Sha(long_path(old["path"]), exc.get("key", "")).get, int(self.options.get("pii_file_min_rows", 10)))
         except OSError:
             return None
+        return new if exact else None
 
     def _gap_group(self, p: str):
         """글자 인식 응답 없음·끔이 났던 zip·PDF가 그 뒤 바뀌지 않았으면 묶음별 보관본으로 계획을 만든다 (D-137).
@@ -1621,8 +1521,7 @@ class Scanner:
         if pp.get("exc_sig") != exc_sig(exc, st.st_size):          # 그 뒤 답이 바뀜: 이미 읽은 줄에 걸리면 처음부터 (D-257)
             r = pp.get("res") or {}
             try:
-                if r.get("truncated") or not unchanged(r.get("findings") or [], exc, st.st_size,
-                                                       _Sha(long_path(p), exc.get("key", "")).get):
+                if unlisted(r) or not unchanged(weave(r), exc, st.st_size, _Sha(long_path(p), exc.get("key", "")).get):
                     return None
             except OSError:
                 return None
@@ -2249,13 +2148,14 @@ class Scanner:
             raise RuntimeError("검사 중에는 지난 결과를 열 수 없습니다")
         self._reset()
         self.options = normalize(data.get("options") or {})
-        self.options["_exceptions"] = _load_exceptions()
+        self.options["_exceptions"] = _load_exceptions() or {}
         self.fingerprint = data.get("fingerprint", "")
         self.targets = list(data.get("targets") or [])
         files = [compact_file(f) for f in data.get("files") or [] if isinstance(f, dict) and f.get("path")]
         for i, f in enumerate(files):
             f["index"] = i
         self.files = files
+        self.stale = {i for i, f in enumerate(files) if f.get("exc_sig") == "" and f.get("status") not in ("cannot", "excepted", "removed")}
         self.total = self.listed = len(files)
         self.skipped_by_type = dict(data.get("skipped_by_type") or {})
         self.unreadable_dirs = list(data.get("unreadable_dirs") or [])
@@ -2275,22 +2175,34 @@ class Scanner:
             self.touched += 1
         return f
 
-    def put(self, index: int, res: dict):
-        """결과 하나를 통째로 바꿔 넣는다 (되돌리기·답 다시 적용)."""
+    def put(self, index: int, res: dict, over: tuple = None) -> bool:
+        """결과 하나를 통째로 바꿔 넣는다 (되돌리기·답 다시 적용·다시 검사).
+        over: 다시 검사하기 전의 (목록, 결과) — 그 사이 다른 검사를 시작했거나 지웠거나 보관했거나 끝낸 파일이면 그 기록을 남기고 False."""
         with self.lock:
+            if over is not None:
+                now = self.files[index] if self.files is over[0] else None
+                if now is None or now is not over[1] and now["status"] in ("removed", "excepted"):
+                    return False
+                if now.get("plan") and all(res.get(k) == now.get(k) for k in ("size", "mtime_ns")):
+                    res["plan"] = now["plan"]                      # 내용이 그대로면 정해 둔 것도 그대로
             self.files[index] = dict(res, index=index)
             self.stale.discard(index)
             self._gen += 1
             self.touched += 1
+        return True
 
     def apply_answers(self, indices=None, during_scan: bool = False) -> list:
         """지금의 답을 파일 결과에 다시 적용한다 — 파일을 다시 검사하지 않는다 (D-257). indices 가 없으면 모든 파일.
-        돌려주는 것: 다시 검사해야 맞는 파일 번호 — 상세 상한에 걸려 줄로 적지 않은 검출에도 걸릴 수 있는 답이거나, 파일째 뺀 것과
-        내용이 같은 파일. self.stale 에도 적어 둔다.
+        돌려주는 것: 다시 검사해야 맞는 파일 번호 — 줄로 적지 않은 검출에도 걸릴 수 있는 답이 바뀌었거나, 보이는 줄에는 모두 답했는데 적지 않은
+        것이 남아 있거나, 파일째 뺀 것과 내용이 같은 파일. self.stale 에도 적어 둔다.
         검사한 뒤 바뀐 파일은 그대로 둔다 — 답은 내용이 같은 파일에만 걸리므로 다시 검사해야 맞다.
         during_scan: 검사하는 동안 한 답을, 그 답보다 먼저 또는 나중에 끝난 파일에도 적용한다(검사 끝에 한 번)."""
         exc = _load_exceptions()
-        if not exc or during_scan and all(exc.get(k) == v for k, v in (self.options.get("_exceptions") or {}).items() if k != "_sizes"):
+        if exc is None:
+            return []                                              # 지금 읽을 수 없음 — 답이 없다고 보지 않고 결과를 그대로 둔다
+        if self.unread_answers:
+            indices, self.unread_answers = None, False             # 검사할 때 적용하지 못한 답을 모두
+        elif during_scan and exc == {k: v for k, v in (self.options.get("_exceptions") or {}).items() if k != "_sizes"}:
             return []
         if not self.running or during_scan:
             self.options["_exceptions"] = exc
@@ -2320,26 +2232,27 @@ class Scanner:
         self.stale.update(again)
         return again
 
-    def rescan(self, indices) -> list[dict]:
-        """조치·예외 뒤 해당 파일만 다시 검사해 결과를 바꾼다 (D-31 조치 후 재검사)."""
+    def rescan(self, indices, same: bool = False) -> list[dict]:
+        """조치·예외 뒤 해당 파일만 다시 검사해 결과를 바꾼다 (D-31 조치 후 재검사).
+        same: 검사한 그대로인 파일만 — 고쳤거나 없어졌거나 지금 읽을 수 없는 파일은 앞의 결과와 답을 그대로 둔다."""
         if self.running:
             raise RuntimeError("검사 중에는 다시 검사할 수 없습니다")
-        opts = dict(self.options)
-        opts["_exceptions"] = _load_exceptions()
-        out = []
+        files, exc, out = self.files, _load_exceptions(), []
+        opts = dict(self.options) if exc is None else dict(self.options, _exceptions=exc)
         for i in indices:
-            old = self.files[i]
+            old = files[i]
+            mark = old["size"], old.get("mtime_ns")
+            if same and _size_time(old["path"]) != mark:
+                continue
             res = scan_file(old["path"], opts)
-            res["index"] = i
-            res["rescanned"] = time.strftime("%H:%M:%S")
+            if same and (res["status"] == "cannot" or (res["size"], res.get("mtime_ns")) != mark):
+                continue
+            res["rescanned"] = f"{time.time_ns()}-{self._gen}"     # 다시 검사할 때마다 다르게 — 적어 둔 줄이 달라졌을 수 있음 (tidy._listing)
             real = links.real_place(old["path"]) if old.get("real_path") else ""       # 그사이 연결이 바뀌었을 수 있어 다시 알아봄 (D-247)
             if real:
                 res["real_path"] = real
-            if old.get("plan") and all(res.get(k) == old.get(k) for k in ("size", "mtime_ns")):
-                res["plan"] = old["plan"]                          # 내용이 그대로면 정해 둔 것도 그대로
-            compact_file(res)
-            self.put(i, res)
-            out.append(self.files[i])
+            if self.put(i, compact_file(res), (files, old)):
+                out.append(files[i])
         return out
 
     def mark_removed(self, index: int, how: str, end: dict = None):
@@ -2350,7 +2263,7 @@ class Scanner:
                       "grade_counts": {"sure": 0, "likely": 0, "suspect": 0}, "findings": [], "total": 0,
                       "is_pii_file": False, "sensitive": [], "max_risk": "", "a_count": 0, "fp_count": 0, "ok_count": 0, "fp_types": {},
                       "dropped": {}})                         # 조치한 파일의 뺀 후보 수도 비움 (D-167)
-            for k in ("zparts", "type_rows", "plan"):
+            for k in ("zparts", "type_rows", "plan", "hid", "hid_more", "rest"):
                 f.pop(k, None)
             if end:
                 f["end"] = end
@@ -2361,7 +2274,7 @@ class Scanner:
         with self.lock:
             files = list(self.files)
         order = {"detected": 0, "need_check": 1, "cannot": 2, "excepted": 3, "removed": 4, "clean": 5}
-        rows = [{k: v for k, v in f.items() if k not in ("findings", "zparts")} for f in files]   # 묶음 보관본은 화면에 보내지 않음 (D-167)
+        rows = [{k: v for k, v in f.items() if k not in ("findings", "zparts", "hid", "hid_more", "rest")} for f in files]   # 묶음 보관본과 뺀 줄은 화면에 보내지 않음 (D-167)
         rows.sort(key=lambda f: (order[f["status"]], -RISK_ORDER.get(f["max_risk"], 0), -f["total"], f["path"]))
         return rows
 

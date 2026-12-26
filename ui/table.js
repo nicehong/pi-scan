@@ -25,16 +25,16 @@ Object.assign(Main.prototype, {
     const r = await this.late("R", "tidy", "row", x.i, x.s, this.state.group); if (r && !r.error) this.setState({ RW: r, cur: [x.i, x.s], scope: "one" });
   },
   // 이 줄의 파일을 연다. 표를 연 바로 그 파일이면 목록에서 온 것으로 친다 ([‹ 표]가 되풀이되지 않게)
-  look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, pin: x.s, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
+  look(x) { const b = this.state.back, same = !!b && b.f === x.i; return this.enter(x.i, { first: false, to: x.s, pin: x.s, sig: x.sig, up: same ? b.up : "table", ...(same ? { back: null } : {}) }); },
   // 아래의 [맞음]·[아님]: 고른 범위에 답하고 아직 답하지 않은 다음 줄로 간다
   async mark(v) {
     const s = this.state; if (!s.cur) return;
-    const eye = s.shown && s.shown.i === s.cur[1] && s.shown.f === s.cur[0], r = await this.ask_("answer_row", s.cur[0], s.cur[1], v, s.scope, s.group); if (!r) return;
+    const eye = s.shown && s.shown.i === s.cur[1] && s.shown.f === s.cur[0], x = s.T.rows.find((y) => y.i === s.cur[0] && y.s === s.cur[1]), r = await this.ask_("answer_row", s.cur[0], s.cur[1], v, s.scope, s.group, x ? x.sig : ""); if (!r) return;
     this.hide();
-    await this.after(r, this.said(r, v), false, { cur: r.next || s.cur, scope: "one" });
+    await this.after(r, this.said(r, v), false, { cur: r.next || r.at, scope: "one" });
     const c = this.state.cur; if (eye && r.next && c && c[0] === r.next[0] && c[1] === r.next[1]) this.reveal(c[0], c[1]);
   },
-  async say1(x, v) { const r = await this.ask_("answer_row", x.i, x.s, x.a === v ? "" : v, "one", this.state.group); if (r) { this.hide(); await this.after(r, this.said(r, x.a === v ? "" : v), !(r.moved || []).length, { cur: [x.i, x.s] }); } },
+  async say1(x, v) { const r = await this.ask_("answer_row", x.i, x.s, x.a === v ? "" : v, "one", this.state.group, x.sig); if (r) { this.hide(); await this.after(r, this.said(r, x.a === v ? "" : v), !(r.moved || []).length, { cur: r.at }); } },
   async bulk(v) { const s = this.state, r = await this.ask_("answer_table", { ...s.t, file: s.t.file === "" ? null : s.t.file, group: s.group, sort: s.order }, v); if (r) await this.after(r, this.said(r, v), false, { box: "" }); },
 
   key_table(k, e, w) {

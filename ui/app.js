@@ -138,8 +138,8 @@ class Main extends View {
   tell(msg) { this.setState({ msg, again: true }); }
   // 답하거나 정한 뒤: 아래 막대에 알리고 화면을 새로 받는다. toggle 이면 같은 단추로 취소할 수 있으므로 [되돌리기]를 보이지 않는다
   async after(r, msg, toggle, x) {
-    const { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope } = this.state;
-    if (r.undo && r.id === undefined && !this.marks[r.undo.id]) this.marks[r.undo.id] = { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope };      // 되돌릴 때 고른 것까지 돌려놓게 적어 둔다
+    const { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope, sig } = this.state;
+    if (r.undo && r.id === undefined && !this.marks[r.undo.id]) this.marks[r.undo.id] = { scr, f, tab, multi, pick, many, sel, pin, ask, cur, scope, sig };      // 되돌릴 때 고른 것까지 돌려놓게 적어 둔다
     const d = await this.data(scr, x || {});
     this.setState({ msg, again: !!toggle, undo: r.undo || null, ...x, ...(this.state.scr === scr ? d : {}) });
   }
@@ -152,7 +152,7 @@ class Main extends View {
   // 되돌리면 답한 것과 정한 것뿐 아니라 그때 고른 것과 [여러 개 고르기]까지 돌아온다. 그사이 다른 화면으로 옮겼으면 고른 것만 푼다
   undone(w) {
     const s = this.state, here = !!w && w.scr === s.scr;
-    if (s.scr === "file") return here && w.f === s.f ? { sel: w.sel, pin: w.pin, many: w.many, ask: w.ask } : { sel: [], ask: "", many: false };
+    if (s.scr === "file") return here && w.f === s.f ? { sel: w.sel, pin: w.pin, many: w.many, ask: w.ask, ...(w.sig === s.sig ? {} : { sig: w.sig, opened: [], shows: {}, skip: {} }) } : { sel: [], ask: "", many: false };        // 그 답으로 적힌 줄이 달라졌으면 펼친 것은 푼다
     if (s.scr === "table") return here && w.cur ? { cur: w.cur, scope: w.scope } : {};
     return here && w.multi && w.tab === s.tab ? { multi: true, pick: w.pick } : {};
   }

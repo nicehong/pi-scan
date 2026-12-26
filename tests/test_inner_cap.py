@@ -129,7 +129,7 @@ class InnerCap(unittest.TestCase):
         for ck in saved:
             r = scan_file(p, dict(opts, _resume=ck))
             self.assertTrue(r.pop("resumed"))
-            for k in ("findings", "counts", "message", "total", "truncated", "cut_files", "dropped", "max_risk"):
+            for k in ("findings", "counts", "message", "total", "truncated", "cut_files", "dropped", "max_risk", "hid", "hid_more", "rest"):
                 self.assertEqual(r.get(k), full.get(k), k)
 
     def eml(self, atts):

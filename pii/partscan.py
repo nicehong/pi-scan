@@ -247,10 +247,11 @@ def _plan_zip(path: str, settings: dict, workers: int):
 
 def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dict:
     """부분 결과들 → 나누지 않고 검사한 것과 같은 결과. kind: zip · pdf · blocks"""
-    from .answers import pii_file
+    from .answers import lay, note_rest, pii_file, weave
+    from .extractors.base import long_path
     from .legal_basis import RISK_ORDER
     from .loose13 import Loose13
-    from .scanner import ARCHIVE_ROWS, _finish, cut_message, fit_rows, ocr_partial, settle_loose
+    from .scanner import ARCHIVE_ROWS, _Rows, _Sha, _finish, cut_message, ocr_partial
     from .settings import GRADE_ORDER
 
     def done(r):
@@ -270,7 +271,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     res.update(status="clean", message="", counts={}, grade_counts={"sure": 0, "likely": 0, "suspect": 0},
                findings=[], truncated=False, record_combos=0, masked_count=0, sensitive=[], max_risk="",
                a_count=0, fp_count=0, ok_count=0, fp_types={}, is_pii_file=False, dropped={})   # dropped 는 새 사전 — 0번 묶음 몫을 두 번 더하고 보관본까지 바꾸던 결함 (D-167)
-    for k in ("zip_skipped", "pii_file_reason", "type_rows", "cut_files", "cut_total", "docs"):
+    for k in ("zip_skipped", "pii_file_reason", "type_rows", "cut_files", "cut_total", "docs", "hid", "hid_more"):
         res.pop(k, None)
     if len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1:
         res.pop("mtime_ns", None)          # 나눠 읽는 사이 파일이 바뀌어 옛 내용과 새 내용이 섞임 — '검사한 그 파일'로 치지 않음 (D-228)
@@ -286,7 +287,9 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         segs = max(segs, info["segs"]) if kind == "blocks" else segs + info["segs"]   # 묶음 나눔은 부분마다 전부 읽음
         scanned += info["scanned"]
         report.extend(info["report"])
-        findings.extend(r["findings"])
+        findings.extend(weave(r))
+        if r.get("hid_more"):
+            res["hid_more"] = sorted({*r["hid_more"], *(res.get("hid_more") or ())})
         loose.merge(info.get("loose"))
         for t, c in (info.get("rows") or {}).items():
             rows[t] = rows.get(t, 0) + c
@@ -322,7 +325,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
 
     def cannot(msg):
         res["status"], res["message"], res["findings"] = "cannot", msg, []
-        return done(_finish(res, 0, cases=kind != "zip"))
+        return done(_finish(res, 0))
 
     report.sort(key=lambda x: x[0])                       # 안의 파일 순서 (같은 파일 안의 순서는 그대로)
     zip_report = [(n, why) for _, n, why in report]
@@ -340,13 +343,14 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         findings.sort(key=lambda x: x.get("zi", -1))    # 안의 파일·쪽 순서 (그 안의 순서는 그대로)
     for x in findings:
         x.pop("_o", None)
-    res["findings"] = findings
-    settle_loose(res, loose, rows, cap)                   # 압축은 안의 파일마다 이미 정함
-    res["findings"], cut = fit_rows(res["findings"], cap_all)
-    if cut:
-        res["truncated"] = True
-        if kind == "zip":
-            res["cut_total"] = True
+    if kind == "zip":                                     # 안의 파일마다 이미 확정함
+        if lay(res, findings, cap_all):
+            res["truncated"] = res["cut_total"] = True
+    else:
+        box = _Rows(res, cap, loose, rows)
+        for x in findings:
+            box.add(x)
+        box.close()
     pii_file(res, rows, int(settings.get("pii_file_min_rows", 10)))
     if segs == 0:
         res["message"] = "읽을 수 있는 글자가 없음"
@@ -365,7 +369,9 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
         from .scanner import partial_message
         res["partial"] = pt
         partial_message(res)
-    return done(_finish(res, 0, cases=kind != "zip"))
+    exc = settings.get("_exceptions") or {}
+    note_rest(res, exc, _Sha(long_path(res["path"]), exc.get("key", "")).get)
+    return done(_finish(res, 0))
 
 
 def finish_group(g: dict, settings: dict, elapsed: float) -> dict:
@@ -374,6 +380,7 @@ def finish_group(g: dict, settings: dict, elapsed: float) -> dict:
     kind = kind_of(g["members"][0])
     parts = [g["results"][i] for i in range(len(g["members"]))]
     res = merge(parts, settings, elapsed, kind)
+    res["took"] = round(sum(p.get("elapsed") or 0 for p in parts), 3)       # 나누지 않고 다시 읽을 때 걸릴 시간의 어림
     if kind in ("zip", "pdf") and res.get("partial"):
         res["zparts"] = [{"extra": _enc_extra(m), "res": p} for m, p in zip(g["members"], parts)]
     return res

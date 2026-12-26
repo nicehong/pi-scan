@@ -12,10 +12,17 @@
   뺄 값(D-210·D-244)인데 쪽에 '신분'·'생년월일' 같은 넓은 말이 있어 남겨 둔 것이, 세어 보니 명단이 아닐 때 (D-251).
   '외국인'이 적힌 쪽의 외국인등록번호 꼴은 빼지 않는다 — 요즘 발급하는 번호에 검증번호가 있는지 공식 자료로 확인하지 못했다 (PLAN T-07).
 
+법원 사건번호 목록인지도 여기서 함께 정한다 (D-209): 차량 표지 없는 '번호판 모양'이 한 파일에 여러 건인데 글자가 거의 다 구·누·두면 행정사건
+번호다. 번호판 글자는 32가지가 고르게 섞여, 진짜 번호판 5건 이상이 이렇게 몰릴 확률은 십만 분의 1보다 작다.
+
+무엇을 뺄지는 사람의 답과 관계없이 정한다 — 답하는 차례에 따라 결과가 달라지지 않게. 뺄 줄에는 까닭을 적어 두기만 하고(gone), 값이나 자리를 골라
+답한 줄은 남긴다 (answers.shown, D-264).
+
 파일을 나눠 검사하거나(partscan) 멈췄다 이어서 검사해도 결과가 같도록, 순서와 관계없이 더할 수 있는 값만 들고 있다.
 들고 있는 것은 값 지문(HMAC)과 개수뿐이고 원래 값은 없다."""
 from __future__ import annotations
 
+import re
 from typing import Callable, Optional
 
 from .locs import col_key
@@ -29,6 +36,12 @@ BARE13 = "붙임표·표지 없이 적은 13자리"
 BARE_DROP = "표지·붙임표 없는 13자리 + 검증번호 불일치"          # 결과의 '뺀 후보' 사유
 OFF_HEAD = "표지 없이 적힌 같은 꼴 번호"
 ALONE = "6자리와 7자리가 떨어져 있고 주민·외국인등록번호라는 표지가 없음 — 날짜와 금액일 수 있음"
+
+CASE_MIN = 5                         # 이 건수 이상이고
+CASE_SHARE = 0.8                     # 이 비율 이상이 행정사건 부호(구·누·두)면 번호판이 아니라 사건번호 목록
+CASE_DROP = "법원 사건번호"
+LOW = "-"                            # 뺀 까닭: 등급을 낮추니 설정의 최소 등급보다 낮음 ('뺀 후보'로 세지 않음)
+_PLATE_CASE = re.compile(r"(\d\d)([가-힣])\*\*\d\d")
 
 
 def _least(v: dict) -> dict:
@@ -47,20 +60,34 @@ def _union(vs) -> dict:
     return _least(out)
 
 
+def _less(box: dict, key, n: int) -> None:
+    left = box.get(key, 0) - n
+    if left:
+        box[key] = left
+    else:
+        box.pop(key, None)
+
+
 class Loose13:
     def __init__(self, keep_suspect: bool = True):
         self.keep = keep_suspect           # 설정의 최소 등급이 '의심'보다 높으면 낮춘 것은 결과에서 뺌
-        # 묶음 이름 '꼴·쪽의 말·이름|열' → {"v": {지문: 맞음}, "c": {"항목|갈래|등급|사람 답": 건수}, "r": {"항목|갈래": 표의 행 수}}
+        # 묶음 이름 '꼴·쪽의 말·이름|열' → {"v": {지문: 맞음}, "c": {"항목|갈래|등급|사람 답": 건수}}
         # 꼴 s 떨어져 있음·b 붙어 있음 / + 쪽에 번호의 이름이 적힘 / n 같은 줄에 흔한 이름이 있음
         # 갈래 A 떨어져 있고 표지가 전혀 없음 — 명단이라는 증거가 없으면 '의심'까지 / B 명단이 아니라고 드러날 때만 낮춤 /
-        #      a·b 그 가운데 검증번호까지 틀려서(BARE13) 명단이 아니면 뺄 수 있는 것
+        #      a·b 그 가운데 검증번호까지 틀려서(BARE13) 명단이 아니면 뺄 수 있는 것 / c 사건번호 꼴인 차량번호(묶음 이름은 빈 글자)
+        # 사람 답 ok 맞음·fp 아님 — 값이나 자리를 골라 한 답이면 큰 글자(OK·FP): 뺄 묶음에 들어도 남는다
+        # 묶음 "" 에는 그 밖에 "n" 차량 표지 없는 번호판 모양의 수, "r" {"항목·검출마다 갈래와 묶음 이름": 그런 표의 행 수}
         self.groups: dict = {}
 
     def _group(self, key: str) -> dict:
         g = self.groups.get(key)
         if g is None:
-            g = self.groups[key] = {"v": {}, "c": {}, "r": {}}
+            g = self.groups[key] = {"v": {}, "c": {}}
         return g
+
+    def may_drop(self, mark: str) -> bool:
+        """파일을 다 읽은 뒤 결과에서 빠질 수 있는 갈래인가"""
+        return mark[0] in "abc" or not self.keep
 
     # ---------------------------------------------------------------- 세기
     def see(self, det, seg, talk: int, at: int, found: list) -> None:
@@ -88,25 +115,33 @@ class Loose13:
                     kind = kind.lower()
                 f.group = kind + key
 
-    def count(self, f) -> None:
-        """건수에 넣은 검출 하나."""
+    def plate(self, f, year: int) -> None:
+        """차량 표지 없는 번호판 모양 하나를 세고, 행정사건 번호 꼴('25구**34')이면 갈래를 단다. year: 올해의 끝 두 자리"""
+        from .detectors import CASE_ADMIN
+        g = self._group("")
+        g["n"] = g.get("n", 0) + 1
+        m = _PLATE_CASE.fullmatch(f.masked)
+        if m and m.group(2) in CASE_ADMIN and (int(m.group(1)) <= year or int(m.group(1)) >= 48):
+            f.group = "c"
+
+    def count(self, f, said: str) -> None:
+        """갈래가 있는 검출 하나. said: 사람 답"""
         c = self._group(f.group[1:])["c"]
-        k = f"{f.type_id}|{f.group[0]}|{f.grade}|{'ok' if f.ok else ''}"
+        k = f"{f.type_id}|{f.group[0]}|{f.grade}|{said}"
         c[k] = c.get(k, 0) + 1
 
-    def count_row(self, found: list, types) -> None:
-        """표의 한 행: 그 항목이 모두 한 묶음에서 나왔으면 묶음의 행 수에도 더함 ('개인정보파일 가능성'에서 뺄 때 씀)."""
-        for t in ("rrn", "frn"):
-            if t in types:
-                keys = {f.group for f in found if f.type_id == t}
-                if len(keys) == 1 and "" not in keys:
-                    key = keys.pop()
-                    r, k = self._group(key[1:])["r"], f"{t}|{key[0]}"
-                    r[k] = r.get(k, 0) + 1
+    def count_row(self, marks: dict) -> None:
+        """표의 한 행. marks: {항목: '아님'이라고 답하지 않은 검출마다 갈래와 묶음 이름, 값·자리를 골라 답한 것은 앞에 '!'} —
+        한 행에서 나온 것이 모두 빠지거나 명단이 아니라고 드러나면 '개인정보파일 가능성'의 행 수에서 뺀다."""
+        for t, L in marks.items():
+            if all(L):
+                r = self._group("").setdefault("r", {})
+                k = "\n".join([t, *sorted(set(L))])
+                r[k] = r.get(k, 0) + 1
 
     # ---------------------------------------------------------------- 나눠 검사·이어서 검사
     def dump(self) -> dict:
-        return {k: {"v": dict(_least(g["v"])), "c": dict(g["c"]), "r": dict(g["r"])} for k, g in self.groups.items()}
+        return {k: {**g, "v": dict(_least(g["v"])), "c": dict(g["c"]), **({"r": dict(g["r"])} if "r" in g else {})} for k, g in self.groups.items()}
 
     def merge(self, groups: Optional[dict]) -> None:
         for key, o in (groups or {}).items():
@@ -115,64 +150,82 @@ class Loose13:
             g["v"] = _least(g["v"])
             for part in ("c", "r"):
                 for k, n in (o.get(part) or {}).items():
-                    g[part][k] = g[part].get(k, 0) + n
+                    box = g.setdefault(part, {})
+                    box[k] = box.get(k, 0) + n
+            if "n" in o:
+                g["n"] = g.get("n", 0) + o["n"]
 
     # ---------------------------------------------------------------- 판정
-    def close(self, res: dict, rows_by_type: Optional[dict] = None) -> Optional[Callable]:
-        """파일(압축·메일은 안의 파일) 하나가 끝남: 묶음마다 판정해 res 의 건수를 고치고, 검출 줄 하나를 고쳐 돌려주는 함수를 준다
-        (결과에서 뺄 줄이면 None). 고칠 묶음이 없으면 None. 묶음은 비운다."""
+    def close(self, res: dict, rows_by_type: Optional[dict] = None) -> tuple:
+        """파일(압축·메일은 안의 파일) 하나가 끝남: 묶음마다 판정해 res 의 건수와 표의 행 수를 고친다. 묶음은 비운다.
+        돌려주는 것: (검출 줄 하나를 고치는 함수, {항목: 결과에서 뺀 수}). 함수는 등급·근거를 고치고, 뺄 묶음의 줄에는 까닭을 적는다(gone) —
+        그 줄이 남는지는 answers.shown 이 정한다. 고칠 묶음이 없으면 (None, {})."""
+        from .detectors import TYPE_MAP
         groups, self.groups = self.groups, {}
         if not groups:
-            return None
+            return None, {}
         off, alone, out = self._judge(groups)
-        for key, g in groups.items():
-            for name, c in g["c"].items():
-                tid, kind, grade, answered = name.split("|")
-                gone = kind in "ab" and key in out and not answered
-                if not gone and (grade == "suspect" or not (key in off or (kind in "Aa" and key in alone))):
-                    continue
-                res["grade_counts"][grade] -= c
-                if not gone and (self.keep or answered):          # 사람이 '개인정보 맞음'으로 답한 줄은 결과에서 빼지 않음
-                    res["grade_counts"]["suspect"] += c
-                    continue
-                res["a_count"] -= c
-                res["counts"][tid] -= c
-                if not res["counts"][tid]:
-                    del res["counts"][tid]
-                if gone:
-                    dd = res.setdefault("dropped", {})
-                    dd[BARE_DROP] = dd.get(BARE_DROP, 0) + c
-            for name, c in (g["r"] if rows_by_type is not None else {}).items():
-                tid, kind = name.split("|")
-                # 명단이 아니라고 드러난 묶음(과 결과에서 빠지는 것)은 '개인정보파일 가능성' 행 수에서도 뺌
-                if key in off or (kind in "ab" and key in out) or (not self.keep and kind == "A" and key in alone):
-                    rows_by_type[tid] = rows_by_type.get(tid, 0) - c
-        keep = self.keep
+        extra = groups.get("") or {"c": {}}
+        cases = sum(extra["c"].values())
+        is_case = cases >= CASE_MIN and cases >= CASE_SHARE * extra["n"]
+        keep, gone = self.keep, {}
 
-        def fix(row: dict) -> Optional[dict]:
+        def fate(mark: str, grade: str) -> tuple:
+            """(결과에서 뺄 까닭, 등급을 낮출 근거)"""
+            kind, key = mark[0], mark[1:]
+            if kind == "c":
+                return CASE_DROP if is_case else "", ""
+            low = off.get(key) or (ALONE if kind in "Aa" and key in alone else "")
+            if kind in "ab" and key in out:
+                return BARE_DROP, low
+            return LOW if low and grade != "suspect" and not keep else "", low
+        for key, g in groups.items():
+            for name, n in g["c"].items():
+                tid, kind, grade, said = name.split("|")
+                drop, low = fate(kind + key, grade)
+                if drop and not said.isupper():                    # 값이나 자리를 골라 답한 줄은 빼지 않음
+                    gone[tid] = gone.get(tid, 0) + n
+                    if drop != LOW:
+                        res["dropped"] = {**(res.get("dropped") or {}), drop: (res.get("dropped") or {}).get(drop, 0) + n}
+                    if said == "fp":
+                        res["fp_count"] -= n
+                        _less(res["fp_types"], tid, n)
+                        continue
+                    res["ok_count"] -= n if said == "ok" else 0
+                    res["a_count"] -= n if TYPE_MAP[tid].category == "A" else 0
+                    res["grade_counts"][grade] -= n
+                    _less(res["counts"], tid, n)
+                elif low and grade != "suspect" and said.lower() != "fp":
+                    res["grade_counts"][grade] -= n
+                    res["grade_counts"]["suspect"] += n
+        for name, n in (extra.get("r") or {}).items() if rows_by_type is not None else ():
+            tid, *marks = name.split("\n")
+            for m in marks:
+                drop, low = fate(m.lstrip("!"), "")
+                if (m[0] == "!" or not drop) and not low.startswith(OFF_HEAD):       # 이 행에 남는 것이 있음 (answers.types_by_record 와 같은 기준)
+                    break
+            else:
+                _less(rows_by_type, tid, n)
+
+        def fix(row: dict) -> dict:
             mark = row.get("_l")
             if mark is None:
                 return row
             row = {k: v for k, v in row.items() if k != "_l"}    # 새 사전 — 이어서 검사용으로 남긴 줄을 바꾸지 않게
-            key = mark[1:]
-            if mark[0] in "ab" and key in out and not row.get("ok") and not row.get("fp"):
-                return None
-            why = off.get(key) or (ALONE if mark[0] in "Aa" and key in alone else None)
-            if why:
-                if row["grade"] != "suspect":
-                    if not keep and not row.get("ok") and not row.get("fp"):
-                        return None
-                    row["grade"] = "suspect"
-                row["evidence"] = list(row["evidence"]) + [why]
+            drop, low = fate(mark, row["grade"])
+            if low:
+                row["grade"], row["evidence"] = "suspect", list(row["evidence"]) + [low]
+            if drop:
+                row["gone"] = drop
             return row
-        return fix
+        return fix, gone
 
     @staticmethod
     def _judge(groups: dict) -> tuple:
         """(명단이 아니라고 드러난 묶음 → 근거, 명단이라는 증거가 없는 떨어진 꼴의 묶음, 검증번호까지 틀린 값을 뺄 묶음).
         이름이 함께 적힌 줄의 묶음과 나머지는 먼저 합쳐 보고, 합쳐서 명단이 아니면 그 가운데 저 혼자 명단인 것을 뺀 나머지로 정한다 (D-251)."""
         off, alone, out, same = {}, set(), set(), {}
-        for key in groups:
+        for key in filter(None, groups):
             head, col = key.split("|", 1)
             same.setdefault((head.rstrip("n"), col), []).append(key)
         for (head, _), keys in same.items():

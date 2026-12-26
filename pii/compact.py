@@ -11,9 +11,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 KEYS = ("type_id", "type_name", "category", "grade", "masked", "evidence", "location", "column", "record_id",
-        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi", "ok", "zj")
+        "start", "end", "sensitive_tags", "combo", "risk", "vh", "fp", "zi", "ok", "zj", "gone")
 _KEYSET = frozenset(KEYS)
-_SHARED = frozenset(("type_id", "type_name", "category", "grade", "column", "risk", "fp", "ok"))
+_SHARED = frozenset(("type_id", "type_name", "category", "grade", "column", "risk", "fp", "ok", "gone"))
 _LISTS = frozenset(("evidence", "sensitive_tags"))
 _MISSING = object()
 _POOL: dict = {}            # 함께 쓰는 글자·튜플 (프로세스 하나에 하나)
@@ -66,6 +66,7 @@ class CFinding(Mapping):
         self.zi = g("zi", M)
         self.ok = sh(g("ok", M))
         self.zj = g("zj", M)
+        self.gone = sh(g("gone", M))
 
     @classmethod
     def from_row(cls, r: list):
@@ -92,6 +93,7 @@ class CFinding(Mapping):
         self.zi = M if r[16] is n else r[16]
         self.ok = M if len(r) < 18 or r[17] is n else sh(r[17])
         self.zj = M if len(r) < 19 or r[18] is n else r[18]
+        self.gone = M if len(r) < 20 or r[19] is n else sh(r[19])
         return self
 
     def to_row(self) -> list:
@@ -158,13 +160,15 @@ def compact_findings(findings) -> list:
 
 def compact_file(res: dict) -> dict:
     """파일 결과 하나의 검출을 작게 바꾼다(제자리). 이미 바꾼 것은 그대로."""
-    fs = res.get("findings")
+    fs, hid = res.get("findings"), res.get("hid")
     if fs and (type(fs[0]) is not CFinding or type(fs[-1]) is not CFinding):
         res["findings"] = compact_findings(fs)
+    if hid and type(hid[0][1]) is not CFinding:                # 검사할 때 뺀 줄 (answers.lay)
+        res["hid"] = [[n, CFinding(x)] for n, x in hid]
     return res
 
 
-_TABLED = (0, 1, 2, 3, 5, 7, 11, 13, 15, 17)     # 되풀이되는 칸(항목·등급·근거·열 제목·위험도·오탐 사유)은 표 번호로
+_TABLED = (0, 1, 2, 3, 5, 7, 11, 13, 15, 17, 19)     # 되풀이되는 칸(항목·등급·근거·열 제목·위험도·오탐 사유)은 표 번호로
 
 
 def rows_file(f: dict) -> dict:
@@ -200,9 +204,7 @@ def unrows_file(f: dict, compact: bool) -> dict:
                         r[c] = table[r[c]]
         fs = [CFinding.from_row(r) for r in rows]
         f["findings"] = fs if compact else [x.to_dict() for x in fs]
-    elif compact:
-        compact_file(f)
-    return f
+    return compact_file(f) if compact else f
 
 
 def jsonable(obj):

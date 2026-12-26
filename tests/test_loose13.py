@@ -369,7 +369,7 @@ class SameResultTest(unittest.TestCase):
 
     @staticmethod
     def core(r):
-        return {k: r.get(k) for k in ("status", "counts", "grade_counts", "a_count", "max_risk", "is_pii_file", "pii_file_reason", "dropped", "findings")}
+        return {k: r.get(k) for k in ("status", "counts", "grade_counts", "a_count", "max_risk", "is_pii_file", "pii_file_reason", "dropped", "findings", "hid", "hid_more", "rest")}
 
     def test_counts_beyond_the_detail_cap(self):
         t = "".join(f"{a} {b}\n" for a, b in money(600, 70, 99)) + "주민등록번호 {} {}\n".format(*person(1)[0])

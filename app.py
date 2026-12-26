@@ -1060,6 +1060,8 @@ class Api:
     def _review(self, verdict, file_index, seq, scope, reason="", later=False):
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
+        if self._acting or self._tidy.running:                 # 파일을 바꾸는 동안에는 답을 적지 않는다 (D-264)
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         with self._review_lock:
             r = self._review_save(verdict, file_index, seq, scope, reason)
         if "error" in r:
@@ -1130,6 +1132,8 @@ class Api:
         """[검토 마침]: 연속 검토한 파일을 한 번 다시 검사해 건수·상태에 반영한다."""
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
+        if self._acting or self._tidy.running:                 # 파일을 바꾸는 동안에는 답을 적지 않는다 (D-264)
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         return self._review_apply(list(self._review_dirty))
 
     def undo_review(self):
@@ -1137,6 +1141,8 @@ class Api:
         from pii import actions as A
         if self._scanner.running:
             return {"error": "검사 중에는 처리할 수 없습니다."}
+        if self._acting or self._tidy.running:                 # 파일을 바꾸는 동안에는 답을 적지 않는다 (D-264)
+            return {"error": "앞의 조치가 끝난 뒤 할 수 있습니다."}
         with self._review_lock:
             if not self._undo:
                 return {"error": "되돌릴 검토가 없습니다."}

@@ -25,8 +25,8 @@ PW = "abcd1234!!"
 
 def look(res) -> str:
     """시간처럼 검사할 때마다 다른 것과, 다음 검사가 답을 다시 볼지 정하는 표시(exc_sig)를 뺀 결과"""
-    r = {k: v for k, v in res.items() if k not in ("elapsed", "rescanned", "exc_sig") and (k != "type_rows" or v)}
-    r["findings"] = [dict(x) for x in r["findings"]]
+    r = {k: v for k, v in res.items() if k not in ("elapsed", "took", "rescanned", "exc_sig") and (k != "type_rows" or v)}
+    r["findings"], r["hid"] = [dict(x) for x in r["findings"]], [(n, dict(x)) for n, x in r.get("hid") or ()]
     return json.dumps(r, ensure_ascii=False, sort_keys=True, default=str)
 
 
@@ -152,7 +152,7 @@ class ListTest(Base):
         self.assertTrue(d["warn"])
         self.assertEqual((d["t"], len(d["more"]), d["more"][0]), (f"열지 못한 폴더 {T.FACTS + 5}곳", T.FACTS + 1, "/x/0 — 접근 권한 없음"))
         self.assertIn("5개가 더", d["more"][-1])
-        self.assertNotIn("facts", t.files("todo"))
+        self.assertEqual((t.files("todo")["facts"], "facts" in t.files("fin")), ([], False))                 # 답과 관계된 알림만 (test_unlisted)
         self.assertEqual([x["k"] for x in t.done()["facts"]][:2], ["dirs", "off"])
 
     def test_word_that_is_in_another_list(self):
@@ -414,12 +414,13 @@ class AnswerTest(Base):
         self.assertEqual((r["same"], r["n"], os.path.basename(p)), (False, 3, r["name"]))
 
     def test_cut_file_is_read_again(self):
-        """찾은 것이 많아 줄로 다 적지 못한 파일: 넓은 답은 적지 않은 것에도 걸리므로 화면을 떠날 때 다시 검사한다."""
+        """찾은 것이 많아 줄로 다 적지 못한 파일: 넓은 답은 적지 않은 것에도 걸리므로 다시 읽는다 (test_unlisted 에 자세히)."""
         self.w("많음.csv", "번호,연락처\n" + "".join(f"{i},010-4567-{1000 + i}\n" for i in range(150)))
         t = self.start(max_findings_per_file=100)
         i = self.at("많음.csv")
         self.assertTrue(self.f("많음.csv")["truncated"])
-        self.ok(t.answer_row(i, 0, "no", "kind"))
+        with mock.patch.object(T, "QUICK", -1):                                   # 금방 읽을 수 없는 파일이면 알리고, 결과를 저장할 때 읽는다
+            self.ok(t.answer_row(i, 0, "no", "kind"))
         self.assertEqual(t.counts()["stale"], 1)
         self.assertEqual(self.ok(t.refresh())["n"], 1)
         self.assertEqual((self.f("많음.csv")["fp_count"], R.place(self.f("많음.csv")), t.counts()["stale"]), (150, "fin", 0))
@@ -1047,10 +1048,17 @@ class ApiTest(Base):
         self.assertIn("닫으면 정한 것이 사라집니다", again.close_warning())
 
     def test_nothing_starts_while_running_the_plan(self):
-        self.api.tidy("decide", [self.index("명단.csv")], "del")
-        with mock.patch.object(type(self.api._tidy), "running", True):
-            for r in (self.api.start_scan([self.dir]), self.api.resume_last(), self.api.open_last_result()):
-                self.assertIn("조치가 끝난 뒤", r["error"])
+        i = self.index("명단.csv")
+        self.assertTrue(self.api.mark_finding(i, 0, "location").get("ok"))
+        self.api.tidy("decide", [i], "del")
+        was = A.load(), self.api._scanner.files[i]
+        # 예전 화면이 쓰던 답하기 함수도 — 실행 중 답을 적으면 지우는 중인 파일을 다시 검사해 끝낸 기록을 덮어썼다 (D-264)
+        for how, value in ((mock.patch.object(type(self.api._tidy), "running", True), None), (mock.patch.object(self.api, "_acting", True), None)):
+            with how:
+                for r in (self.api.start_scan([self.dir]), self.api.resume_last(), self.api.open_last_result(), self.api.mark_finding(i, 1, "location"), self.api.confirm_finding(i, 1, "value"),
+                          self.api.review_mark(i, [1], "no"), self.api.review_done(), self.api.undo_review()):
+                    self.assertIn("조치가 끝난 뒤", r["error"])
+        self.assertEqual((A.load(), self.api._scanner.files[i]), was)
         gate, on = threading.Event(), threading.Event()
         real = A.wipe_file
 

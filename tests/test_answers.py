@@ -23,8 +23,8 @@ WIDE = ("file_types", "ok_file_types", "file_cols", "ok_file_cols", "ok_files")
 
 def look(res):
     """시간처럼 검사할 때마다 다른 것을 뺀 결과"""
-    r = {k: v for k, v in res.items() if k != "elapsed" and (k != "type_rows" or v)}
-    r["findings"] = [dict(x) for x in r["findings"]]
+    r = {k: v for k, v in res.items() if k not in ("elapsed", "took") and (k != "type_rows" or v)}
+    r["findings"], r["hid"] = [dict(x) for x in r["findings"]], [(n, dict(x)) for n, x in r.get("hid") or ()]
     return json.dumps(r, ensure_ascii=False, sort_keys=True, default=str)
 
 
@@ -76,7 +76,7 @@ class SameAsScanTest(unittest.TestCase):
             fh.write("성명,연락처\n" + "".join(f"박서연,010-2345-{1000 + i}\n" for i in range(40)))
         opts = dict(ST.normalize({}), max_findings_per_file=30)
         r = SC.scan_file(p, dict(opts, _exceptions={"key": KEY}))
-        self.assertFalse(answers.all_listed(r))
+        self.assertEqual(answers.unlisted(r), {"name", "mobile"})
         mac = A.file_mac(bytes.fromhex(KEY), A.file_sha256(p))
         x = r["findings"][0]
         rule = {"sha": mac, "size": r["size"], "type_id": x["type_id"], "reason": ""}

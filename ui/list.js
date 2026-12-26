@@ -111,6 +111,14 @@ Object.assign(Main.prototype, {
     const say = ids.length > 1 ? `파일 ${N(r.n)}개를 다시 검사했습니다. ${here ? "결과가 달라진 파일은 맞는 곳으로" : "읽은 파일은 결과에 따라"} 옮겼습니다.` : here && r.place === "todo" ? `${r.name} 파일을 다시 검사했습니다. 찾은 것은 ${N(r.n)}건입니다.` : r.gone ? `${r.name} 파일이 그 자리에 없습니다. ‘끝낸 파일’로 옮겼습니다.` : r.place === "unread" ? `${r.name} 파일을 다시 읽어 보았지만 아직 읽지 못한 것이 있습니다.` : r.place === "todo" ? `${r.name} 파일을 읽어 ${N(r.n)}건을 찾았습니다. ‘정리할 파일’로 옮겼습니다.` : `${r.name} 파일을 읽었습니다. 개인정보가 나오지 않았습니다.`;
     await this.after(r, say, true, { pick: {} });
   },
+  // 답을 모두 적용하려면 다시 읽어야 하는 파일을 읽고, 읽지 못했던 답 기록이 있으면 적용한다 (알림 창의 [지금 다시 읽기]·[다시 적용])
+  async catchUp() {
+    if (this.state.on) return toast("검사가 끝난 뒤에 할 수 있습니다.");
+    this.shut(); toast("답을 적용하고 있습니다.", 60000);
+    const r = await this.ask_("refresh"); if (!r) return undefined;
+    toast("", 0);
+    return this.after(r, r.unread ? "답을 적어 둔 파일을 아직 읽지 못합니다. 잠시 뒤에 다시 해 주세요." : r.left ? `파일 ${N(r.left)}개는 검사한 뒤에 바뀌었거나 지금 읽을 수 없어 그대로 두었습니다. 그 파일을 열어 [다시 검사]해 주세요.` : "답을 모두 적용했습니다.", true);
+  },
   // 정하는 창이 다룰 파일: 목록에서 고른 것이 있으면 그것, 없으면 지금 파일
   picked(s) { const L = Object.keys(s.pick).filter((k) => s.pick[k]).map(Number); return L.length ? L : s.scr === "file" ? [s.f] : s.one ? [s.one.i] : []; },
 

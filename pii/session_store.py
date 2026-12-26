@@ -53,7 +53,7 @@ def drop_leftovers():
                 os.remove(p)
 
 
-def _h(obj) -> str:
+def sig(obj) -> str:
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -81,7 +81,7 @@ def fingerprint(options: dict) -> str:
     답이 바뀌어도 파일을 다시 읽지 않고 그 답만 다시 적용한다 (D-257)."""
     exc = options.get("_exceptions") or {}
     opts = {k: v for k, v in options.items() if not k.startswith("_") and k not in NO_EFFECT}
-    return _h({"v": VERSION, "b": build_sig(), "o": opts, "k": _h(exc.get("key", ""))})
+    return sig({"v": VERSION, "b": build_sig(), "o": opts, "k": sig(exc.get("key", ""))})
 
 
 FILE_KINDS = ("locations", "files", "ok_locations", "ok_files", "file_types", "ok_file_types", "file_cols", "ok_file_cols", "no_locations")
@@ -106,7 +106,7 @@ def answers_for(exc: dict, size: int) -> dict:
 
 def exc_sig(exc: dict, size: int) -> str:
     """그 파일에 걸릴 수 있는 답의 지문. 답이 없으면 늘 같다. vals: 어디서나 걸리는 값 목록의 지문."""
-    return _h([of_size(exc or {}, size), (exc or {}).get("vals", "")])
+    return sig([of_size(exc or {}, size), (exc or {}).get("vals", "")])
 
 
 class RawJSON(str):

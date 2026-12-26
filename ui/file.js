@@ -7,12 +7,13 @@ const wide = (t, ko, en, dash) => [...String(t)].reduce((a, c) => a + (c > "~" ?
 
 Object.assign(Main.prototype, {
   blankFile() { return { f: -1, F: null, up: "list", back: null, ...this.fresh() }; },
-  fresh() { return { opened: [], shows: {}, sel: [], pin: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false, to: null }; },
+  fresh() { return { opened: [], shows: {}, sel: [], pin: -1, ask: "", skip: {}, many: false, fix: false, at: 0, next: null, first: false, to: null, sig: "" }; },
   async getFile(s) {
-    const r = await this.late("F", "tidy", "file", s.f, { opened: s.opened, show: s.shows, sel: s.sel, ask: s.ask, skip: Object.keys(s.skip).map((k) => (k[0] === "g" ? k.slice(1) : Number(k))), offset: s.at, enter: s.first, ...(s.to !== null && s.to !== undefined ? { to: s.to } : {}), ...(s.next ? { next: s.next } : {}) });
+    // sig: 펼친 것과 고른 것의 번호를 받은 때의 표시. 그 뒤 적힌 줄이 달라졌으면(moved) 프로그램이 번호를 모두 버리므로 여기서도 버린다
+    const r = await this.late("F", "tidy", "file", s.f, { sig: s.sig, opened: s.opened, show: s.shows, sel: s.sel, ask: s.ask, skip: Object.keys(s.skip).map((k) => (k[0] === "g" ? k.slice(1) : Number(k))), offset: s.at, enter: s.first, ...(s.to !== null && s.to !== undefined ? { to: s.to } : {}), ...(s.next ? { next: s.next } : {}) });
     if (!r) return null;
     if (r.error) { toast(r.error); if (r.gone) this.go("list", { tab: "todo" }); return null; }
-    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false, to: null, ...(s.to !== null && s.to !== undefined && r.sel.length ? { pin: r.sel[0] } : {}) };
+    return { F: r, sel: r.sel, ask: r.ask, opened: r.opened, at: r.offset, next: null, first: false, to: null, sig: r.sig, ...(r.moved ? { shows: {}, skip: {}, many: false } : {}), ...(s.to !== null && s.to !== undefined && r.sel.length ? { pin: r.sel[0] } : {}) };
   },
   // 파일을 연다. 찾은 것이 모두 '의심'이면 맞는지부터 묻는다
   enter(f, x) { return this.go("file", { ...this.fresh(), f, first: true, up: this.state.scr === "table" ? "table" : this.state.scr === "file" ? this.state.up : "list", ...x }); },
@@ -40,7 +41,7 @@ Object.assign(Main.prototype, {
   // ---------------------------------------------------------------- 답하기
   // what: {items:[…]} 고른 값 · {group, left} 묶음에서 아직 답하지 않은 것 · {all} 모두. next 가 있으면 다음 물음으로 넘어간다
   async answer(what, v, next, keep) {
-    const s = this.state, eye = s.shown && s.shown.f === s.f && s.sel.length === 1 && s.shown.i === s.sel[0], key = s.ask, r = await this.ask_("answer_file", s.f, what, v); if (!r) return;
+    const s = this.state, eye = s.shown && s.shown.f === s.f && s.sel.length === 1 && s.shown.i === s.sel[0], key = s.ask, r = await this.ask_("answer_file", s.f, { ...what, sig: s.sig }, v); if (!r) return;
     this.hide();
     await this.after(r, this.said(r, v), false, { sel: keep ? s.sel : [], ask: "", next: next || null, box: "" });
     // 원래 값을 보며 답하고 있었으면 같은 묶음의 다음 값도 이어서 보인다 (D-237 결정 8)
@@ -49,7 +50,7 @@ Object.assign(Main.prototype, {
   ask_(name, ...args) { return this.ask("tidy", name, ...args); },
   said(r, v) {
     const what = `${r.what ? r.what + " " : ""}${N(r.n)}건에 `, m = r.moved || [], bad = (r.bad || []).length;
-    return (v ? `${what}${v === "ok" ? "맞다고" : "아니라고"} 답했습니다.` : `${what}답한 것을 지웠습니다.`) + (m.length ? ` ${m.length === 1 ? m[0] + " 파일은" : `파일 ${N(m.length)}개는`} 끝낸 파일로 옮겼습니다.` : "") + (bad ? ` 파일 ${N(bad)}개는 검사한 뒤에 바뀌어 답하지 못했습니다.` : "");
+    return (v ? `${what}${v === "ok" ? "맞다고" : "아니라고"} 답했습니다.` : `${what}답한 것을 지웠습니다.`) + (r.back > 0 ? ` 검사할 때 뺐던 같은 값 ${N(r.back)}건도 찾은 것에 넣었습니다.` : r.back < 0 ? ` 검사할 때 뺐던 값 ${N(-r.back)}건은 다시 뺐습니다.` : "") + (m.length ? ` ${m.length === 1 ? m[0] + " 파일은" : `파일 ${N(m.length)}개는`} 끝낸 파일로 옮겼습니다.` : "") + (bad ? ` 파일 ${N(bad)}개는 검사한 뒤에 바뀌어 답하지 못했습니다.` : "");
   },
   say(v) {
     const s = this.state, c = s.F.card; if (!c || !c.n || s.F.end) return undefined;
@@ -108,7 +109,7 @@ Object.assign(Main.prototype, {
     const x = { sel: [], ask: "", opened: [], shows: {}, at: 0, fix: r.place === "todo" && !r.clean };
     return this.after(r, r.gone ? "그 자리에 파일이 없어 끝낸 파일로 옮겼습니다." : r.clean ? "다시 검사했습니다. 개인정보가 나오지 않아 끝낸 파일로 옮겼습니다." : r.place === "unread" ? `다시 검사했지만 읽지 못한 것이 있습니다. (${r.message})` : `다시 검사했습니다. 아직 ${josa(r.now, "이/가")} 남아 있습니다.`, true, x);
   },
-  toTable() { const s = this.state, r = s.F; return this.go("table", { ...this.freshTable(s), t: { ...NOF, file: r.i }, cur: r.listed ? [r.i, s.sel.length ? s.sel[0] : -1] : null, back: { f: r.i, opened: s.opened, shows: s.shows, at: s.at, up: s.up, old: { t: s.t, page: s.page, cur: s.cur } } }); },
+  toTable() { const s = this.state, r = s.F; return this.go("table", { ...this.freshTable(s), t: { ...NOF, file: r.i }, cur: r.listed ? [r.i, s.sel.length ? s.sel[0] : -1] : null, back: { f: r.i, sig: s.sig, opened: s.opened, shows: s.shows, at: s.at, up: s.up, old: { t: s.t, page: s.page, cur: s.cur } } }); },
 
   key_file(k) {
     const s = this.state, r = s.F; if (!r) return undefined;
@@ -129,7 +130,7 @@ Object.assign(Main.prototype, {
     if (r.stale) notes.push({ key: "stale", t: "답을 모두 적용하려면 이 파일을 다시 읽어야 합니다", warn: true, go: () => this.again([r.i]) });
     return {
       name: r.name, at: r.at + (r.docs ? ` · 압축 파일 · 문서 ${N(r.docs)}개 중 ${N(r.hit)}개에서 ${N(r.n)}건` : ""), day: `${r.docs || !r.kind ? "" : ` · ${r.kind}`} · ${r.size}${r.day ? ` · ${r.day}에 마지막으로 고침` : ""}`, tip: r.path, lost: !spot, openFile: () => this.ask("open_file", r.path), openDir: () => this.ask("open_folder", r.path),
-      leave: () => this.leave(), leaveName: s.up === "table" ? "‹ 표" : "‹ 목록", pos: r.pos ? `${N(r.of)}개 중 ${N(r.pos)}번째` : r.place === "unread" ? "읽지 못한 파일" : "끝낸 파일", noPrev: r.prev === null || r.prev === undefined, noNext: last, prev: () => this.step(-1), next: () => this.step(1), go: () => this.step(1),
+      leave: () => this.leave(), leaveName: s.up === "table" ? "‹ 표" : "‹ 목록", pos: r.pos ? `${N(r.of)}개 중 ${N(r.pos)}번째` : { unread: "읽지 못한 파일", none: "나온 것이 없는 파일", empty: "나온 것이 없는 파일" }[r.place] || "끝낸 파일", noPrev: r.prev === null || r.prev === undefined, noNext: last, prev: () => this.step(-1), next: () => this.step(1), go: () => this.step(1),
       count: `찾은 것 ${N(r.n)}건`, sures: r.grades.map((x) => ({ g: GR[x.g], name: SURE[x.g], n: N(x.n) })), notes: notes.length ? notes : null, canPick: !end && !s.fix && r.listed > 1, multi: s.many, multiName: s.many ? "고르기 끝내기" : "여러 개 고르기", toTable: () => this.toTable(), hasRows: r.listed > 0,
       setMulti: () => { this.hide(); this.peek({ many: !s.many, sel: [], ask: "", opened: s.many || s.opened.length || !r.groups.length ? s.opened : [r.groups[0].k] }); },
       hint: s.many ? "함께 답할 값을 고르세요. 줄 앞의 네모를 누르면 그 줄에서 찾은 것을 모두 고릅니다." : (s.fix || !canSee() ? "줄을 누르면 자세한 위치가 나옵니다." : "줄을 누르면 원래 값이 보이고, 여러 건이면 먼저 펼쳐집니다.") + (!end && r.left ? " ‘의심’은 맞는지 답할 수 있습니다." : ""),
@@ -194,5 +195,5 @@ Object.assign(Main.prototype, {
       linesName: both ? `이 파일 ${N(c.n_here)}곳` : "", lines: L.length ? L.map((t, i) => ({ key: i, t })).concat(c.n_here > L.length ? [{ key: "more", t: `그 밖에 ${N(c.n_here - L.length)}곳이 더 있습니다.` }] : []) : null, filesName: both ? `다른 파일 ${N(c.n_others)}개` : "", files: !c.n_others ? null : c.others.map((x) => ({ key: x.i, a: x.name, tip: x.path, b: `${N(x.n)}곳`, go: () => { this.hide(); this.enter(x.i, { first: false, to: x.s, pin: x.s }); } })),
       rest: more > 0 ? `그 밖에 ${N(more)}개가 더 있습니다.` : "", btns: [{ name: "닫기", main: true, go: () => this.shut() }] };
   },
-  box_note(s) { return { title: s.note.t, sub: s.note.sub || "", lines: s.note.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: true, go: () => this.shut() }] }; }
+  box_note(s) { const x = s.note; return { title: x.t, sub: x.sub || "", lines: x.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: !x.act, go: () => this.shut() }, ...(x.act ? [{ name: x.act, main: true, go: () => this.catchUp() }] : [])] }; }
 });

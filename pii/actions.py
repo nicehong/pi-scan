@@ -330,11 +330,12 @@ def _begin() -> dict:
     return d
 
 
-def current() -> dict:
-    """검사·보여 주기용 답 기록. 예전 판이 적은 파일 지문은 이때 바꿔 저장한다 (켤 때도 한 번 부름). 지금 읽을 수 없으면 빈 기록."""
+def current(strict: bool = False) -> dict:
+    """검사·보여 주기용 답 기록. 예전 판이 적은 파일 지문은 이때 바꿔 저장한다 (켤 때도 한 번 부름).
+    지금 읽을 수 없으면 빈 기록 — strict 면 CannotRead."""
     key = local_key()                                # 먼저 — 비밀키가 바뀌면 그때까지 적은 답에 dead 표시가 붙는다
     with _lock:
-        d = _peek()
+        d = load() if strict else _peek()
         if _upgrade(d, key):
             try:
                 save(d)
@@ -400,16 +401,23 @@ def _history(d: dict, action: str, path: str = "", result: str = "완료", detai
 
 # ------------------------------------------------------------------ 검사기에 넘길 예외 묶음
 def exceptions_for_scan() -> dict:
-    d = current()
+    """답 기록을 지금 읽을 수 없으면 CannotRead — 답이 없다고 보면 앞에서 한 답이 결과에서 말없이 사라진다 (D-264)."""
+    d = current(strict=True)
 
     def rows(kind, *more):
         return [{**{k: x[k] for k in ("sha", "size", *more)}, **({"vh": x["vh"]} if x.get("vh") else {}), "reason": x.get("reason", "")}
                 for x in d[kind] if not x.get("dead")]
     values, ok_values = ({v["hash"]: v.get("reason", "") for v in d[k] if not v.get("dead")} for k in ("values", "ok_values"))
+    types: dict = {}
+    for k in ("values", "ok_values"):
+        for v in d[k]:
+            if not v.get("dead"):
+                types.setdefault(v.get("type_id") or "", []).append((k, v["hash"]))
     return {
         "key": local_key().hex(),
         "values": values,
         "vals": hashlib.sha256(json.dumps([sorted(values.items()), sorted(ok_values.items())]).encode()).hexdigest() if values or ok_values else "",
+        "by": {t: hashlib.sha256(json.dumps(sorted(L)).encode()).hexdigest() for t, L in types.items()},      # 항목마다 — 줄로 다 적지 못한 파일을 다시 읽을지 정함 (D-264)
         "locations": rows("locations", "type_id", "location"),
         "files": rows("files", "status"),
         # 사람 검토 '개인정보 맞음' (D-84): 값 지문 / 파일(크기+지문)·항목·위치 / 파일 전체
