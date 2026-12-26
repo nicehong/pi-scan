@@ -682,9 +682,6 @@ class Api:
         self._scanner.ocr_decision(choice)
         return {"ok": True, "paused": self._scanner.paused}
 
-    def get_progress(self):
-        return self._scanner.progress()
-
     def get_summary(self):
         return self._scanner.summary()
 
@@ -1188,10 +1185,6 @@ class Api:
     def get_history(self, limit=300):
         from pii import actions as A
         return list(reversed(A.history()))[: int(limit)]
-
-    def disk_kind(self, path):
-        from pii import actions as A
-        return A.disk_kind(path)
 
     def path_kinds(self, paths):
         """고른 파일들의 위치 종류: 'network' / 'ssd' / 'hdd' / '' — 휴지통·완전 삭제·암호화 보관 확인 창 안내용 (D-56).

@@ -513,6 +513,20 @@ class DecideTest(Base):
         self.assertEqual(self.f("깨짐.docx")["status"], "cannot")
 
 
+class OldResultTest(unittest.TestCase):
+    """0.5.49까지의 결과에는 끝낸 기록(end)이 없다 — 상태와 문구에서 만든다"""
+
+    def test_ended_from_status_and_message(self):
+        for res, what, why in ((dict(status="excepted", exception="false_positive", message="예외: 파일 전체 오탐 — 견본 자료 — 확인함"), "fp", "견본 자료 — 확인함"),
+                               (dict(status="excepted", exception="keep", message="예외: 보관 근거 있음 — 제출 증빙"), "keep", "제출 증빙"),
+                               (dict(status="excepted", exception="keep", message="예외: 보관 근거 있음"), "keep", ""),
+                               (dict(status="removed", message="완전 삭제함 (01:01)"), "wipe", ""),
+                               (dict(status="removed", message="휴지통으로 보냄 (01:01)"), "recycle", "")):
+            with self.subTest(res["message"]):
+                e = T.ended(res)
+                self.assertEqual((e["what"], e.get("why", "")), (what, why))
+
+
 class RunTest(Base):
     def setUp(self):
         super().setUp()

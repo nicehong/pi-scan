@@ -122,6 +122,9 @@ label.ln { cursor: pointer }
 .l[data-multi="true"] [data-c="uf"] { width: 23.5% }
 .l [data-c="uw"] { width: 24% }
 .l [data-c="ud"] { width: 316px }
+.l [data-c="d1"] { width: 18% }
+.l [data-c="d2"] { width: 28% }
+.l [data-c="d4"] { width: 20% }
 .l.i tbody td, .l.i tbody th { height: 39px; padding-top: 0; padding-bottom: 0 }
 .l[data-multi="true"] [data-c="go"] { display: none }
 .nm { display: block; width: fit-content; max-width: 100%; padding: 0; border: 0; background: none; font-weight: 600!important; text-align: left }
@@ -420,6 +423,9 @@ span.no:hover { border-color: transparent }
   .tb.s { padding: 0 9px; font-size: 13px }
   .v select.in.s { padding-left: 10px; font-size: 13px }
   .t th, .t td { padding: 0 8px }
+  .l [data-c="d1"] { width: 20% }
+  .l [data-c="d2"] { width: 24% }
+  .l [data-c="d4"] { width: 23% }
   .l tbody td, .l tbody th { height: 48px; padding-top: 3px; padding-bottom: 3px }
   .l th:first-child, .l td:first-child { padding-left: 16px }
   .l th:last-child, .l td:last-child { padding-right: 14px }

@@ -248,6 +248,18 @@ class NextScanTest(unittest.TestCase):
                 for x in A.load()["values"]:
                     A.remove_exception("values", x["hash"])
 
+    def test_scan_is_done_even_if_answers_cannot_be_applied(self):
+        """검사 끝에 답을 맞추다 오류가 나도, 다 읽은 검사를 '검사 오류'로 끝내지 않는다."""
+        self.w("a.csv", "연락처\n010-2345-6789\n")
+        sc, errors = SC.Scanner(), []
+
+        def bad(indices=None, during_scan=False):
+            raise ValueError("시험")
+        sc.apply_answers = bad
+        sc.start([self.tmp], dict(self.opts, workers=1), on_error=errors.append)
+        sc.wait(60)
+        self.assertEqual((sc.state, errors, len(sc.files)), ("done", [], 1))
+
     def test_half_read_file(self):
         """읽다 멈춘 파일: 그 뒤 바뀐 답이 이미 읽은 줄에 걸리면 처음부터, 아니면 멈춘 자리부터."""
         p = self.w("a.csv", "연락처\n010-2345-6789\n010-4567-8901\n")

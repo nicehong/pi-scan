@@ -70,7 +70,8 @@ def ended(res: dict) -> dict:
         what = "encrypt" if msg.startswith("암호화 보관함") else "recycle" if "휴지통" in msg else "wipe"
         return {"what": what, **({"zip": re.split(r"→ | \(", msg)[1]} if what == "encrypt" and "→ " in msg else {})}
     if res["status"] == "excepted":
-        return {"what": {"false_positive": "fp"}.get(res.get("exception"), res.get("exception") or "keep"), "why": res.get("reason") or ""}
+        return {"what": {"false_positive": "fp"}.get(res.get("exception"), res.get("exception") or "keep"),
+                "why": res.get("reason") or msg.partition(" — ")[2]}              # 0.5.49까지는 까닭이 문구에만 있다
     if res.get("vault"):
         return {"what": "encrypt", "vault": True}
     return {"what": "fp", "why": f"찾은 것 {res.get('fp_count', 0):,}건에 모두 ‘아님’으로 답함", "answers": True}
@@ -255,7 +256,7 @@ class Tidy:
         spot = e.get("zip") if w == "encrypt" and not e.get("vault") else f["path"] if w in ("encrypt", "fix") else ""
         d["spot"] = spot if spot and os.path.isabs(spot) else ""              # [위치 열기]로 열 수 있는 것 (옛 결과에는 보관본의 이름만 있다)
         if not d["ran"]:
-            d["ans"] = "검사하지 못함" if e.get("unread") else R.answers_text(*self._said(f, e)) or "새 검사에서는 다시 읽지 않음"
+            d["ans"] = "검사하지 못함" if e.get("unread") else R.answers_text(*self._said(f, e)) or "이번에는 읽지 않음"
         return d
 
     @staticmethod

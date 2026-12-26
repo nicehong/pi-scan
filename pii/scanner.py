@@ -1745,7 +1745,10 @@ class Scanner:
             lister.join()                        # 중지하면 지금 읽는 폴더까지만 보고 끝남
             if feed.error is not None and not self.cancel_event.is_set():
                 raise feed.error                 # 목록을 만들다 난 오류 — 그때까지 찾은 파일은 검사하고 알림
-            self.apply_answers(during_scan=True)
+            try:
+                self.apply_answers(during_scan=True)
+            except Exception:                # 다 읽은 결과를 버리지 않는다. 답은 기록에 있어 다음 검사에서 맞춰진다 (D-259)
+                log.exception("검사하는 동안 한 답을 결과에 맞추지 못함")
             self.state = "cancelled" if self.cancel_event.is_set() else "done"
         except Exception as e:
             log.exception("검사 오류")
