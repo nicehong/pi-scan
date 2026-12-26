@@ -312,10 +312,10 @@ def extract_tar(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
             if state["scanned"] == 0:
                 raise CannotScan(f"압축 파일이 손상되었거나 열 수 없음 ({type(e).__name__})")
             note("(뒷부분)", f"압축 파일 뒷부분이 손상되어 읽지 못함 ({type(e).__name__})")
-        if stats is not None:
-            stats["scanned"] = state["scanned"]
         if top and state["scanned"] == 0 and only is None:
             skipped = len(report) if report is not None else 0
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
     finally:
+        if stats is not None:
+            stats["scanned"] = state["scanned"]          # 읽다가 멈췄어도 거기까지 읽은 수 (D-265)
         wipe_dir(tmpdir)

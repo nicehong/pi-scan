@@ -363,11 +363,11 @@ def extract_zip(path: str, settings: dict, prefix: str = "", depth: int = 0, sta
                 unread_prefix(settings, un0, inner)
                 if os.path.exists(tmp):
                     _shred(tmp)
-        if stats is not None:
-            stats["scanned"] = state["scanned"]
         if top and state["scanned"] == 0 and only is None and not jar:     # 설정 파일 없는 jar 는 '검사 못함'이 아님
             skipped = len(report) if report is not None else 0
             raise CannotScan("압축 안에 검사할 수 있는 파일이 없음" + (f" (건너뛴 파일 {skipped}개)" if skipped else ""))
     finally:
+        if stats is not None:
+            stats["scanned"] = state["scanned"]          # 읽다가 멈췄어도 거기까지 읽은 수 (D-265)
         zf.close()
         wipe_dir(tmpdir)

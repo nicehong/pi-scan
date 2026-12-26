@@ -394,6 +394,30 @@ class CutFileTest(Unlisted):
         self.assertEqual((look(self.sc.files[0]), self.sc.stale), (was, {0}))
         self.assertEqual(self.ok(t.refresh()), {"ok": True, "n": 1, "left": 0, "unread": False})
 
+    def test_file_that_stops_halfway(self):
+        """이번에만 끝까지 읽지 못하면 앞의 결과를 둔다. 검사할 때부터 그런 파일은 새로 읽은 것으로 바꾼다 (D-265)"""
+        self.put()
+        t, real = self.start(), SC.iter_segments
+
+        def half(path, settings):
+            for i, seg in enumerate(real(path, settings)):
+                if i == 5:
+                    raise PermissionError(13, "사용 중")
+                yield seg
+        self.ok(t.answer_row(0, 0, "no", "kind"))
+        was = look(self.sc.files[0])
+        with mock.patch.object(SC, "iter_segments", half):
+            self.assertEqual(self.ok(t.refresh())["n"], 0)
+            self.assertEqual((look(self.sc.files[0]), self.sc.stale), (was, {0}))
+            self.ok(t.undo())
+            t = self.start()
+            self.assertEqual((self.sc.files[0]["total"], self.sc.files[0]["partial"]["reason"]), (5, "stop"))
+            self.ok(t.answer_row(0, 0, "no", "kind"))
+            self.assertEqual(self.ok(t.refresh()), {"ok": True, "n": 1, "left": 0, "unread": False})
+            self.assertEqual((self.sc.files[0]["total"], self.sc.files[0]["fp_count"], self.sc.files[0]["partial"]["reason"]), (0, 5, "stop"))
+            self.assertEqual(R.place(self.sc.files[0]), "unread")                # 찾은 것이 모두 아니어도 나머지를 읽지 못했으므로 '끝냄'이 아니다
+            self.check_same()
+
     def test_removed_while_reading_again(self):
         """다시 읽는 사이 지운 파일의 기록을 다시 읽은 결과로 덮어쓰지 않는다. 다른 검사를 시작했을 때도 같다"""
         self.put()

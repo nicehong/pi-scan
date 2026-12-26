@@ -348,6 +348,9 @@ def half_read(p: dict, top: int = 10) -> tuple:
         return f"글자 인식 도구가 오래됨 (Tesseract {p.get('version', '?')})", "그림 속 글자가 빠지거나 틀릴 수 있습니다.", "Tesseract 5.0 이상을 설치한 뒤 다시 검사해 주세요."
     if p.get("reason") == "ocr_off":
         return "검사하는 중에 글자 인식을 끔", "이 파일의 화면이나 쪽 속 글자는 읽지 않았습니다.", "보안 프로그램의 설정을 확인한 뒤 다시 검사해 주세요."
+    if p.get("reason") == "stop":
+        return ("끝까지 읽지 못함", f"{p['why']}. 읽은 데까지만 검사했습니다.",
+                next(a[2] for a in _UNREAD if re.search(a[1], p["why"])) or "나머지는 직접 열어 확인해 주세요.")
     return (f"{p.get('at', '')} 이후 화면은 읽지 않음", f"한 영상에서 읽을 화면 수({p.get('cap', '')})를 채웠습니다.",
             "끝까지 읽으려면 설정의 ‘파일 형식’에서 ‘영상 하나에서 읽을 화면’을 ‘제한 없음’으로 바꾸고 다시 검사해 주세요.")
 
