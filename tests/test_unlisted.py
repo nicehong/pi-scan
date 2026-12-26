@@ -10,17 +10,20 @@ import os
 import random
 import sys
 import unittest
+import zlib
+from itertools import islice
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pii import actions as A, answers as ANS, review as R, session_store, tidy as T  # noqa: E402
+from pii import actions as A, answers as ANS, partscan, review as R, session_store, settings as ST, tidy as T  # noqa: E402
 from pii import scanner as SC  # noqa: E402
 from pii.scanner import Scanner  # noqa: E402
 from test_loose13 import money, person, typo  # noqa: E402
 from test_tidy import Base, look  # noqa: E402
 
 COUNTS = ("status", "total", "counts", "grade_counts", "fp_count", "ok_count", "fp_types", "a_count", "dropped", "type_rows", "is_pii_file", "sensitive")
+SEEDS = (656, 662, 682)          # 뒤의 둘은 '뺀 줄뿐인 멈춘 파일'을 고치기 전 코드에서 어긋나던 것
 CASES = ("25구1234", "25구2345", "24누3456", "25두4567", "25구5678")          # 모두 법원 사건번호 꼴 — 이것뿐이면 검사할 때 뺀다
 ASK = "생년월일 확인 자료\n"                                                  # 검증번호까지 틀린 13자리를 바로 빼지 않고 세어 보게 하는 말
 
@@ -67,6 +70,9 @@ class Unlisted(Base):
                 yet = sum(1 for x in f["findings"] if not R.said(x))
                 self.assertEqual(bool(yet), f["total"] > f["ok_count"], f["name"])       # 답하지 않은 것이 남아 있으면 적어도 하나는 보인다
             else:
+                more = {*(f.get("hid_more") or ()), *(w.get("hid_more") or ())}
+                if more:                                                        # 뺀 줄을 다 담지 못한 항목은 견주지 않는다 — 답한 차례에 따라 더 담겼을 수 있다
+                    f, w = (dict(r, hid_more=(), rest="", hid=[h for h in r.get("hid") or () if h[1]["type_id"] not in more]) for r in (f, w))
                 self.assertEqual(look(f), look(w), f["name"])
 
     def next_scan(self):
@@ -207,6 +213,43 @@ class DroppedRowTest(Unlisted):
         self.assertEqual([(x["vh"], "gone" in _strip(again.files[f["index"]])["findings"][0]) for x in again.files[f["index"]]["findings"]], [(vh, False)])
         again.mark_removed(f["index"], "완전 삭제함")
         self.assertNotIn(vh, str(again.files[f["index"]]))
+
+    def test_file_that_stops_halfway(self):
+        """읽다가 멈춘 파일에서 나온 것이 뺀 줄뿐이어도 버리지 않는다 — 같은 값에 답하면 나온다 (D-265)"""
+        real = SC.iter_segments
+
+        def half(path, settings):
+            yield from real(path, settings)
+            if path.endswith("사건목록.txt"):
+                raise PermissionError(13, "사용 중")
+        src, target = self.put("사건번호")
+        with mock.patch.object(SC, "iter_segments", half):
+            t = self.start()
+            f, before = self.f(target), look(self.f(target))
+            self.assertEqual((f["status"], f["partial"]["reason"], f["total"], f["findings"], R.place(f)), ("need_check", "stop", 0, [], "unread"))
+            self.assertEqual(R.unread(f)[0], "일부만 읽음")
+            self.ok(t.answer_row(self.at(src), 0, "ok", "every"))
+            f = self.f(target)
+            self.assertEqual((f["total"], f["partial"]["reason"], R.place(f), self.sc.stale), (1, "stop", "todo", set()))
+            self.check_same()
+            self.ok(t.undo())
+            self.assertEqual(look(self.f(target)), before)
+            self.check_same()
+
+    def test_split_file_that_stops_halfway(self):
+        """여러 부분으로 나눠 읽어도 같다 — 나온 것이 없는 부분이 섞여도"""
+        p, real, opts = self.w("사건목록.txt", "".join(f"{n}\n" for n in CASES[:2] + ("안내", "공지") + CASES[2:])), SC.iter_segments, ST.normalize({})
+
+        def half(path, settings):
+            yield from real(path, settings)
+            raise EOFError()
+        with mock.patch.object(SC, "iter_segments", half):
+            whole, parts = SC.scan_file(p, opts), [SC.scan_file(p, dict(opts, _seg_blocks=(i, 3, 2))) for i in range(3)]
+        self.assertEqual([r["status"] for r in parts], ["need_check", "cannot", "need_check"])
+        r = partscan.merge(parts, opts, .1, "blocks")
+        self.assertEqual((r["status"], r["partial"]["reason"], len(r["hid"])), ("need_check", "stop", 5))
+        for k in ("message", "total", "dropped", "hid", "findings", "partial"):
+            self.assertEqual(r.get(k), whole.get(k), k)
 
     def test_very_long_list(self):
         """뺀 줄도 파일마다 앞쪽만 들고 있다. 들고 있지 않은 것에 걸릴 수 있는 답이면 다시 읽어 맞춘다"""
@@ -574,8 +617,30 @@ class RowsMoveTest(Unlisted):
 class RandomTest(Unlisted):
     def test_random_answers(self):
         """뺀 줄과 적지 않은 줄이 섞인 폴더에서 아무 차례로 답하고 되돌려도, 다시 읽으라는 파일만 다시 읽으면 처음부터 검사한 것과 같다"""
+        moved, back = self.play(range(6))
+        self.assertGreater(moved, 5)
+        self.assertGreater(back, 5)
+
+    def test_random_answers_with_files_that_stop_halfway(self):
+        """끝까지 읽지 못하는 파일이 섞여도 같다 (D-265)"""
+        real, stopped = SC.iter_segments, []
+
+        def half(path, settings):
+            h = zlib.crc32(f"{os.path.basename(path)}/{self.seed}".encode())
+            if h % 5 > 1:
+                yield from real(path, settings)
+                return
+            yield from islice(real(path, settings), (h >> 4) % 12)              # 다섯에 둘은 앞쪽 0~11줄만 읽고 멈춘다
+            stopped.append(path)
+            raise (EOFError, MemoryError, PermissionError)[(h >> 9) % 3]()
+        with mock.patch.object(SC, "iter_segments", half):
+            self.play(SEEDS)
+        self.assertGreater(len(stopped), 50)
+
+    def play(self, seeds) -> tuple:
         moved = back = 0
-        for seed in range(6):
+        for seed in seeds:
+            self.seed = seed
             rnd = random.Random(seed)
             nums, pays = person(4, seed=seed) + typo(person(9, seed=seed + 50)), money(8, 70, 99, seed=seed)
             plates = CASES + ("25누7712", "32가1234", "45나5678")
@@ -616,8 +681,7 @@ class RandomTest(Unlisted):
                         self.ok(t.refresh())
                         self.assertFalse(self.sc.stale)
                     self.check_same()
-        self.assertGreater(moved, 5)
-        self.assertGreater(back, 5)
+        return moved, back
 
 
 del Base, Unlisted          # 시험이 없는 틀 — 불러온 시험 파일의 것까지 다시 세지 않게

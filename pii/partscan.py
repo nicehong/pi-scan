@@ -256,7 +256,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     from .extractors.base import long_path
     from .legal_basis import RISK_ORDER
     from .loose13 import Loose13
-    from .scanner import ARCHIVE_ROWS, _Rows, _Sha, _finish, cut_message, ocr_partial
+    from .scanner import ARCHIVE_ROWS, _Rows, _Sha, _finish, any_row, cut_message, ocr_partial
     from .settings import GRADE_ORDER
 
     def done(r):
@@ -266,7 +266,7 @@ def merge(parts: list, settings: dict, elapsed: float, kind: str = "zip") -> dic
     changed = len({(r.get("size"), r.get("mtime_ns")) for r in parts}) > 1
     dead = [r for r in parts if _dead(r)]
     parts = [r for r in parts if not _dead(r)]
-    if dead and not any(r["total"] or r["fp_count"] for r in parts):      # 부분 검사 전에 멈춘 경우(예외 처리한 파일·크기 상한·손상 등)는 모든 부분이 같음
+    if dead and not any(map(any_row, parts)):      # 부분 검사 전에 멈춘 경우(예외 처리한 파일·크기 상한·손상 등)는 모든 부분이 같음
         r = dict(dead[0])
         r.pop("_part", None)
         if r.get("status") == "cannot":

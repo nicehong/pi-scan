@@ -258,6 +258,11 @@ def _stopped(res: dict) -> bool:
     return (res.get("partial") or {}).get("reason") == "stop"
 
 
+def any_row(res: dict) -> bool:
+    """나온 것이 있는가. 검사할 때 뺀 줄도 친다 — 같은 값에 '맞음'이라고 답하면 나오므로 버리면 안 되고, 답에 따라 달라지지도 않는다 (D-265)"""
+    return bool(sum(res["counts"].values()) or res["fp_count"] or res.get("hid") or res.get("hid_more"))
+
+
 def _why(e: Exception) -> str:
     """파일을 읽지 못한 까닭을 결과에 적을 글로"""
     if isinstance(e, CannotScan):
@@ -601,8 +606,8 @@ def scan_file(path: str, settings: dict, control=None) -> dict:
             settle()
         if has_inner:
             box.fit(max(cap, ARCHIVE_ROWS))
-        if halt is not None and not sum(res["counts"].values()) and not res["fp_count"]:
-            raise halt                                # 멈췄고 찾은 것도 없음 — '검사 못함'
+        if halt is not None and not any_row(res):
+            raise halt                                # 멈췄고 나온 것도 없음 — '검사 못함'
         if chk is not None and chk():
             res["cancelled"] = True                   # 추출기가 중지로 읽기를 멈춤 (D-92)
         res["sensitive"] = sorted(sens_tags)

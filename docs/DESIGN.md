@@ -272,7 +272,7 @@ pi-scan/
 |---|---|---|
 | Segment | text, record_id, locate(offset) → (위치 문자열, 열 제목) | 추출기가 내보내는 검사 단위. CSV·엑셀은 한 행의 칸을 탭으로 이어 붙이고 오프셋으로 칸을 찾는다 |
 | Finding | type_id, type_name, category(A~X), grade, masked, evidence[], location, record_id, start, end, sensitive_tags[] | 검출 1건. 원문 값은 메모리에만 두고 직렬화하지 않는다 |
-| FileResult | path, name, ext, size, status(검출·미검출·확인 필요·검사 못함), message, counts{항목: 건수}, grade_counts, findings[](상한 2,000건, 압축·메일은 안의 파일마다 — D-215), truncated, record_combos, is_pii_file, elapsed | 파일 1개 결과 |
+| FileResult | path, name, ext, size, status(검출·미검출·확인 필요·검사 못함), message, counts{항목: 건수}, grade_counts, findings[](상한 2,000건, 압축·메일은 안의 파일마다 — D-215), truncated, record_combos, is_pii_file, elapsed, partial(일부만 검사한 까닭 — D-265), hid(검사할 때 뺀 줄, 화면과 결과 파일에는 적지 않음, 2,000건까지 — 0.6.0, D-264) | 파일 1개 결과 |
 | ScanSummary | files_total, files_detected, files_need_check, files_skipped, findings_total, by_type, started_at, finished_at, options | 전체 요약 |
 
 ### 5.3 처리 흐름
@@ -364,6 +364,7 @@ pi-scan/
 
 - 화면은 `app.py` 의 `tidy(이름, …)` 하나로 프로그램을 부름. 목록·묶음·물음·답의 범위·되돌리기·실행은 `pii/tidy.py`, 묶는 규칙과 짧은 근거는 `pii/review.py`, 답을 결과에 맞추는 규칙은 `pii/answers.py`
 - 답만 다시 적용한 결과는 처음부터 다시 검사한 것과 늘 같아야 함(D-257·D-264). 그래서 검사할 때 뺀 줄도 버리지 않고 결과 안에 까닭과 함께 따로 두고(`hid`, 줄의 `gone`), 값이나 자리를 골라 답한 줄만 찾은 것으로 올림. 무엇을 뺄지는 답과 관계없이 정하고, 넓은 답(같은 열·항목·파일)은 뺀 줄을 되살리지 않음. 줄로 다 적지 못한 파일은 적지 않은 것에 걸릴 수 있는 답이 바뀌었을 때만 다시 읽음 — 2초 안에 읽을 수 있으면 그 자리에서, 아니면 화면에 알리고 누를 때
+- 읽다가 멈춘 파일은 나온 것이 하나라도 있으면 '일부만 검사'로 남김(D-265). 뺀 줄도 나온 것으로 침 — 답에 따라 '검사 못함'과 '일부만 검사' 사이를 오가지 않게(D-264)
 - 화면은 검출을 번호로 부르므로 번호를 얻은 때의 표시(`sig`)를 함께 보냄. 그 뒤 줄이 달라졌으면 답을 적지 않고 다시 보게 함(D-264)
 - 그리는 코드 `ui/runtime.js` 는 `ui/index.html` 의 틀에 값을 끼워 넣는 작은 코드(외부 구성요소 없음). 값은 글자로만 넣어, 파일 이름이나 찾은 값이 화면 코드로 읽히지 않음
 - 표의 칸 너비는 비율로 정하지 않고, 그릴 때마다 적힌 글의 길이를 재어 나눔(D-260, `ui/runtime.js` 의 fit). 칸 제목에 중요한 정도(`data-up`)와 좁혀도 되는 너비(`data-min`)를 적고, `data-fit` 이름이 같은 표끼리 칸을 맞춤. 여럿을 늘어놓는 글은 `parts` 로 주어 칸에 들어가는 데까지 적고 나머지는 수로 적음

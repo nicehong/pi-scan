@@ -65,8 +65,8 @@
 | 검사기·일시정지·이어서 검사·동영상·글자 인식 시간 제한을 고쳤을 때 | 느린 시험 `python tests/quick.py --slow` | 약 7분 |
 ```bash
 python tests/parallel.py                              # 전체를 나눠 함께(리눅스 4코어 약 4분) — 빌드 전에는 이것, build.bat 도 같음 (D-206)
-python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-26 기준 1,302개, 건너뜀은 환경에 따라 3~8개, 7-Zip 이 없는 Rocky 9 는 45개 — 5판 전체 생성 시험은 BMT_FULL=1)
-python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-26 기준 1,262개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
+python -m unittest discover -s tests -p "test_*.py"   # 전체 — 빌드 전·리눅스 자동 시험 (2026-12-26 기준 1,305개, 건너뜀은 환경에 따라 3~8개, 7-Zip 이 없는 Rocky 9 는 45개 — 5판 전체 생성 시험은 BMT_FULL=1)
+python tests/quick.py                                 # 빠른 시험 — 커밋 전 (2026-12-26 기준 1,265개, 약 2분 — 취소 시험이 가끔 경합으로 실패하면 단독 재실행)
 python tests/accuracy.py                              # 정확도(합성 시료 기준) — missing·extra 등 모두 0
 python tools/realdoc/eval.py                         # 업무 문서 모양 항목별 오탐·누락 (tests/test_realdoc.py 가 기준과 비교)
 ```
@@ -79,7 +79,7 @@ python tools/realdoc/eval.py                         # 업무 문서 모양 항�
   python tools/ui_test.py 출력폴더                 # 개발용 브라우저 모드(Chromium). 다른 Chromium 을 쓰려면 PW_CHROMIUM_PATH
   PISCAN_UI_SIZE=1028x753 python tools/ui_test.py 출력폴더   # 빌드 서버(1024x768)와 같은 작은 창. 빌드 전에는 두 크기 모두 돌린다
   ```
-  한 번에 약 90초이고 69가지를 확인합니다. 화면마다 글이 넘치거나 잘리거나 겹친 곳도 찾으므로, 글자를 늘렸다면 작은 창으로 꼭 돌립니다. 실패하면 출력폴더의 `error.png` 에 그 순간의 화면이 남습니다.
+  한 번에 약 90초이고 72가지를 확인합니다. 화면마다 글이 넘치거나 잘리거나 겹친 곳도 찾으므로, 글자를 늘렸다면 작은 창으로 꼭 돌립니다. 실패하면 출력폴더의 `error.png` 에 그 순간의 화면이 남습니다.
   Windows 빌드는 빌드한 프로그램의 실제 창으로 같은 시험을 돌리고, **실패하면 설치 파일을 올리지 않습니다.**
 - 리눅스 CI 의 Rocky 9 작업은 참고용이라 실패해도 전체 결과는 성공으로 나옵니다. **전체 결과만 보고 '통과'라고 적지 말고** 실행 요약의 'Rocky Linux 9 시험' 칸이나 경고를 확인하세요.
 - `ui/` 의 코드를 고친 뒤 `for f in ui/*.js; do node --check $f; done` 으로 문법을 확인합니다. 틀(`index.html`)의 `{{이름}}` 은 계산하지 않으므로 계산은 화면별 코드에서 합니다.
