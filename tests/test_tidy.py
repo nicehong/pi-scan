@@ -32,7 +32,7 @@ def look(res) -> str:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.appdata, self.dir = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.appdata, self.dir = tempfile.mkdtemp(), os.path.realpath(tempfile.mkdtemp())      # 본래 경로: 임시 폴더가 링크인 PC에서는 '실제 위치' 안내가 더 나옴
         for d in (self.appdata, self.dir):
             self.addCleanup(shutil.rmtree, d, True)
         p = mock.patch.dict(os.environ, {"APPDATA": self.appdata})
