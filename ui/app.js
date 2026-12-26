@@ -345,7 +345,7 @@ class Main extends View {
   async onDone(sum) {
     clearInterval(this.poll);
     const s = this.state, cut = sum.state === "cancelled", n = N(sum.files_total);
-    this.setState({ on: false, paused: false, stopping: false, p: null, sum, again: true, msg: cut ? `검사를 그만두었습니다. 읽은 파일은 ${n}개입니다.${keeps() ? " [새로 검사]를 누르면 이어서 할 수 있습니다." : ""}` : `검사를 마쳤습니다. 파일 ${n}개를 ${secText(sum.elapsed)} 만에 읽었습니다.` });
+    this.setState({ on: false, paused: false, stopping: false, p: null, sum, again: true, msg: cut ? `검사를 그만두었습니다. 읽은 파일은 ${n}개입니다.${keeps() ? " [새로 검사]를 누르면 이어서 할 수 있습니다." : ""}` : `검사를 마쳤습니다. 파일 ${n}개를 ${secText(sum.elapsed)} 만에 읽었습니다.${sum.unreadable_dirs_total ? ` 열지 못한 폴더 ${N(sum.unreadable_dirs_total)}곳은 ‘읽지 못한 파일’에서 볼 수 있습니다.` : ""}` });
     await this.load();
   }
 

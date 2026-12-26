@@ -131,6 +131,40 @@ class ListTest(Base):
         self.sc.targets = [os.path.join(d, "문서"), os.path.join(d, "다른", "문서")]
         self.assertEqual(t.file(self.at("가.csv"))["at"], os.path.join(d, "문서", "민원"))
 
+    def test_what_the_scan_learned(self):
+        """파일 하나에 딸리지 않은 것(열지 못한 폴더, 끈 형식)과 모아 볼 것(나온 것 없음, 가려진 값, 개인정보파일)"""
+        self.w("명단.csv", self.people(20))
+        self.w("안내.txt", "오늘 회의는 세 시에 시작합니다.\n")
+        self.w("가림.txt", "담당 홍길동 010-****-1234\n연락처 010-****-5678\n")
+        self.w("그림.png", b"not a picture")
+        t = self.start(file_groups=[g for g in SC.GROUP_NAME if g != "image"])
+        F = {x["k"]: x for x in t.facts()}
+        self.assertEqual(F["off"]["t"], "설정에서 끈 형식의 파일 1개")
+        self.assertEqual(F["off"]["more"], ["그림 1개" if SC.GROUP_NAME["image"] == "그림" else f"{SC.GROUP_NAME['image']} 1개"])
+        self.assertNotIn("dirs", F)
+        self.assertIn(os.path.join(self.dir, "안내.txt"), F["none"]["more"])
+        self.assertTrue(F["pii"]["more"][0].startswith(os.path.join(self.dir, "명단.csv") + " — "))
+        self.assertEqual((F["masked"]["t"], F["masked"]["more"]), ("이미 가려진 값 2건", [os.path.join(self.dir, "가림.txt") + " — 2건"]))
+        self.sc.unreadable_dirs[:] = [{"path": f"/x/{n}", "reason": "접근 권한 없음"} for n in range(T.FACTS + 5)]
+        r = t.files("unread")
+        self.assertEqual([x["k"] for x in r["facts"]], ["dirs", "off"])
+        d = r["facts"][0]
+        self.assertTrue(d["warn"])
+        self.assertEqual((d["t"], len(d["more"]), d["more"][0]), (f"열지 못한 폴더 {T.FACTS + 5}곳", T.FACTS + 1, "/x/0 — 접근 권한 없음"))
+        self.assertIn("5개가 더", d["more"][-1])
+        self.assertNotIn("facts", t.files("todo"))
+        self.assertEqual([x["k"] for x in t.done()["facts"]][:2], ["dirs", "off"])
+
+    def test_word_that_is_in_another_list(self):
+        self.w("명단.csv", self.people())
+        self.w("안내.txt", "오늘 회의는 세 시에 시작합니다.\n")
+        self.w("깨짐.xlsx", b"PK\x03\x04 broken")
+        t = self.start()
+        self.assertIn("나오지 않은 파일에 1개", t.files("todo", text="안내")["other"])
+        self.assertIn("‘읽지 못한 파일’에 1개", t.files("todo", text="깨짐")["other"])
+        self.assertIn("없습니다", t.files("todo", text="없는이름")["other"])
+        self.assertNotIn("other", t.files("todo", text=""))
+
     def test_next_file_follows_the_list(self):
         for n in "가나다":
             self.w(f"{n}.csv", self.people(3))
@@ -408,6 +442,13 @@ class DecideTest(Base):
 
 
 class RunTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.disk = "hdd"                             # 시험을 돌리는 PC 의 저장장치에 따라 안내가 달라지지 않게
+        p = mock.patch.object(A, "disk_kind", lambda path: self.disk)
+        p.start()
+        self.addCleanup(p.stop)
+
     def plan(self, **ways):
         for way, names in ways.items():
             self.ok(self.t.decide([self.at(n) for n in names], way or "del"))
@@ -421,6 +462,8 @@ class RunTest(Base):
         info = t.run_info()
         self.assertEqual((info["n_del"], info["n_lock"], info["lock"][0]["zipname"]), (2, 1, "다_암호화.zip"))
         self.assertEqual(t.run_notes(), [])
+        for self.disk, say in (("ssd", "지울 파일과 보관할 파일의 원본이 SSD에 있습니다."), ("network", "파일 3개는 네트워크 위치에 있습니다.")):
+            self.assertEqual([x["t"] for x in t.run_notes()], [say])
         self.assertIn("8자", t.run_start(info["sig"], True, True, "짧음")["error"])
         self.assertTrue(t.run_start("다른 표시", True, True, PW)["stale"])
         self.assertTrue(os.path.exists(self.f("가.csv")["path"]))

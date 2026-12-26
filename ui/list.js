@@ -26,12 +26,12 @@ Object.assign(Main.prototype, {
       unread: [c.unread ? `읽지 못한 파일 ${N(c.unread)}${c.unread_set === c.unread ? "개를 모두 정했습니다" : c.unread_set ? `개 가운데 ${N(c.unread_set)}개를 정했습니다` : "개"}` : "읽지 못한 파일이 없습니다", "이 파일들 안에 개인정보가 있는지 PI-Scan은 알지 못합니다. 정한 것은 [할 일] 칸의 파란 단추를 눌러 바꿀 수 있습니다."],
       fin: [`끝낸 파일 ${N(c.fin)}개`, "실행을 마쳤거나, 고쳐서 없앴거나, 그대로 두기로 한 파일입니다. 그대로 둔 파일은 내용이 바뀌지 않으면 다음 검사에서도 다시 묻지 않습니다."]
     }[tab];
-    const empty = r.rows.length || !s.L ? ["", ""] : s.q || s.dir ? [`${s.q ? `이름이나 폴더에 ‘${s.q}’${josa(s.q, "이/가").slice(s.q.length)} 들어간` : "이 폴더에 정리할"} 파일이 없습니다`, "다른 말로 찾아보세요."]
+    const empty = r.rows.length || !s.L ? ["", ""] : s.q || s.dir ? [`${s.q ? `이름이나 폴더에 ‘${s.q}’${josa(s.q, "이/가").slice(s.q.length)} 들어간` : "이 폴더에 정리할"} 파일이 없습니다`, r.other || "다른 폴더를 골라 보세요."]
       : tab === "todo" ? (s.on ? ["아직 개인정보가 나온 파일이 없습니다", "나오는 대로 여기에 보여 드립니다."] : !c.files ? ["검사할 파일이 없었습니다", "고른 곳이 비어 있거나, 설정에서 뺀 폴더와 형식만 들어 있습니다."] : c.fin ? ["모두 정리했습니다", "[마침과 보고서]에서 결과를 저장할 수 있습니다."] : ["개인정보가 나온 파일이 없습니다", `파일 ${N(c.files)}개를 검사했습니다. [마침과 보고서]에서 결과를 저장할 수 있습니다.`])
       : tab === "unread" ? ["읽지 못한 파일이 없습니다", s.on ? "읽지 못한 파일이 나오면 여기에 보여 드립니다." : "검사한 파일을 모두 읽었습니다."] : ["끝낸 파일이 아직 없습니다", "정한 대로 실행하거나, 그대로 두기로 한 파일이 여기에 모입니다."];
     const pages = Math.ceil(r.total / LIST), all = pick.length > 0 && pick.length >= r.total;
     return {
-      title: head[0], sub: head[1], calm: !!head[2], found: tab === "todo" && !multi && c.found ? `찾은 것 ${N(c.found)}건을 표로 보기` : "", toTable: () => this.go("table", this.freshTable(s)), plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
+      title: head[0], sub: head[1], calm: !!head[2], facts: this.facts(r.facts), found: tab === "todo" && !multi && c.found ? `찾은 것 ${N(c.found)}건을 표로 보기` : "", toTable: () => this.go("table", this.freshTable(s)), plain: !multi, walk: tab === "todo" && !multi && r.next !== null && r.next !== undefined, goWalk: () => this.enter(r.next),
       tabs: [["todo", s.on ? "먼저 찾은 파일" : "정리할 파일", n], ["unread", "읽지 못한 파일", c.unread], ...(s.on && !c.fin ? [] : [["fin", "끝낸 파일", c.fin]])].map((x) => ({ key: x[0], name: x[1], n: N(x[2]), on: tab === x[0], go: () => this.go("list", { tab: x[0], from: 0, multi: false, pick: {} }) })),
       wait: s.on && !dirs.length && !s.q, dirs: dirs.length ? dirs.map((d) => ({ key: d.path, path: d.path, name: `${dirs.some((x) => x !== d && baseName(x.path) === baseName(d.path)) ? d.name : baseName(d.path)} (${N(d.n)})` })) : null, dir: s.dir, setDir: (e) => this.sift({ dir: e.target.value }),
       tools: tab === "todo" && n > 1, find: (tab === "todo" && n > 1) || r.total > 10 || !!s.q, sort: s.sort, setSort: (e) => this.sift({ sort: e.target.value }), q: s.q, setQ: (e) => { const q = e.target.value; this.setState({ q }); clearTimeout(this.typing); this.typing = setTimeout(() => this.sift({ q }), 200); },
@@ -63,6 +63,8 @@ Object.assign(Main.prototype, {
     return { key: x.i, name: x.name, at: x.at, tip: x.path, why: x.why, how: x.how, skips: x.skips ? `안의 파일 ${N(x.skips)}개 보기` : "", seeSkips: (e) => { e.stopPropagation(); this.seeSkips(x.i); }, on: multi && !!s.pick[x.i], pickName: `${x.name} 고르기`, pick, row: multi ? pick : null, openName: `${x.name} 파일 열기`, open: () => this.ask("open_file", x.path), againName: `${x.name} 다시 검사`, again: () => this.again([x.i]),
       set: !!set, setName: set || "정하기", decideName: `${x.name} 정하기`, decide: () => this.setState({ box: "unread", pick: {}, multi: false, one: x, opt: x.plan || x.said || "" }) };
   },
+  // 검사하며 알게 된 것 (열지 못한 폴더, 끈 형식 …): 한 줄씩 적고, 누르면 자세히 보여 준다
+  facts(L) { return L && L.length ? L.map((x) => ({ key: x.k, t: x.t, warn: !!x.warn, go: () => this.setState({ box: "note", note: x }) })) : null; },
   // 압축 안에서 읽지 못한 파일마다 까닭을 보여 준다 (D-248)
   async seeSkips(i) { const r = await this.ask("tidy", "file", i, {}), n = r && r.notes.find((x) => /안에서 검사하지 못한/.test(x.t) && x.more.length); if (n) this.setState({ box: "note", note: n }); },
   unWays() {

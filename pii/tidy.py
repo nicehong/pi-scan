@@ -18,7 +18,7 @@ from . import review as R
 from .answers import Answers
 from .compact import gkey, is_fp
 from .detectors import GRADE_ORDER, TYPE_NAMES
-from .extractors import MAIL_EXT
+from .extractors import GROUP_NAME, MAIL_EXT
 from .extractors.base import long_path
 from .legal_basis import RISK_ORDER, type_basis
 from .locs import col_key, column, short, split
@@ -29,6 +29,7 @@ WIDE = 200         # 한 파일에서 이보다 많이 한꺼번에 답하면 �
 TABLE = 50         # 표의 한 쪽
 LIST = 100         # 목록의 한 쪽
 SHOW = 200         # 실행 화면에 줄로 보여 줄 파일 수
+FACTS = 300        # 알림 창 하나에 적는 줄 수
 VIEW_ROWS = 300_000                             # 묶음을 기억해 둘 줄 수의 합
 WAY = {"del": "지우기", "lock": "암호 보관"}
 DID = {"wipe": "완전 삭제", "recycle": "휴지통으로 보냄", "encrypt": "암호를 걸어 보관", "fix": "직접 고친 뒤 다시 검사", "gone": "직접 지움",
@@ -159,6 +160,48 @@ class Tidy:
             out["folders"] = [{"path": d, "name": self._folder(d.rstrip("\\/")), "n": n} for d, n in dirs.most_common(200)] if len(dirs) > 1 else []
         if tab == "fin":
             out["ran"] = sum(1 for f in L if self._ran(f))
+        if tab == "unread":
+            out["facts"] = self.facts("dirs", "off")
+        if text and text.strip() and not L:
+            out["other"] = self._elsewhere(tab, text.strip().lower())
+        return out
+
+    def _elsewhere(self, tab: str, text: str) -> str:
+        """찾는 말이 이 목록에 없을 때: 다른 칸에 있는지, 읽었지만 나온 것이 없었는지, 검사한 파일 가운데 아예 없는지."""
+        files, at = self._places()
+        c = Counter("none" if p == "empty" else p for f, p in zip(files, at) if text in f["path"].lower())
+        name = {"todo": "‘정리할 파일’에", "unread": "‘읽지 못한 파일’에", "fin": "‘끝낸 파일’에", "none": "개인정보가 나오지 않은 파일에", tab: "다른 폴더에"}
+        L = [f"{say} {c[p]:,}개" for p, say in name.items() if c[p]]
+        return ", ".join(L) + " 있습니다." if L else f"검사한 파일 {len(files):,}개 가운데 없습니다. 다른 말로 찾아보세요."
+
+    def facts(self, *only) -> list:
+        """검사하며 알게 된 것: [{k, t 한 줄, sub, more 자세히 [..], warn}]. 파일 하나에만 딸린 것은 그 파일의 알림(_notes)에 있다."""
+        files, at = self._places()
+        dirs, off, out = self.sc.unreadable_dirs, self.sc.skipped_by_type, []
+
+        def add(k, n, t, sub, make, warn=False):
+            if n and (not only or k in only):
+                L = make()
+                out.append({"k": k, "t": t.format(f"{n:,}"), "sub": sub, "warn": warn,
+                            "more": L[:FACTS] + ([f"그 밖에 {len(L) - FACTS:,}개가 더 있습니다. 엑셀로 저장하면 모두 볼 수 있습니다."] if len(L) > FACTS else [])})
+
+        def of(test, say):
+            L = [f for f, p in zip(files, at) if test(f, p)]
+            return len(L), lambda: [f"{f['path']}{say(f)}" for f in L]
+        add("dirs", len(dirs), "열지 못한 폴더 {}곳", "이 폴더 안의 파일은 검사하지 못했습니다. 폴더를 열 수 있는 권한을 받은 뒤 다시 검사해 주세요.",
+            lambda: [f"{d['path']} — {d['reason']}" for d in dirs], True)
+        add("off", sum(off.values()), "설정에서 끈 형식의 파일 {}개", "검사하지 않았습니다. 설정의 ‘파일 형식’에서 켜고 다시 검사하면 읽습니다.",
+            lambda: [f"{GROUP_NAME.get(g, g)} {n:,}개" for g, n in sorted(off.items(), key=lambda x: -x[1])])
+        if only and not {"link", "pii", "masked", "none"} & set(only):
+            return out
+        n, make = of(lambda f, p: f.get("real_path"), lambda f: f" → {f['real_path']}")
+        add("link", n, "연결 폴더로 이어진 곳의 파일 {}개", "고른 폴더 안에 다른 곳으로 이어진 폴더가 있어 그곳의 파일도 검사했습니다. 지우거나 보관하면 실제 위치의 파일이 바뀝니다.", make)
+        n, make = of(lambda f, p: f.get("is_pii_file"), lambda f: f" — {f.get('pii_file_reason', '')}")
+        add("pii", n, "개인정보파일일 수 있는 파일 {}개", "같은 항목이 여러 행에 되풀이되는 표입니다. 개인정보를 쉽게 찾을 수 있게 정리한 파일이면 개인정보 보호법에 따라 관리해야 합니다.", make)
+        _, make = of(lambda f, p: f.get("masked_count"), lambda f: f" — {f['masked_count']:,}건")
+        add("masked", sum(f.get("masked_count") or 0 for f in files), "이미 가려진 값 {}건", "가려서 적은 값이어서 개인정보로 세지 않았습니다.", make)
+        n, make = of(lambda f, p: p in ("none", "empty"), lambda f: " — 검사할 내용이 없음" if R.place(f) == "empty" else "")
+        add("none", n, "나온 것이 없는 파일 {}개", "검사했지만 개인정보가 나오지 않은 파일입니다.", make)
         return out
 
     def _folder(self, d: str) -> str:
@@ -1159,7 +1202,7 @@ class Tidy:
         L.sort(key=lambda f: (rank[at[f["index"]]], *(_risky(f) if at[f["index"]] == "todo" else (f["path"].lower(),))))
         return {"files": len(files), "all": len(L), "ends": {k: ends[k] for k in DID}, "end": sum(ends.values()), "todo": left["todo"], "planned": planned, "unread": left["unread"],
                 "kinds": [{"name": k, "n": n} for k, n in un.most_common()], "offset": offset, "rows": [self._done_row(f, at[f["index"]]) for f in L[offset: offset + LIST]],
-                "none": sum(1 for p in at if p in ("none", "empty")), "result": (self.job or {}).get("result")}
+                "facts": self.facts(), "result": (self.job or {}).get("result")}
 
     def _done_row(self, f, p: str) -> dict:
         d = self._base(f)

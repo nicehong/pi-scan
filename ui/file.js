@@ -188,5 +188,5 @@ Object.assign(Main.prototype, {
     const r = s.F;
     return { title: "찾은 것이 모두 개인정보가 아닌가요?", sub: `${r.name} 파일에서 찾은 ${N(r.n)}건에 모두 ‘아님’으로 답하고 끝낸 파일로 옮깁니다. 같은 값은 다음 검사에서도 묻지 않습니다.`, warn: r.firm ? `‘확실’하거나 ‘가능성 높음’인 것이 ${N(r.firm)}건 있습니다. 하나라도 개인정보이면 [취소]를 눌러 주세요.` : r.unseen_total ? "화면에 아직 나오지 않은 것도 있습니다." : "", btns: [no, main("모두 ‘아님’으로 답하기", () => this.answer({ all: true }, "no"))] };
   },
-  box_note(s) { return { title: s.note.t, sub: "", lines: s.note.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: true, go: () => this.shut() }] }; }
+  box_note(s) { return { title: s.note.t, sub: s.note.sub || "", lines: s.note.more.map((t, i) => ({ key: i, t })), btns: [{ name: "닫기", main: true, go: () => this.shut() }] }; }
 });
