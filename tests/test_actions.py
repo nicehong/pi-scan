@@ -251,7 +251,8 @@ class RevealTest(unittest.TestCase):
         fi = files["a.txt"]["index"]
         items = self.api.get_findings(fi)["items"]
         mob = next(x for x in items if x["type_id"] == "mobile")
-        r = self.api.reveal_value(fi, mob["seq"])
+        self.assertIn("다시 눌러", self.api.reveal_value(fi, mob["seq"], "0")["error"])      # 그 번호를 받은 뒤 적힌 줄이 달라졌으면 보이지 않는다 (D-264)
+        r = self.api.reveal_value(fi, mob["seq"], self.api.tidy("file", fi)["sig"])
         self.assertTrue(r.get("ok"), r)
         self.assertEqual(r["value"], "010-2345-6789")
         self.assertIn("연락처", r["before"])

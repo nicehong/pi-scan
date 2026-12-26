@@ -160,8 +160,9 @@ class Main extends View {
   // ---------------------------------------------------------------- 원래 값 (15초 동안만, D-230)
   async reveal(f, i, asked) {
     if (!canSee()) return asked ? toast(NOSEE, 5000) : undefined;                         // 설정에서 꺼 두었으면 줄을 눌러도 가린 값 그대로
-    const r = await this.late("eye", "reveal_value", f, i); if (!r) return undefined;
-    if (r.error) return toast(r.error, 6000);
+    const s = this.state, sig = s.scr === "file" ? s.sig : ((s.T ? s.T.rows : []).find((x) => x.i === f && x.s === i) || {}).sig;
+    const r = await this.late("eye", "reveal_value", f, i, sig || ""); if (!r) return undefined;
+    if (r.error) { toast(r.error, 6000); return r.gone ? this.load() : undefined; }
     clearTimeout(this.hush);
     this.setState({ shown: { f, i, ...r } });
     this.hush = setTimeout(() => this.hide(), (r.secs || 15) * 1000);

@@ -291,6 +291,10 @@ class Tidy:
         """_listing 을 짧게. 화면은 검출을 번호로 부르므로, 이것이 달라졌으면 같은 번호가 다른 줄일 수 있다."""
         return f"{zlib.crc32(repr(self._listing(f)).encode()):08x}"
 
+    def same_rows(self, i: int, sig: str) -> bool:
+        """화면이 sig 를 받은 뒤로 이 파일에 적힌 줄이 그대로인가. sig 가 없으면 묻지 않은 것으로 본다."""
+        return not sig or sig == self._mark(self.sc.files[i])
+
     def view(self, f) -> R.FileView:
         """이 파일의 묶음. 답이 바뀌어도 줄이 그대로면 기억해 둔 것을 쓴다."""
         sig = self._listing(f)
@@ -319,7 +323,7 @@ class Tidy:
         q = q or {}
         f = self.sc.files[int(i)]
         sig = self._mark(f)
-        moved = bool(q.get("sig")) and q["sig"] != sig
+        moved = not self.same_rows(f["index"], q.get("sig"))
         if moved:
             q = {"next": {}} if q.get("next") else {}
         rows, v, at = f["findings"], self.view(f), R.place(f)
@@ -342,8 +346,10 @@ class Tidy:
         offset = int(q.get("offset") or 0)
         if sel:
             offset = int(v.place(sel[0])[0].key) // R.PAGE * R.PAGE
-        grades = Counter(x["grade"] for x in rows)
-        d = dict(self._base(f), kind=f.get("format") or "", size=size_text(f.get("size") or 0), place=at, n=f["total"] + f.get("fp_count", 0), listed=len(rows), docs=f.get("docs") or 0, hit=v.docs, only=only,
+        found, grades = self._found(f), Counter(f.get("grade_counts") or {}) + Counter(x["grade"] for x in rows if x.get("fp"))
+        if sum(grades.values()) != found:                  # 줄로 다 적지 못한 '아님'이 있음 — 그 등급은 알 수 없으므로 모자란 수를 보이지 않는다
+            grades.clear()
+        d = dict(self._base(f), kind=f.get("format") or "", size=size_text(f.get("size") or 0), place=at, n=found, listed=len(rows), docs=f.get("docs") or 0, hit=v.docs, only=only,
                  grades=[{"g": g, "n": grades[g]} for g in ("sure", "likely", "suspect") if grades[g]], left=sum(1 for x in rows if x["grade"] == "suspect" and not R.said(x)),
                  firm=sum(1 for x in rows if x["grade"] != "suspect" and R.said(x) != "no"),
                  pos=n, of=of, prev=prev, next=nx, groups=v.rows_view(rows, opened, q.get("show"), offset, sel), n_groups=len(v.groups), offset=offset,
@@ -434,7 +440,7 @@ class Tidy:
         """파일 화면에서 한 답. what: items 고른 값(첫 검출 번호) / group 묶음(left 면 아직 답하지 않은 것만) / all 모두 · sig 화면이 받은 file 의 sig.
         묶음이나 모두에 답할 때 unseen 은 화면에 나오지 않은 건수 — 몇 건을 보고 답했는지 답 기록과 결과 저장에 남긴다 (D-237)."""
         f = self.sc.files[int(i)]
-        if what.get("sig") and what["sig"] != self._mark(f):
+        if not self.same_rows(f["index"], what.get("sig")):
             return MOVED
         rows, v = f["findings"], self.view(f)
         if what.get("all"):
@@ -467,7 +473,7 @@ class Tidy:
         if scope not in SCOPES:
             return {"error": "알 수 없는 범위입니다."}          # 모르는 이름을 '이 한 건'으로 보지 않는다 (D-264)
         f = self.sc.files[int(i)]
-        if sig and sig != self._mark(f):
+        if not self.same_rows(f["index"], sig):
             return MOVED
         scope = "doc" if grouped and scope == "one" else scope
         parts = [(f["index"], self._reach(f, int(s), scope))]

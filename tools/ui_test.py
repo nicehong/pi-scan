@@ -399,6 +399,14 @@ def make_many(d):
     write(os.path.join(d, "그림.png"), b"\x89PNG\r\n\x1a\n")            # 이미지를 끄고 검사해 '끈 형식' 알림을 본다
 
 
+def make_behind(d):
+    """줄로 적지 않는 것이 있는 파일: 사건번호 목록(검사할 때 뺌)과, 찾은 것이 많아 앞쪽만 적는 표."""
+    write(os.path.join(d, "사건 목록.txt"), "".join(f"{i + 1} 25누{1103 + i * 37}\n" for i in range(6)))
+    for n in ("주차 메모", "방문 기록"):
+        write(os.path.join(d, f"{n}.txt"), "주차 차량 25누1103 확인\n")
+    write(os.path.join(d, "긴 명단.csv"), "번호,성명,휴대전화\n" + "".join(f"{i},{NAMES[i % 10]},{mobile(i)}\n" for i in range(60000)))
+
+
 def make_slow(d):
     """검사하는 동안의 화면을 볼 수 있게 오래 걸리는 표 네 개."""
     for k in range(4):
@@ -967,6 +975,47 @@ def many_files(t, d):
     check("민감정보로 거르면 그것만 보임 (D-224)", t.js("app.state.T.rows[0].file") == "메모_099.txt")
 
 
+def rows_behind(t, d):
+    """검사할 때 뺀 줄과, 많이 나와 적지 않은 줄에도 답이 맞게 걸린다 (D-264)."""
+    p = t.page
+    t.scan([d])
+    c = t.js("app.state.L.counts")
+    t.nav("찾은 것 모두")
+    t.wait("app.state.scr === 'table' && app.state.T")
+    p.click("[aria-label='항목으로 거르기'] button:has-text('차량번호')")
+    t.wait("app.state.t.type === 'vehicle' && app.state.T.total === 2 && app.state.RW")
+    p.select_option("select[aria-label='어디까지 똑같이 답할까요']", "every")
+    p.click(".tp button:has-text('맞음')")
+    t.wait("app.state.T.total === 3 && app.state.T.rows.every((x) => x.a === 'ok')")
+    said, now = t.said(), t.tidy("counts")
+    check("검사할 때 뺀 값도 '모든 파일의 같은 값'에 맞다고 답하면 찾은 것에 들어감", (c["todo"], c["none"], now["todo"], now["none"]) == (3, 1, 4, 0) and "뺐던 같은 값 1건도" in said, said)
+    t.open("사건 목록.txt")
+    p.click(".fs [data-i='0']")
+    p.click("aside button:has-text('답 지우기')")
+    t.wait("app.state.F.place === 'none'")
+    said = t.said()
+    t.shot("9d_nothing_left", "‹ 목록")
+    gone = "나온 것이 없는 파일" in p.inner_text("aside") and "나오지 않았습니다" in p.inner_text(".ct") and not p.locator(".gh").count()
+    p.click("footer button:has-text('되돌리기')")
+    t.wait("app.state.F.place === 'todo'")
+    check("그 답을 지우면 다시 빠지고, 되돌리면 다시 나옴", gone and "다시 뺐습니다" in said, said)
+    # 찾은 것이 많아 앞쪽만 적은 파일: 다시 읽는 데 오래 걸리면 알리고, 누르면 그때 읽는다
+    t.open("긴 명단.csv")
+    p.click(".fs section[aria-label*='휴대전화'] .gr button")
+    p.click("button:has-text('건 모두 아니에요')")
+    p.click("[role=dialog] button:has-text('모두 ‘아님’으로 답하기')")
+    t.wait("app.state.F.stale")
+    t.shot("9e_read_again")
+    t.list()
+    p.click(".nt button:has-text('다시 읽어야 하는 파일 1개')")
+    text = p.inner_text("[role=dialog]")
+    t.shot("9f_read_again", "닫기", "지금 다시 읽기")
+    p.click("[role=dialog] button:has-text('지금 다시 읽기')")
+    t.wait("app.state.L.counts.stale === 0 && !document.querySelector('.nt')", 120)
+    f = t.tidy("file", t.row("긴 명단.csv")["i"], {})
+    check("많이 나온 파일에 한 답은 다시 읽어 끝까지 적용함", "긴 명단.csv" in text and "모두 적용했습니다" in t.said() and f["n"] == 120000 and t.row("긴 명단.csv")["n"] == 60000, f"{f['n']:,}건 가운데 남은 것 {t.row('긴 명단.csv')['n']:,}건")
+
+
 def stop_running(t, d):
     """실행하다가 그만두기: 하던 파일까지만 끝내고 나머지는 정해 둔 대로 둔다. 크기 상한을 넘어 읽지 못한 큰 파일을 암호로 보관한다."""
     p = t.page
@@ -1151,12 +1200,13 @@ def run(out, exe):
     from playwright.sync_api import sync_playwright
     os.makedirs(out, exist_ok=True)
     appdata, tmp = tempfile.mkdtemp(prefix="piscan_ui_"), tempfile.mkdtemp(prefix="ui_data_")
-    work, many, slow, big, other = (os.path.join(tmp, n) for n in ("자료", "많은 파일", "오래 걸리는 파일", "큰 파일", "다른 곳"))
+    work, many, slow, big, other, behind = (os.path.join(tmp, n) for n in ("자료", "많은 파일", "오래 걸리는 파일", "큰 파일", "다른 곳", "뺀 줄"))
     shutil.copytree(SAMPLES, os.path.join(work, "시료"), ignore=shutil.ignore_patterns("long"))        # 원래 시료는 건드리지 않는다
     make_small(work)
     os.makedirs(many)
     make_many(many)
     make_slow(slow)
+    make_behind(behind)
     os.makedirs(big)
     make_big(big)
     os.makedirs(other)
@@ -1173,6 +1223,7 @@ def run(out, exe):
             run_plan(t, work, other)
             settings_and_help(t)
             many_files(t, many)
+            rows_behind(t, behind)
             stop_running(t, big)
             while_scanning(t, slow)
             if exe:

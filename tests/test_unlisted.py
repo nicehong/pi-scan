@@ -316,6 +316,19 @@ class CutFileTest(Unlisted):
         self.ok(t.refresh())
         self.assertEqual((t.files()["facts"], [x["k"] for x in t.done()["facts"] if x["act"]]), ([], []))
 
+    def test_count_by_grade(self):
+        """파일 화면의 등급별 건수는 적은 줄이 아니라 찾은 것 모두를 센다. 적지 않은 '아님'의 등급은 알 수 없으므로 그때는 보이지 않는다"""
+        self.put()
+        t = self.start()
+        i = self.at("연락처.txt")
+        self.assertEqual([(d["n"], [g["n"] for g in d["grades"]]) for d in [t.file(i, {})]], [(6, [6])])
+        self.ok(t.answer_row(i, 0, "no", "one"))
+        self.assertEqual([(d["n"], [g["n"] for g in d["grades"]]) for d in [t.file(i, {})]], [(6, [6])])
+        for k in (1, 2):
+            self.ok(t.answer_row(i, k, "no", "one"))
+        self.ok(t.refresh())
+        self.assertEqual([(d["n"], d["grades"]) for d in [t.file(i, {})]], [(6, [])])
+
     def test_next_row_when_another_file_was_read_again(self):
         """답하면서 다른 파일을 다시 읽어 줄 차례가 달라져도, 다음에 물을 줄은 표에서 보던 그 줄이다"""
         self.w("가.txt", "담당자 전화 010-5111-2223\n")

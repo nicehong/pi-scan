@@ -205,7 +205,7 @@
   }
   function fitAll() {
     const sets = {};
-    host.querySelectorAll("[data-fit]").forEach((t) => { (sets[t.dataset.fit] = sets[t.dataset.fit] || []).push(t); });
+    host.querySelectorAll("[data-fit]").forEach((t) => { if (t.tHead || t.querySelector(".gr")) (sets[t.dataset.fit] = sets[t.dataset.fit] || []).push(t); });
     Object.values(sets).forEach(fit);
   }
 

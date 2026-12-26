@@ -1025,8 +1025,8 @@ class Api:
         from pii import actions as A
         return {"message": A.check_password(password or "")}
 
-    def reveal_value(self, file_index, seq):
-        """[검출 값 보기] (D-45): 한 건의 원래 값을 파일에서 다시 읽어 돌려준다.
+    def reveal_value(self, file_index, seq, sig=""):
+        """[검출 값 보기] (D-45): 한 건의 원래 값을 파일에서 다시 읽어 돌려준다. sig: 화면이 이 번호를 받은 때의 표시 (tidy.same_rows).
         저장·로그·조치 이력에 남기지 않는다(사용자 결정 2026-11-30). 화면은 secs 초 뒤 다시 가린다."""
         if not cfg.load().get("allow_reveal", True):
             return {"error": "원래 값 보기가 꺼져 있습니다 (설정 › 결과 기준)."}
@@ -1038,6 +1038,8 @@ class Api:
                 return {"error": "검출을 찾을 수 없습니다."}
         except (TypeError, ValueError):
             return {"error": "검출을 찾을 수 없습니다."}
+        if not self._tidy.same_rows(fi, sig):                  # 같은 번호가 다른 줄일 수 있음 — 다른 값을 보이지 않게 (D-264)
+            return {"error": "그사이 이 파일의 결과가 바뀌었습니다. 다시 눌러 주세요.", "gone": True}
         return dict(self._scanner.reveal(fi, sq), secs=SHOW_SECS)
 
     # ------------------------------------------------------------ 사람 검토 (D-84·D-201)
