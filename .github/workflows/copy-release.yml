@@ -1,0 +1,37 @@
+# 0.5.50 을 nicehong/pi-scan 에서 이 저장소의 릴리스 초안으로 옮긴다. 저장소 주인이 한 번만 누르고, 옮긴 뒤 이 파일은 지운다.
+# 게시는 하지 않는다. 파일이 원본과 다르거나 이미 v0.5.50 릴리스가 있으면 아무것도 만들지 않고 멈춘다.
+name: 0.5.50 옮기기
+on:
+  workflow_dispatch:
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FROM: nicehong/pi-scan
+      TAG: v0.5.50
+    steps:
+      - name: 이미 있는지 확인
+        run: |
+          n=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\")] | length")
+          if [ "$n" != "0" ]; then echo "::error::$TAG 릴리스가 이미 있습니다"; exit 1; fi
+      - name: 받아서 원본과 같은지 확인
+        run: |
+          mkdir files && cd files
+          gh release download "$TAG" --repo "$FROM"
+          cat > ../want.txt <<'SUMS'
+          b7e24460701f9b46f1a5f5ad33ac9f883da04364f49d9515b3199d8b4edd072e  PI-Scan_0.5.50_portable.zip
+          df75732a4a4515c4e82fb7a27d7fcab138f0683263c04cb99be4c10f2daa6c14  PI-Scan_Setup_0.5.50.exe
+          e26ad97f0f2e5351fe6dfbe713f1e2ba981de0e09f3d3790e57c9df1c4314e0a  PI-Scan_Setup_0.5.50_slim.exe
+          9819e1369d126a60512d03b969a41ea69a83766ed6768a9a1828608c7f1d244e  SHA256SUMS.txt
+          c9b922c08ccb09b708ac41912875006df42233a3272b2df30b0f9ad8dd77a328  latest.json
+          SUMS
+          sha256sum -c ../want.txt
+          [ "$(ls | wc -l)" = "5" ]
+          gh release view "$TAG" --repo "$FROM" --json body --jq .body > ../body.md
+          [ -s ../body.md ]
+      - name: 초안 만들기
+        run: gh release create "$TAG" files/* --repo "$GITHUB_REPOSITORY" --draft --target main --title "PI-Scan 0.5.50" --notes-file body.md
